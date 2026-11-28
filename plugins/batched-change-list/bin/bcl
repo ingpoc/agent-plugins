@@ -1264,7 +1264,8 @@ def main():
         payload = manage_findings.release_check_payload(data, args.ids)
         print(json.dumps(payload, indent=2))
         raise SystemExit(0 if payload["clear"] else 2)
-    if record.get("rollover_pending") and (args.stage != "start" or not begins_collect):
+    post_merge_introspect = args.stage == "introspect" and args.scope == "post_merge"
+    if record.get("rollover_pending") and not (begins_collect or post_merge_introspect):
         parser.error("run bcl start to begin Collect before using the new list")
     if manage_findings.pause_record(tracking) is not None and args.stage in ("job", "install", "verify"):
         parser.error("round paused; run bcl resume")

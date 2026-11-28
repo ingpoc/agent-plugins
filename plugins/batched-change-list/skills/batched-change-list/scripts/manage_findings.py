@@ -2060,6 +2060,12 @@ def collect_requires_post_merge_introspect(tracking):
     rollover = tracking.get("rollover") if isinstance(tracking.get("rollover"), dict) else {}
     if not (tracking.get("merged") or rollover.get("source_merge")):
         return False
+    source = rollover.get("source_introspect")
+    merge = rollover.get("source_merge")
+    if (isinstance(source, dict) and isinstance(merge, dict)
+            and source.get("pr") is not None and source["pr"] == rollover.get("source_pr")
+            and merge.get("commit_sha") and source.get("merge_commit") == merge["commit_sha"]):
+        return False
     return not isinstance(tracking.get("post_merge_introspect"), dict)
 
 
@@ -2871,8 +2877,18 @@ def prepare_rollover(document, operation, force=False):
     rollover["source_pr"] = source_pr
     excluded = set(excluded) | {item["id"] for item in findings if item.get("status") in CLOSED_STATUSES}
     rollover["unresolved_ids"] = [item["id"] for item in findings if item.get("status") not in CLOSED_STATUSES]
+    rollover.pop("source_introspect", None)
+    rollover.pop("source_merge", None)
+    tracking.pop("post_merge_introspect", None)
     if tracking.get("merged"):
-        rollover["source_merge"] = tracking.pop("merged")
+        merged = tracking.pop("merged")
+        rollover["source_merge"] = merged
+        review = RENDERER.introspect_record_for_round(tracking)
+        if review is not None and review.get("scope") != "post_merge":
+            rollover["source_introspect"] = {
+                "pr": source_pr, "merge_commit": merged["commit_sha"],
+                "cycle": review["cycle"], "round": review["round"], "at": review["at"],
+            }
     worktree_name = Path(worktree.strip().rstrip("/\\")).name
     if not worktree_name:
         raise ValueError("rollover worktree must include a worktree name")

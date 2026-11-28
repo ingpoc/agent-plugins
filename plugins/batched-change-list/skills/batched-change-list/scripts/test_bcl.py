@@ -2204,6 +2204,12 @@ elif args[:2] != ['pr', 'edit']:
         doc["findings"][0]["status"] = "in_progress"
         doc["findings"][1]["status"] = "failing"
         doc["findings"].append({**doc["findings"][1], "id":"BLOCKED-01", "status":"blocked"})
+        stamp = "2026-11-24T12:00:00Z"
+        doc["tracking"].update(round=1, cycle=1, merged={"commit_sha": "a" * 40, "merged_at": stamp},
+                               introspect={"result": "Reviewed", "at": stamp, "steps": [], "none": [],
+                                           "round": 1, "cycle": 1, "sections": {
+                                               name: {"none": "Reviewed"} for name in
+                                               ("delete", "simplify", "optimize", "automate")}})
         contents = (json.dumps(doc, indent=2) + "\n").encode()
         self.data.write_bytes(contents); old_live.write_bytes(contents)
         before = old_live.read_bytes()
@@ -2217,6 +2223,10 @@ elif args[:2] != ['pr', 'edit']:
         new_record = registry["example/project/124"]
         self.assertTrue(new_record["rollover_pending"])
         new_live = Path(new_record["live"])
+        tracking = json.loads(new_live.read_text())["tracking"]
+        self.assertEqual(tracking["rollover"]["source_introspect"], {
+            "pr": 123, "merge_commit": "a" * 40, "round": 1, "cycle": 1, "at": stamp})
+        self.assertNotIn("post_merge_introspect", tracking)
         carried = {item["id"]: item["status"] for item in json.loads(new_live.read_text())["findings"]}
         self.assertEqual(carried["ISSUE-01"], "untested")
         self.assertEqual(carried["ISSUE-02"], "failing")
@@ -3250,7 +3260,11 @@ elif args[:2] != ['pr', 'edit']:
         self.assertNotEqual(missing.returncode, 0)
 
     def test_post_merge_introspect_command_records_on_a_fresh_list(self):
-        live = Path(json.loads((self.state / "registry.json").read_text())["example/project/123"]["live"])
+        registry_path = self.state / "registry.json"
+        registry = json.loads(registry_path.read_text())
+        registry["example/project/123"]["rollover_pending"] = True
+        registry_path.write_text(json.dumps(registry))
+        live = Path(registry["example/project/123"]["live"])
         source_tracking = {
             "round": 1, "cycle": 1, "stages_reached": ["collect", "plan_fix", "review", "install", "verify"],
             "plan": {"round": 1, "cycle": 1, "groups": [
