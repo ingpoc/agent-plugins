@@ -1,5 +1,6 @@
 """Live tracker registry and per-list viewer lifecycle."""
-import errno, hashlib, json, os, re, socket, subprocess, sys, time, urllib.error, urllib.request, uuid
+import errno, hashlib, json, os, re, socket, subprocess, sys, tempfile, time, urllib.error, urllib.request, uuid
+from contextlib import contextmanager
 import tracker_lock
 from datetime import datetime
 from pathlib import Path
@@ -7,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 SCRIPTS = Path(__file__).resolve().parent
 STATE = Path(os.environ.get("BCL_STATE_DIR", Path.home() / ".agents/state/batched-change-list"))
+_VIEWER_PROBE_TIMEOUT = 10
 _LIVE_WRITES_ALLOWED = False
 
 
@@ -126,10 +128,32 @@ def registry():
     return json.loads(path.read_text()) if path.exists() else {}
 
 def save_registry(value):
+    """Atomic whole-file write; callers go through update_registry so the read-modify-write is locked."""
     path = STATE / "registry.json"
     guard_live_state_write(path)
     STATE.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp"); tmp.write_text(json.dumps(value, indent=2) + "\n"); tmp.replace(path)
+    handle, tmp = tempfile.mkstemp(dir=STATE, prefix=".registry.", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w") as output:
+            output.write(json.dumps(value, indent=2) + "\n")
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def update_registry(mutator):
+    """BCL-186: read, change and write registry.json under one exclusive lock so concurrent commands keep every change."""
+    path = STATE / "registry.json"
+    guard_live_state_write(path)
+    STATE.mkdir(parents=True, exist_ok=True)
+    with tracker_lock.exclusive_lock(tracker_lock.registry_lock_path(path)):
+        records = registry()
+        result = mutator(records)
+        save_registry(records)
+        return result
 
 def _same_path(left, right):
     left, right = Path(left), Path(right)
@@ -161,13 +185,18 @@ def _viewer_states():
         except (OSError, ValueError, TypeError, AttributeError):
             continue
         if port:
-            states[path.stem] = (port, value.get("pid"))
+            states[path.stem] = {"port": port, "pid": value.get("pid"),
+                                 "instance": value.get("instance"), "data": value.get("data")}
     return states
 
-def _state_is_live(pid):
+def _state_is_live(state):
     try:
-        return bool(pid) and _pid_is_running(int(pid))
-    except (ValueError, TypeError, OSError, ViewerPIDProbeError):
+        pid = state.get("pid")
+        if not pid or not state.get("instance") or not state.get("data"):
+            return False
+        expected = {"pid": int(pid), "data": state["data"], "instance": state["instance"]}
+        return _pid_is_running(expected["pid"]) and _viewer_responds(int(state["port"]), expected)
+    except (ValueError, TypeError, OSError, KeyError, ViewerPIDProbeError):
         return False
 
 def _project_port(repo, records=None):
@@ -192,14 +221,14 @@ def _project_port(repo, records=None):
     states = _viewer_states()
     own = states.get(slug)
     if own:
-        if own[0] in taken:
-            raise RuntimeError(f"{repo} viewer port {own[0]} is saved by another repo; give one of them a new port and retry")
-        return own[0]
+        if own["port"] in taken:
+            raise RuntimeError(f"{repo} viewer port {own['port']} is saved by another repo; give one of them a new port and retry")
+        return own["port"]
     # Only a fresh pick avoids other repos' viewer files and old per-list viewers still running.
     reserved = set(taken)
-    for stem, (port, pid) in states.items():
-        if stem != slug and (stem in repo_slugs or _state_is_live(pid)):
-            reserved.add(port)
+    for stem, state in states.items():
+        if stem != slug and (stem in repo_slugs or _state_is_live(state)):
+            reserved.add(state["port"])
     low, high = PORT_RANGE
     span = high - low
     start = int(hashlib.sha256(repo.encode()).hexdigest()[:8], 16) % span
@@ -210,12 +239,11 @@ def _project_port(repo, records=None):
     raise RuntimeError(f"no free viewer port for {repo} in {low}-{high - 1}")
 
 def _save_project_port(key, port):
-    records = registry()
-    record = records.get(key)
-    if record is None or record.get("viewer_port"):
-        return
-    record["viewer_port"] = port
-    save_registry(records)
+    def save_port(records):
+        record = records.get(key)
+        if record is not None and not record.get("viewer_port"):
+            record["viewer_port"] = port
+    update_registry(save_port)
 
 def report_paths(record, live):
     home = Path(record["home"])
@@ -292,8 +320,11 @@ def register_rollover(record, live, document, worktree):
         with target.open("xb") as output:
             created = True
             output.write((json.dumps(document, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
-        records[new_key] = new_record
-        save_registry(records)
+        def add_record(current):
+            if new_key in current:
+                raise ValueError(f"new list is already adopted: {new_key}")
+            current[new_key] = new_record
+        update_registry(add_record)
     except BaseException:
         if created:
             target.unlink(missing_ok=True)
@@ -338,19 +369,68 @@ def locate(path, adopt=False, render_path=None):
         html_path = Path(render_path).resolve() if render_path else path.with_suffix(".html")
         snapshot = root / path.relative_to(root)
         _guard_output(html_path, (("tracker", path), ("snapshot", snapshot)))
-        records[key] = {"live": str(live), "snapshot": str(path.relative_to(root)),
-                        "html": str(html_path.relative_to(root)), "home": str(root), "repo": repo, "id": ident,
-                        "viewer_port": _project_port(repo, records)}
         with live.open("xb") as output:
             output.write(path.read_bytes())
-        save_registry(records)
+        def adopt_record(current):
+            current[key] = {"live": str(live), "snapshot": str(path.relative_to(root)),
+                            "html": str(html_path.relative_to(root)), "home": str(root), "repo": repo, "id": ident,
+                            "viewer_port": _project_port(repo, current)}
+        try:
+            update_registry(adopt_record)
+        except BaseException:
+            live.unlink(missing_ok=True)
+            raise
+        records = registry()
     record = records.get(key)
     if not record: return key, None, None
     return key, record, Path(record["live"]).resolve()
 
-def ensure_viewer(key, record, live, plugin_version, reject_unverifiable_pid=False):
+def _viewer_state_path(key, record):
     project = record.get("repo")
-    state = STATE / "viewers" / (safe_component(project.replace("/", "--") if project else key.replace("/", "--")) + ".json")
+    return STATE / "viewers" / (safe_component(project.replace("/", "--") if project else key.replace("/", "--")) + ".json")
+
+@contextmanager
+def _viewer_state_lock(state, timeout=None):
+    if timeout is None:
+        timeout = _VIEWER_PROBE_TIMEOUT * 2
+    lock_path = Path(state).with_suffix(".lock")
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            with tracker_lock.exclusive_lock(lock_path, blocking=False):
+                yield
+                return
+        except tracker_lock.LockBusyError:
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"timed out waiting for viewer state lock: {lock_path}")
+            time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+
+def ensure_viewer(key, record, live, plugin_version, reject_unverifiable_pid=False):
+    state = _viewer_state_path(key, record)
+    guard_live_state_write(state)
+    state.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        old = json.loads(state.read_text()) if state.exists() else {}
+    except (OSError, ValueError):
+        old = {}
+    if (old.get("pid") and old.get("port") and old.get("instance") and old.get("data") and
+            _pid_is_running(int(old["pid"]), reject_unverifiable_pid)):
+        if _viewer_responds(int(old["port"]), old, raise_on_identity_mismatch=True):
+            page, base = report_paths(record, live)
+            scripts = scripts_identity()
+            same_target = (old.get("report") == str(page.resolve()) and
+                           old.get("base") == str(base.resolve()) and
+                           old.get("scripts") == str(SCRIPTS.resolve()))
+            same_live = Path(old.get("data", "")).resolve() == Path(live).resolve()
+            if (same_live and old.get("version") == plugin_version and
+                    old.get("scripts_identity") == scripts and same_target):
+                return old
+    with _viewer_state_lock(state):
+        return _ensure_viewer_locked(key, record, live, plugin_version, reject_unverifiable_pid)
+
+def _ensure_viewer_locked(key, record, live, plugin_version, reject_unverifiable_pid=False):
+    project = record.get("repo")
+    state = _viewer_state_path(key, record)
     guard_live_state_write(state)
     state.parent.mkdir(parents=True, exist_ok=True)
     old_state = state
@@ -507,16 +587,42 @@ def _wait_for_pid(pid):
         time.sleep(0.05)
     return True
 
-def _viewer_responds(port, expected):
-    try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/__bcl_health", timeout=0.5) as response:
-            if response.status != 200 or json.load(response) != {
-                "pid": expected["pid"], "path": str(Path(expected["data"]).resolve()), "instance": expected["instance"]}:
+def _viewer_responds(port, expected, *, raise_on_identity_mismatch=False):
+    deadline = time.monotonic() + _VIEWER_PROBE_TIMEOUT
+    identity = {"pid": expected["pid"], "path": str(Path(expected["data"]).resolve()), "instance": expected["instance"]}
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/__bcl_health", timeout=remaining) as response:
+                if response.status != 200:
+                    return False
+                if json.load(response) != identity:
+                    if raise_on_identity_mismatch:
+                        raise RuntimeError(
+                            f"cannot verify viewer ownership on port {port}; inspect its state before retrying"
+                        )
+                    return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 return False
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=1) as response:
-            return response.status == 200 and bool(response.read(1))
-    except (OSError, urllib.error.URLError, ValueError, KeyError):
-        return False
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=remaining) as response:
+                if response.status == 200 and response.read(1):
+                    return True
+        except urllib.error.HTTPError:
+            return False
+        except urllib.error.URLError as error:
+            if isinstance(error.reason, ConnectionRefusedError):
+                return False
+        except ConnectionRefusedError:
+            return False
+        except (OSError, ValueError, KeyError):
+            pass
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(0.05, remaining))
 
 def _viewer_ready(proc, port, expected):
     deadline = time.monotonic() + 3

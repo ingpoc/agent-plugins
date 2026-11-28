@@ -1,3 +1,28 @@
+## 0.1.80
+
+- Current-install checks no longer inherit historical verification; guarded recovery restores affected lane history (BCL-202).
+
+## 0.1.79
+
+- Concurrent jobs can reuse a healthy viewer without failing its ownership check (BCL-191).
+- The viewer shows open and settled lane counts and keeps navigation text readable (BCL-192).
+- A lane stops after two consecutive plan reviews request changes; an owner can unblock it to retry (BCL-197).
+
+## 0.1.78
+
+- `bcl unblock --reason` now reopens a lane that was parked after blocking on two counted failures: it records the owner override, clears the park fields and returns the lane to planned, so its next plan review and fix can start. A plainly parked lane is still refused (BCL-194).
+
+## 0.1.77
+
+- A viewer file counts as running only when its own health check answers with its recorded identity, so a dead per-list viewer file whose process id was reused no longer reserves a port; old files are ignored, not deleted (BCL-187).
+- A lane whose fix passed and is waiting for review reads Fix passed · review next instead of Paused · needs resume; a recorded pause still reads Paused (BCL-193).
+
+## 0.1.76
+
+- Lanes keep a failed-first, root-cause and fix-verified trail: `bcl report-step -- failed_first|root_cause TEXT` (arguments after `--` now reach the batch, which now dispatches report-step) records the step with its job and commit and emits issue_failed_first/root_cause_identified, and a passed verification adds fix_verified; the viewer shows a Trail row (BCL-179). A review accepts the fix job's `--model` as the implementer, so a lane fixed without Codex no longer needs a Codex session id (BCL-181).
+- `bcl link-pr --pr-url URL` links a list started before its PR existed, and `bcl merged --pr-url URL` links and merges in one write, so such lists can be closed officially (BCL-184). `bcl repair-merged [--dry-run]` clears a merged list's leftover install.running entries and closes an active verification_run without retargeting the PR or taking over the viewer (BCL-190).
+- The registry is written atomically under its own lock and every caller updates it read-modify-write inside that lock, so concurrent bcl processes no longer overwrite each other's entries (BCL-186).
+
 ## 0.1.75
 
 - Each repo keeps one bookmarkable viewer port: chosen once from a deterministic slot that never takes another repo's saved port, saved at adoption or first viewer start, recovered from the repo's own viewer file after a registry repair (old per-list files never decide or veto it), and reused by every new list, rollover, restart and upgrade; an occupied port, two saved ports for one repo, or a port saved by another repo fail instead of moving, and serve.py needs an explicit `--port` (BCL-185).

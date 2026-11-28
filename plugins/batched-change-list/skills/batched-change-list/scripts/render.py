@@ -388,6 +388,21 @@ def render_job_timeline(group, now=None):
     return f'<ol class="job-timeline" aria-label="Lane job timeline">{"".join(rows)}</ol>'
 
 
+TRAIL_LABELS = {"failed_first": "Failed first", "root_cause": "Root cause", "fix_verified": "Fix verified"}
+
+
+def lane_trail(group):
+    """BCL-179: failed-first, root-cause and fix-verified steps in order, with IST times."""
+    trail = [row for row in (group.get("trail") or []) if isinstance(row, dict) and row.get("step") in TRAIL_LABELS]
+    parts = [" · ".join(filter(None, (TRAIL_LABELS[row["step"]], ist_time(row.get("at")), str(row.get("result") or ""))))
+             for row in trail]
+    if plan_phase(group) in ("review", "install", "verify") or plan_status(group) == "verified":
+        seen = {row["step"] for row in trail}
+        parts += [f"{label}: not recorded" for step, label in TRAIL_LABELS.items()
+                  if step not in seen and step != "fix_verified"]
+    return "; ".join(parts)
+
+
 def lane_model(group, codex):
     """Who works on the lane now: the model recorded for install or verify (else a scripted
     check), the job model for the lane's current stage, then the reviewer while the lane is
@@ -486,6 +501,10 @@ def lane_display(group, round_number, paused=None):
     if status in LANE_GROUPS["job_driven"]:
         if codex.get("review_status") == "passed":
             return display(f"Review passed · {group_id}", "ok", "review", "Review passed")
+        if (status == "review" and plan_phase(group) == "review"
+                and codex.get("fix_status") == "passed" and not codex.get("review_status")):
+            return display(f"Fix passed · review next · {group_id}", "ok", "review",
+                           "Fix passed · review next")
         return display(f"Paused · needs resume · {group_id}", "warn", "paused",
                        "Paused · needs resume")
 
@@ -586,7 +605,8 @@ def render_plan(data, tracking, plan, round_number, now, displays=None):
     lanes = lane_status_by_finding(data, groups, round_number, displays)
     findings = {item.get("id"): item for item in data.get("findings", []) if isinstance(item, dict)}
     states = {group.get("id"): displays[group.get("id")]["status"] for group in groups}
-    active_groups = [group for group in groups if states[group.get("id")] not in LANE_GROUPS["closed"]]
+    settled_count = sum(states[group.get("id")] in LANE_GROUPS["settled"] for group in groups)
+    open_count = len(groups) - settled_count
     counts = {state: sum(states[group.get("id")] == state for group in groups) for state, _, _ in LANE["tally"]}
     tally = []
     for state, label, kind in LANE["tally"]:
@@ -638,7 +658,7 @@ def render_plan(data, tracking, plan, round_number, now, displays=None):
         files = group.get("files", group.get("file_notes", []))
         if not isinstance(files, list):
             files = [str(files)]
-        details = [("Fix", " · ".join(filter(None, (codex.get("job_id"), codex.get("model"), codex.get("effort"), codex.get("service_tier"), codex.get("worktree"), codex.get("status"), times)))),
+        details = [("Trail", lane_trail(group)), ("Fix", " · ".join(filter(None, (codex.get("job_id"), codex.get("model"), codex.get("effort"), codex.get("service_tier"), codex.get("worktree"), codex.get("status"), times)))),
                    ("Verify", verify_info), ("Verify command", verify.get("command", "")),
                    ("Reason", group.get("reason", "")), ("Files", ", ".join(map(str, files)))]
         detail_rows = []
@@ -668,7 +688,11 @@ def render_plan(data, tracking, plan, round_number, now, displays=None):
     parked = "".join(f'<p class="parked-line"><span>Parked for Round {target}</span>'
                       + "".join(f'<span class="pill parked">{html.escape(str(group.get("id", "?")))} · {len(group.get("finding_ids", []))}</span>' for group in target_groups)
                       + '<span>· not running</span></p>' for target, target_groups in sorted(parked_by_round.items()))
-    header = (f'<span><strong>Round {round_number}</strong> · {len(active_groups)} lanes · each installs and verifies when ready</span>'
+    lane_head = f'{open_count} open lane{"" if open_count == 1 else "s"}'
+    if open_count:
+        lane_head += ' (each installs and verifies when ready)'
+    lane_head += f' · {settled_count} settled'
+    header = (f'<span><strong>Round {round_number}</strong> · {lane_head}</span>'
               + (f'<span class="t">{" · ".join(tally)}</span>' if tally else ""))
     return (f'<div class="plan" aria-label="Fix plan, round {round_number}"><div class="plan-head">{header}</div>'
             '<p class="close-line">Lane dots: Fix → Review → Install → Verify. Filled means completed; outlined means not completed (highlighted: current). Introspect is a round step.</p>'

@@ -1,3 +1,4 @@
+import copy
 import importlib.util
 import contextlib
 import io
@@ -5,7 +6,7 @@ from importlib.machinery import SourceFileLoader
 import errno, json, os, shlex, shutil, socket, subprocess, sys, tempfile, threading, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 def plugin_root(skill_dir, installed_root=None):
     candidate = skill_dir.parents[1]
@@ -52,6 +53,24 @@ class BclTests(unittest.TestCase):
         self.data.write_bytes(prepared)
         return live, prepared
 
+    def test_report_step_after_double_dash_records_the_lane_trail_and_event(self):
+        live, _ = self._prepare_review_plan()
+        document = json.loads(live.read_text())
+        plan = document["tracking"]["plan"]
+        plan["groups"][0]["codex"]["job"] = {"id": "job-trail", "phase": "review", "cycle": 1, "round": 1, "started_at": bcl_entrypoint._utc_now(),
+                                             "plan_sha256": bcl_entrypoint.manage_findings.plan_candidate_sha256(plan)}
+        live.write_text(json.dumps(document)); self.data.write_text(json.dumps(document))
+        # The suite itself may run inside a bcl job (presuite); the step must name this fixture job.
+        self.env = {**self.env, "BCL_JOB_ID": "job-trail"}
+        step = self.call_job_without_viewer(live, "report-step", "--", "root_cause", "argv split dropped the step")
+        self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
+        trail = json.loads(live.read_text())["tracking"]["plan"]["groups"][0]["trail"]
+        self.assertEqual([(row["step"], row["result"], row["job_id"]) for row in trail],
+                         [("root_cause", "argv split dropped the step", "job-trail")])
+        rows = [json.loads(line) for line in bcl_entrypoint.bcl_events.events_path(live.resolve(), self.state).read_text().splitlines()]
+        self.assertIn(("root_cause_identified", "A", ["ISSUE-01"]),
+                      [(row["event"], row.get("group_id"), row.get("finding_ids")) for row in rows])
+
     def test_job_stamp_is_create_only_and_bound_to_open_codex_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             sessions = Path(tmp) / "sessions"
@@ -67,6 +86,89 @@ class BclTests(unittest.TestCase):
             self.assertTrue(bcl_entrypoint._stamp_session(first, "job-a"))
             self.assertEqual(Path(str(first) + ".bcl-job").read_text().strip(), "job-a")
             self.assertFalse(Path(str(second) + ".bcl-job").exists())
+
+    def _prepare_plan_review_history(self, history, *, unblock_history=None):
+        live, _ = self._prepare_review_plan()
+        document = json.loads(live.read_text())
+        group = document["tracking"]["plan"]["groups"][0]
+        group["plan_review_history"] = history
+        if unblock_history is not None:
+            group["unblock_history"] = unblock_history
+        unrelated = copy.deepcopy(document["findings"][0])
+        unrelated.update(id="ISSUE-UNRELATED", created_at="2026-11-25T00:00:00Z", title="Unrelated follow-up")
+        document["findings"].append(unrelated)
+        prepared = json.dumps(document)
+        live.write_text(prepared)
+        self.data.write_text(prepared)
+        return live
+
+    def _start_plan_review(self, live):
+        result = self.root / "plan-review-result.md"
+        return self.call_job_without_viewer(live, "--ids", "ISSUE-01", "--phase", "plan_review", "--result", result, "job", "--",
+                                            sys.executable, "-c",
+                                            f"from pathlib import Path; Path({str(result)!r}).write_text('VERDICT: PASS\\n## Must-fix\\nnone\\n## ROOT CAUSE\\nnone\\n## FAILING TEST\\nnone\\n')")
+
+    def test_third_plan_review_after_two_changes_is_refused(self):
+        history = [
+            {"job_id": "review-1", "status": "changes_requested", "after_failure": "a", "at": "2026-11-20T00:00:00Z"},
+            {"job_id": "review-2", "status": "changes_requested", "after_failure": "b", "at": "2026-11-24T00:00:00Z"},
+        ]
+        live = self._prepare_plan_review_history(history)
+        document = json.loads(live.read_text())
+        document["tracking"]["plan"]["groups"][0]["phase"] = "plan_review"
+        document["tracking"]["plan"]["groups"].append({
+            "id": "B", "finding_ids": ["ISSUE-UNRELATED"], "status": "pending", "phase": "pending"
+        })
+        live.write_text(json.dumps(document))
+        self.data.write_text(json.dumps(document))
+        result = self._start_plan_review(live)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("lane A: 2 plan reviews in a row asked for changes; park the lane, or an owner unblock resets the count", result.stderr)
+
+    def test_owner_unblock_resets_plan_review_cap(self):
+        history = [
+            {"job_id": "review-1", "status": "changes_requested", "after_failure": "a", "at": "2026-11-20T00:00:00Z"},
+            {"job_id": "review-2", "status": "changes_requested", "after_failure": "b", "at": "2026-11-24T00:00:00Z"},
+        ]
+        live = self._prepare_plan_review_history(history)
+        document = json.loads(live.read_text())
+        document["tracking"]["plan"]["groups"][0]["phase"] = "plan_review"
+        document["tracking"]["plan"]["groups"].append({
+            "id": "B", "finding_ids": ["ISSUE-UNRELATED"], "status": "pending", "phase": "pending"
+        })
+        live.write_text(json.dumps(document)); self.data.write_text(json.dumps(document))
+        refused = self._start_plan_review(live)
+        self.assertIn("2 plan reviews in a row asked for changes", refused.stderr)
+        unblocked = self.call_without_viewer("unblock", live, "--ids", "ISSUE-01", "--reason", "owner approved retry")
+        self.assertEqual(unblocked.returncode, 0, unblocked.stderr)
+        result = self._start_plan_review(live)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(json.loads(live.read_text())["tracking"]["plan"]["groups"][0]["codex"]["job"].get("id"))
+
+    def test_owner_unblock_resets_parked_plan_review_cap(self):
+        history = [
+            {"job_id": "review-1", "status": "changes_requested", "at": "2026-11-20T00:00:00Z"},
+            {"job_id": "review-2", "status": "changes_requested", "at": "2026-11-24T00:00:00Z"},
+        ]
+        live = self._prepare_plan_review_history(history)
+        document = json.loads(live.read_text())
+        document["tracking"]["plan"]["groups"][0].update(status="parked", phase="plan_review")
+        live.write_text(json.dumps(document)); self.data.write_text(json.dumps(document))
+        unblocked = self.call_without_viewer("unblock", live, "--ids", "ISSUE-01", "--reason", "owner approved retry")
+        self.assertEqual(unblocked.returncode, 0, unblocked.stderr)
+        result = self._start_plan_review(live)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_tool_fault_plan_review_does_not_count(self):
+        history = [
+            {"job_id": "review-1", "status": "changes_requested", "after_failure": "a", "at": "2026-11-20T00:00:00Z"},
+            {"job_id": "review-2", "status": "changes_requested", "after_failure": "b", "at": "2026-11-22T00:00:00Z"},
+            {"job_id": "review-3", "status": "incomplete", "tool_fault": True, "after_failure": "c", "at": "2026-11-24T00:00:00Z"},
+        ]
+        live = self._prepare_plan_review_history(history)
+        result = self._start_plan_review(live)
+        self.assertNotIn("plan reviews in a row asked for changes", result.stderr)
+        self.assertTrue(json.loads(live.read_text())["tracking"]["plan"]["groups"][0]["codex"]["job"].get("id"))
 
     def test_last_verdict_block_never_falls_back_to_earlier_pass(self):
         text = "log\nVERDICT: PASS\n## Must-fix\nnone\nVERDICT: CHANGES\n## Notes\ncut off"
@@ -1896,6 +1998,69 @@ elif args[:2] != ['pr', 'edit']:
         self.assertTrue(group["failure_history"][0]["tool_fault"])
         self.assertEqual(group["unblock_history"][-1]["tool_faults"], ["attempt-1"])
 
+    def test_unblock_reopens_lane_parked_after_blocking(self):
+        self.assertEqual(self.call_without_viewer("start").returncode, 0)
+        live = Path(json.loads((self.state / "registry.json").read_text())["example/project/123"]["live"])
+        document = json.loads(live.read_text())
+        finding = document["findings"][0]
+        finding["status"] = "blocked"
+        group = {"id": "A", "finding_ids": [finding["id"]], "status": "parked", "phase": "deferred",
+            "blocked_reason": "Two counted lane failures require an owner unblock",
+            "failure_block_reason": "Two counted lane failures require an owner unblock", "parked_to": 3,
+            "failure_history": {finding["id"]: [
+                {"attempt_id": "attempt-1", "source": "review", "reason": "first"},
+                {"attempt_id": "attempt-2", "source": "review", "reason": "second"}]}}
+        document["tracking"].update(cycle=1, plan={"cycle": 1, "round": 1, "groups": [group]})
+        live.write_text(json.dumps(document)); self.data.write_text(json.dumps(document))
+
+        result = self.call_without_viewer("unblock", "--ids", finding["id"], "--reason", "owner approved retry")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        updated = json.loads(live.read_text())
+        reopened = updated["tracking"]["plan"]["groups"][0]
+        self.assertEqual((reopened["status"], reopened["phase"]), ("planned", "fix"))
+        self.assertEqual(len(reopened["unblock_history"]), 1)
+        self.assertTrue(reopened["unblock_history"][0]["owner_override"])
+        self.assertEqual(reopened["unblock_history"][0]["covered_attempts"], ["attempt-1", "attempt-2"])
+        for field in ("blocked_reason", "failure_block_reason", "parked_to"):
+            self.assertNotIn(field, reopened)
+        self.assertEqual(updated["findings"][0]["status"], "in_progress")
+        plan = self.root / "retry-plan.json"
+        plan.write_text(json.dumps({"round": 1, "groups": [{"id": "A", "finding_ids": [finding["id"]],
+            "status": "planned", "phase": "fix"}]}))
+        planned = self.call_without_viewer("plan", "--plan", plan, "--ids", finding["id"])
+        self.assertEqual(planned.returncode, 0, planned.stderr)
+        # The reopened lane is no longer blocked or parked: its next fix waits only for the plan review.
+        refused = self.call_job_without_viewer(live, "--ids", finding["id"], "--phase", "fix", "job", "--",
+                                               sys.executable, "-c", "pass")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("requires a passed plan_review", refused.stderr)
+        verdict = self.root / "plan-pass.md"
+        verdict.write_text("VERDICT: PASS\n## Must-fix\nnone\n## ROOT CAUSE\nowner retry\n## FAILING TEST\ntest_retry\n")
+        result_file = self.root / "plan-result.md"
+        reviewed = self.call_job_without_viewer(live, "--ids", finding["id"], "--phase", "plan_review", "--result", result_file,
+                                                "job", "--", sys.executable, "-c",
+                                                f"import shutil; shutil.copy({str(verdict)!r}, {str(result_file)!r})")
+        self.assertEqual(reviewed.returncode, 0, reviewed.stderr)
+        fixed = self.call_job_without_viewer(live, "--ids", finding["id"], "--phase", "fix", "job", "--",
+                                             sys.executable, "-c", "pass")
+        self.assertEqual(fixed.returncode, 0, fixed.stderr)
+        job = json.loads(live.read_text())["tracking"]["plan"]["groups"][0]["codex"]["job"]
+        self.assertEqual((job["phase"], job["exit_code"]), ("fix", 0))
+
+    def test_unblock_still_refuses_plain_parked_lane(self):
+        self.assertEqual(self.call_without_viewer("start").returncode, 0)
+        live = Path(json.loads((self.state / "registry.json").read_text())["example/project/123"]["live"])
+        document = json.loads(live.read_text())
+        finding = document["findings"][0]
+        document["tracking"].update(cycle=1, plan={"cycle": 1, "round": 1, "groups": [
+            {"id": "A", "finding_ids": [finding["id"]], "status": "parked", "phase": "deferred"}]})
+        live.write_text(json.dumps(document)); self.data.write_text(json.dumps(document))
+        before = live.read_bytes()
+        result = self.call_without_viewer("unblock", "--ids", finding["id"], "--reason", "retry")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unblock requires blocked lane", result.stderr)
+        self.assertEqual(live.read_bytes(), before)
+
     def test_review_job_refuses_until_fix_job_finishes(self):
         self.assertEqual(self.call("start").returncode, 0)
         plan = self.root / "plan.json"
@@ -2155,6 +2320,78 @@ elif args[:2] != ['pr', 'edit']:
         self.assertTrue(any(row[:3] == ["pr", "edit", "456"] and "--base" in row and "main" in row for row in calls))
         self.assertTrue(any(row[:3] == ["pr", "view", "https://github.com/example/project/pull/123"] for row in calls))
         self.assertTrue(any(row[:3] == ["pr", "list", "--repo"] and "--limit" in row and "1000" in row for row in calls))
+
+    def _live_without_pr(self, stage="report_rollover"):
+        live = Path(json.loads((self.state / "registry.json").read_text())["example/project/123"]["live"])
+        doc = self.merge_ready(json.loads(self.data.read_text()))
+        doc["tracking"].pop("pull_request", None)
+        doc["tracking"]["workflow"] = {"stage": stage, "updated_at": "2026-11-14T11:00:00Z"}
+        contents = json.dumps(doc); self.data.write_text(contents); live.write_text(contents)
+        return live
+
+    def test_link_pr_records_the_pull_request_of_a_list_started_before_it(self):
+        live = self._live_without_pr()
+        url = "https://github.com/example/project/pull/123"
+        bad = self.call_without_viewer("link-pr", live, "--pr-url", "https://example.com/not-a-pr")
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertNotIn("pull_request", json.loads(live.read_text())["tracking"])
+        linked = self.call_without_viewer("link-pr", live, "--pr-url", url)
+        self.assertEqual(linked.returncode, 0, linked.stderr)
+        self.assertEqual(json.loads(live.read_text())["tracking"]["pull_request"]["url"], url)
+        self.assertEqual(json.loads(live.read_text())["tracking"]["pull_request"]["label"], "PR #123")
+        again = self.call_without_viewer("link-pr", live, "--pr-url", url)
+        self.assertEqual(again.returncode, 0, again.stderr)
+        other = self.call_without_viewer("link-pr", live, "--pr-url", "https://github.com/example/project/pull/999")
+        self.assertNotEqual(other.returncode, 0)
+        self.assertIn("already links", other.stderr)
+        self.assertEqual(json.loads(live.read_text())["tracking"]["pull_request"]["url"], url)
+
+    def test_merged_pr_url_links_and_records_the_merge_of_a_list_without_a_pr(self):
+        live = self._live_without_pr()
+        refused = self.call("merged", live)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("bcl link-pr --pr-url URL", refused.stderr)
+        result = self.call("merged", live, "--pr-url", "https://github.com/example/project/pull/123",
+                           "--merge-commit", "b" * 40, "--merged-at", "2026-11-14T12:00:00Z", "--base-branch", "feature-123")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        tracking = json.loads(live.read_text())["tracking"]
+        self.assertEqual(tracking["workflow"]["stage"], "merged")
+        self.assertEqual(tracking["merged"]["commit_sha"], "b" * 40)
+        self.assertEqual(tracking["pull_request"]["url"], "https://github.com/example/project/pull/123")
+
+    def test_repair_merged_clears_leftover_running_state_without_retarget_or_viewer(self):
+        live = Path(json.loads((self.state / "registry.json").read_text())["example/project/123"]["live"])
+        doc = self.merge_ready(json.loads(self.data.read_text()))
+        doc["tracking"]["workflow"] = {"stage": "report_rollover", "updated_at": "2026-11-14T11:00:00Z"}
+        contents = json.dumps(doc); self.data.write_text(contents); live.write_text(contents)
+        not_merged = self.call("repair-merged", live)
+        self.assertNotEqual(not_merged.returncode, 0)
+        self.assertIn("only repairs a list already recorded as merged", not_merged.stderr)
+        self.assertEqual(self.call("merged", live).returncode, 0)
+        doc = json.loads(live.read_text())
+        groups = doc["tracking"].setdefault("plan", {"cycle": 1, "round": 1, "groups": []}).setdefault("groups", [])
+        groups += [{"id": f"L{n}", "finding_ids": [], "status": "verified", "phase": "verify",
+                    "install": {"status": "running", "started_at": "2026-11-14T10:00:00Z"}} for n in (1, 2)]
+        doc["tracking"]["verification_run"] = {"id": "run-left", "run_id": "run-left", "status": "active", "round": 1, "cycle": 1,
+                                               "build": "fixture build", "revision": "a" * 40, "installed_at": "2026-11-14T10:00:00Z",
+                                               "install_evidence": "fixture install", "started_at": "2026-11-14T10:00:00Z", "checks": {}}
+        merged_before = copy.deepcopy(doc["tracking"]["merged"])
+        live.write_text(json.dumps(doc))
+        self.command_log.write_text("")
+        dry = self.call("repair-merged", live, "--dry-run")
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertEqual(json.loads(dry.stdout), {"install_running_cleared": 2, "verification_run_closed": "run-left", "dry_run": True})
+        self.assertEqual(json.loads(live.read_text())["tracking"]["verification_run"]["status"], "active")
+        repaired = self.call("repair-merged", live)
+        self.assertEqual(repaired.returncode, 0, repaired.stderr)
+        self.assertEqual(json.loads(repaired.stdout), {"install_running_cleared": 2, "verification_run_closed": "run-left", "dry_run": False})
+        tracking = json.loads(live.read_text())["tracking"]
+        self.assertEqual([g["install"]["status"] for g in tracking["plan"]["groups"] if "install" in g], ["complete", "complete"])
+        self.assertNotEqual(tracking["verification_run"]["status"], "active")
+        self.assertEqual((tracking["workflow"]["stage"], tracking["merged"]), ("merged", merged_before))
+        self.assertEqual(json.loads(self.call("repair-merged", live).stdout)["install_running_cleared"], 0)
+        self.assertEqual(self.command_log.read_text(), "")
+        self.assertFalse(viewer_test_guard.viewer_pids_under([self.root]))
 
     def test_merged_force_records_reason_when_gate_is_short(self):
         live = Path(json.loads((self.state / "registry.json").read_text())["example/project/123"]["live"])
@@ -2474,7 +2711,7 @@ elif args[:2] != ['pr', 'edit']:
              patch.object(live_state, "_viewer_ready", return_value=True):
             value = live_state.ensure_viewer(key, record, live, "0.1.17")
 
-        self.assertEqual(signals, [(12345, 0)])
+        self.assertEqual(set(signals), {(12345, 0)})
         self.assertEqual(probes, [record["viewer_port"]])
         self.assertEqual(value["port"], record["viewer_port"])
         self.assertEqual(binds, [])
@@ -2513,7 +2750,8 @@ elif args[:2] != ['pr', 'edit']:
              patch.object(live_state, "_viewer_responds", return_value=False):
             with self.assertRaisesRegex(RuntimeError, "cannot verify viewer ownership"):
                 live_state.ensure_viewer(key, record, Path(record["live"]), state["version"])
-        signal_process.assert_called_once_with(state["pid"], 0)
+        self.assertTrue(signal_process.called)
+        self.assertTrue(all(item == call(state["pid"], 0) for item in signal_process.call_args_list))
         self.assertEqual(state_path.read_bytes(), previous)
 
     def test_unverified_viewer_is_never_signalled(self):
@@ -2528,7 +2766,8 @@ elif args[:2] != ['pr', 'edit']:
              patch.object(live_state, "_viewer_responds", return_value=False):
             with self.assertRaisesRegex(RuntimeError, "cannot verify viewer ownership"):
                 live_state.ensure_viewer(key, record, Path(record["live"]), "new-version")
-        signal_process.assert_called_once_with(state['pid'], 0)
+        self.assertTrue(signal_process.called)
+        self.assertTrue(all(item == call(state["pid"], 0) for item in signal_process.call_args_list))
         self.assertEqual(state_path.read_bytes(), previous)
 
     def test_legacy_viewer_is_not_stopped_without_identity(self):

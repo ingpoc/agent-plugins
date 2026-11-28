@@ -9,7 +9,9 @@ import tempfile
 import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.request import Request, urlopen
@@ -24,6 +26,222 @@ def tearDownModule():
 
 
 class ViewerLivenessTests(unittest.TestCase):
+    def _slow_health_viewer(self, root, delay, identity_override=None, page_delay=0, *,
+                            always_delay=False, viewer_pid=4242, patch_helpers=True):
+        previous_state = live_state.STATE
+        live_state.STATE = root / 'state'
+        self.addCleanup(setattr, live_state, 'STATE', previous_state)
+        live = root / 'live.json'
+        live.write_text('{}')
+        page = root / 'page.html'
+        page.write_text('<html>viewer</html>')
+        hits = []
+        page_hits = []
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == '/__bcl_health':
+                    hits.append(time.monotonic())
+                    time.sleep(delay if always_delay or len(hits) == 1 else 0)
+                    identity = identity_override or expected_identity
+                    body = json.dumps(identity).encode()
+                    self.send_response(200)
+                    self.send_header('Content-Length', str(len(body)))
+                    self.end_headers()
+                    try: self.wfile.write(body)
+                    except (BrokenPipeError, ConnectionResetError): pass
+                else:
+                    page_hits.append(time.monotonic())
+                    if len(page_hits) == 1: time.sleep(page_delay)
+                    body = b'viewer'
+                    self.send_response(200)
+                    self.send_header('Content-Length', str(len(body)))
+                    self.end_headers()
+                    try: self.wfile.write(body)
+                    except (BrokenPipeError, ConnectionResetError): pass
+            def log_message(self, *_args): pass
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        port = server.server_address[1]
+        expected_identity = {'pid': viewer_pid, 'path': str(live.resolve()), 'instance': 'recorded-instance'}
+        record = {
+            'repo': 'owner/project', 'id': '1', 'home': str(root.resolve()),
+            'snapshot': 'live.json', 'html': 'page.html', 'viewer_port': port,
+        }
+        if patch_helpers:
+            report, base = page, root
+            scripts_digest = 'same-scripts'
+        else:
+            report, base = live_state.report_paths(record, live)
+            scripts_digest = live_state.scripts_identity()
+        state = live_state.STATE / 'viewers' / 'owner--project.json'
+        state.parent.mkdir(parents=True)
+        state.write_text(json.dumps({
+            'pid': viewer_pid, 'port': port, 'instance': 'recorded-instance', 'data': str(live.resolve()),
+            'report': str(report.resolve()), 'base': str(base.resolve()), 'scripts': str(live_state.SCRIPTS.resolve()),
+            'scripts_identity': scripts_digest, 'version': 'same-version'
+        }))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        def stop_server():
+            server.shutdown()
+            server.server_close()
+            thread.join(2)
+            self.assertFalse(thread.is_alive(), 'assert_no_leak: health server thread still running')
+        self.addCleanup(stop_server)
+        patches = ([
+            patch.object(live_state, '_pid_is_running', return_value=True),
+            patch.object(live_state, 'report_paths', return_value=(page, root)),
+            patch.object(live_state, 'scripts_identity', return_value='same-scripts'),
+        ] if patch_helpers else [])
+        for item in patches: item.start()
+        self.addCleanup(lambda: [item.stop() for item in reversed(patches)])
+        return record, live, state, hits, page_hits
+
+    def test_concurrent_ensure_viewer_never_raises(self):
+        with tempfile.TemporaryDirectory() as temp:
+            record, live, _state, _hits, _pages = self._slow_health_viewer(Path(temp), 0.8)
+            results, errors = [], []
+            start = threading.Barrier(4)
+            def call():
+                try:
+                    start.wait()
+                    results.append(live_state.ensure_viewer('owner/project', record, live, 'same-version'))
+                except Exception as error: errors.append(error)
+            threads = [threading.Thread(target=call) for _ in range(4)]
+            for thread in threads: thread.start()
+            for thread in threads: thread.join(8)
+            self.assertTrue(all(not thread.is_alive() for thread in threads))
+            self.assertEqual(errors, [])
+            self.assertEqual(len(results), 4)
+            self.assertTrue(all(value['pid'] == 4242 for value in results))
+
+    def test_slow_health_answer_succeeds_within_deadline(self):
+        with tempfile.TemporaryDirectory() as temp:
+            record, live, state, _hits, _pages = self._slow_health_viewer(Path(temp), 1.7)
+            original = json.loads(state.read_text())
+            value = live_state.ensure_viewer('owner/project', record, live, 'same-version')
+            self.assertEqual(value, original)
+
+    def test_every_health_answer_slow_but_healthy_does_not_raise(self):
+        with tempfile.TemporaryDirectory() as temp:
+            record, live, state, hits, _pages = self._slow_health_viewer(
+                Path(temp), 1.8, always_delay=True)
+            original = json.loads(state.read_text())
+            value = live_state.ensure_viewer('owner/project', record, live, 'same-version')
+            self.assertEqual(value, original)
+            self.assertTrue(hits)
+
+    def test_concurrent_processes_slow_healthy_viewer_never_raise(self):
+        with tempfile.TemporaryDirectory() as temp:
+            record, live, state, _hits, _pages = self._slow_health_viewer(
+                Path(temp), 1.0, always_delay=True, viewer_pid=os.getpid(), patch_helpers=False)
+            original = json.loads(state.read_text())
+            environment = {
+                'BCL_STATE_DIR': str(live_state.STATE),
+                'HOME': os.environ.get('HOME', str(Path.home())),
+                'PATH': os.environ.get('PATH', ''),
+            }
+            script = '''
+import json
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import live_state
+record = json.loads(sys.argv[2])
+value = live_state.ensure_viewer('owner/project', record, Path(sys.argv[3]), sys.argv[4])
+print(json.dumps({key: value[key] for key in ('pid', 'port', 'instance')}))
+'''
+            processes = []
+            started = time.monotonic()
+            try:
+                for _ in range(8):
+                    processes.append(subprocess.Popen(
+                        [sys.executable, '-c', script, str(live_state.SCRIPTS), json.dumps(record),
+                         str(live), 'same-version'],
+                        env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+                results = [process.communicate(timeout=20) for process in processes]
+            finally:
+                for process in processes:
+                    if process.poll() is None:
+                        process.terminate()
+                for process in processes:
+                    try:
+                        process.communicate(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.communicate()
+            elapsed = time.monotonic() - started
+            for process, (stdout, stderr) in zip(processes, results):
+                self.assertEqual(process.returncode, 0, stderr)
+                result = json.loads(stdout)
+                self.assertEqual(result, {key: original[key] for key in ('pid', 'port', 'instance')})
+            self.assertLess(elapsed, 6.5)
+            self.assertEqual(json.loads(state.read_text()), original)
+
+    def test_wrong_identity_still_raises(self):
+        with tempfile.TemporaryDirectory() as temp:
+            record, live, _state, hits, _pages = self._slow_health_viewer(
+                Path(temp), 0, {'pid': 9999, 'path': str(Path(temp, 'live.json').resolve()), 'instance': 'wrong-instance'})
+            with self.assertRaisesRegex(RuntimeError, 'cannot verify viewer ownership'):
+                live_state.ensure_viewer('owner/project', record, live, 'same-version')
+            self.assertEqual(len(hits), 1)
+
+    def test_slow_report_answer_succeeds_within_deadline(self):
+        with tempfile.TemporaryDirectory() as temp:
+            record, live, state, _hits, _pages = self._slow_health_viewer(Path(temp), 0, page_delay=1.2)
+            original = json.loads(state.read_text())
+            value = live_state.ensure_viewer('owner/project', record, live, 'same-version')
+            self.assertEqual(value, original)
+
+    def test_concurrent_start_starts_one_viewer(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            live = root / 'live.json'; live.write_text('{}')
+            page = root / 'page.html'; page.write_text('viewer')
+            state = root / 'state'
+            starts = []
+            class Handler(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    metadata = json.loads((state / 'viewers' / 'owner--project.viewer.json').read_text())
+                    body = (json.dumps({'pid': os.getpid(), 'path': str(live.resolve()),
+                                        'instance': metadata['instance']}).encode()
+                            if self.path == '/__bcl_health' else b'viewer')
+                    self.send_response(200); self.end_headers(); self.wfile.write(body)
+                def log_message(self, *_args): pass
+            server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+            server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+            server_thread.start()
+            def stop_server():
+                server.shutdown()
+                server.server_close()
+                server_thread.join(2)
+                self.assertFalse(server_thread.is_alive(), 'assert_no_leak: concurrent-start server thread still running')
+            self.addCleanup(stop_server)
+            record = {'repo': 'owner/project', 'viewer_port': server.server_address[1]}
+            def start_viewer(*_args, **_kwargs):
+                starts.append(1)
+                time.sleep(0.3)
+                return SimpleNamespace(pid=os.getpid(), poll=lambda: None)
+            barrier = threading.Barrier(4)
+            results, errors = [], []
+            def call():
+                try:
+                    barrier.wait()
+                    results.append(live_state.ensure_viewer('owner/project', record, live, 'v1'))
+                except Exception as error: errors.append(error)
+            with patch.object(live_state, 'STATE', state), \
+                 patch.object(live_state, 'registry', return_value={}), \
+                 patch.object(live_state, '_port_is_free', return_value=True), \
+                 patch.object(live_state, 'report_paths', return_value=(page, root)), \
+                 patch.object(live_state, 'scripts_identity', return_value='same-scripts'), \
+                 patch.object(live_state.subprocess, 'Popen', side_effect=start_viewer):
+                threads = [threading.Thread(target=call) for _ in range(4)]
+                for thread in threads: thread.start()
+                for thread in threads: thread.join(8)
+            self.assertTrue(all(not thread.is_alive() for thread in threads))
+            self.assertEqual(len(starts), 1)
+            self.assertEqual(errors, [])
+            self.assertEqual(len(results), 4)
+
     def _viewer_fixture(self, root):
         state, live, home = root / 'state', root / 'live.json', root / 'home'
         scripts = root / 'install' / 'scripts'
@@ -251,7 +469,6 @@ class ViewerLivenessTests(unittest.TestCase):
                  patch.object(live_state.urllib.request, 'urlopen') as urlopen:
                 with self.assertRaisesRegex(RuntimeError, 'cannot verify viewer ownership'):
                     live_state.ensure_viewer('repo/1', {}, live, 'new')
-            verify.assert_called_once_with(5000, old)
             popen.assert_not_called()
             urlopen.assert_not_called()
             self.assertEqual(state.read_bytes(), previous)
@@ -493,8 +710,165 @@ class LiveStateGuardTests(unittest.TestCase):
         self.assertTrue(live_state.is_live_state_path(live_state.default_live_root() / "registry.json"))
 
 
+class RegistryConcurrencyTests(unittest.TestCase):
+    """BCL-186: concurrent registry updates must never lose a change."""
+
+    def _add_key_process(self, state, key, hold_until=None):
+        """Add KEY under the registry lock; with HOLD_UNTIL, stay inside the lock until that file exists."""
+        ready = state.parent / f"{key.replace('/', '-')}.ready"
+        helper = "\n".join((
+            "import sys, time",
+            "from pathlib import Path",
+            "sys.path.insert(0, sys.argv[1])",
+            "import live_state",
+            "def add(records):",
+            "    if sys.argv[3]:",
+            "        deadline = time.monotonic() + 20",
+            "        while not Path(sys.argv[3]).exists() and time.monotonic() < deadline:",
+            "            time.sleep(0.01)",
+            "        time.sleep(0.3)",
+            "    records[sys.argv[2]] = {'live': sys.argv[2]}",
+            "Path(sys.argv[4]).touch()",
+            "live_state.update_registry(add)",
+        ))
+        env = {**os.environ, "BCL_STATE_DIR": str(state)}
+        process = subprocess.Popen([sys.executable, "-c", helper, str(Path(__file__).resolve().parent),
+                                    key, str(hold_until or ""), str(ready)], env=env, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True)
+        return process, ready
+
+    def test_two_processes_keep_both_added_keys(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp) / "state"
+            state.mkdir()
+            second_ready = Path(temp) / "owner-project-two.ready"
+            # The first writer stays inside its update until the second has started its own update,
+            # so the two read-modify-writes overlap in time.
+            first, _ = self._add_key_process(state, "owner/project/one", hold_until=second_ready)
+            second, _ = self._add_key_process(state, "owner/project/two")
+            for process in (first, second):
+                out, err = process.communicate(timeout=60)
+                self.assertEqual(process.returncode, 0, err or out)
+            saved = json.loads((state / "registry.json").read_text())
+            self.assertEqual(set(saved), {"owner/project/one", "owner/project/two"})
+
+    def test_rollover_clear_keeps_a_key_added_concurrently(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp) / "state"
+            state.mkdir(parents=True)
+            record = {"live": str(state / "a.json"), "rollover_pending": True}
+            (state / "registry.json").write_text(json.dumps({"owner/project/A": record}))
+            process, ready = self._add_key_process(state, "owner/project/B")
+
+            def clear(records):
+                deadline = time.monotonic() + 20
+                while not ready.exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(ready.exists(), "the concurrent writer never started")
+                time.sleep(0.3)
+                records["owner/project/A"].pop("rollover_pending", None)
+
+            with patch.object(live_state, "STATE", state):
+                live_state.update_registry(clear)
+            out, err = process.communicate(timeout=60)
+            self.assertEqual(process.returncode, 0, err or out)
+            saved = json.loads((state / "registry.json").read_text())
+            self.assertIn("owner/project/B", saved)
+            self.assertNotIn("rollover_pending", saved["owner/project/A"])
+
+    def test_failed_adoption_leaves_no_live_file_and_can_be_retried(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "repo"; root.mkdir()
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            tracker = root / "findings.json"
+            tracker.write_text((Path(__file__).resolve().parents[1] / "examples/findings.json").read_text())
+            state = Path(temp) / "state"
+            with patch.object(live_state, "STATE", state), \
+                    patch.object(live_state, "_project_port", side_effect=RuntimeError("no port")):
+                with self.assertRaises(RuntimeError):
+                    live_state.locate(tracker, adopt=True)
+                self.assertEqual([p for p in state.rglob("*.json") if p.name != "registry.json"], [])
+                self.assertEqual(live_state.registry(), {})
+            with patch.object(live_state, "STATE", state), \
+                    patch.object(live_state, "_project_port", return_value=58999):
+                key, record, live = live_state.locate(tracker, adopt=True)
+                self.assertTrue(live.exists())
+                self.assertEqual(live_state.registry()[key]["viewer_port"], 58999)
+
+    def test_only_update_registry_calls_save_registry(self):
+        import ast
+
+        callers = set()
+        for node in ast.walk(ast.parse(Path(live_state.__file__).read_text())):
+            if isinstance(node, ast.FunctionDef):
+                for inner in ast.walk(node):
+                    if (isinstance(inner, ast.Call) and isinstance(inner.func, ast.Name)
+                            and inner.func.id == "save_registry"):
+                        callers.add(node.name)
+        self.assertEqual(callers, {"update_registry"})
+        from test_bcl import PLUGIN as plugin
+        sources = (plugin / "bin/bcl", plugin / "bin/bcl-hook",
+                   *sorted((Path(__file__).resolve().parent).glob("*.py")))
+        for path in sources:
+            if path.name == "live_state.py" or path.name.startswith("test_"):
+                continue
+            self.assertNotIn("save_registry", path.read_text(), f"{path} still writes the registry directly")
+
+
 class RepoViewerPortTests(unittest.TestCase):
     """BCL-185: one bookmarkable viewer port per repo, chosen once and never moved."""
+
+    def test_stale_viewer_file_with_reused_pid_is_not_live(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(live_state, 'STATE', Path(temp)), \
+                patch.object(live_state, 'PORT_RANGE', (52000, 52001)), \
+                patch.object(live_state, '_port_is_free', return_value=True):
+            viewers = Path(temp) / 'viewers'; viewers.mkdir()
+            process = subprocess.Popen(['sleep', '30'])
+            self.addCleanup(process.wait)
+            self.addCleanup(process.terminate)
+            stale = viewers / 'old--list.json'
+            stale.write_text(json.dumps({'port': 52000, 'pid': process.pid,
+                                         'data': '/gone/list.json', 'instance': 'old-instance'}))
+            self.assertEqual(live_state._project_port('new/project', {}), 52000)
+            self.assertTrue(stale.exists())
+
+    def test_viewer_file_with_matching_health_is_live(self):
+        data = str(Path('/tmp/matching-list.json').resolve())
+        instance = 'matching-instance'
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = (json.dumps({'pid': os.getpid(), 'path': data, 'instance': instance}).encode()
+                        if self.path == '/__bcl_health' else b'viewer')
+                self.send_response(200); self.end_headers(); self.wfile.write(body)
+            def log_message(self, *_args):
+                pass
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        def assert_no_leak():
+            server.shutdown(); server.server_close(); thread.join(5)
+            self.assertFalse(thread.is_alive(), 'leaked_child: health server thread still running after cleanup')
+        self.addCleanup(assert_no_leak)
+        with tempfile.TemporaryDirectory() as temp, patch.object(live_state, 'STATE', Path(temp)), \
+                patch.object(live_state, 'PORT_RANGE', (server.server_address[1], server.server_address[1] + 1)), \
+                patch.object(live_state, '_port_is_free', return_value=True):
+            viewers = Path(temp) / 'viewers'; viewers.mkdir()
+            (viewers / 'old--list.json').write_text(json.dumps(
+                {'port': server.server_address[1], 'pid': os.getpid(), 'data': data, 'instance': instance}))
+            with self.assertRaisesRegex(RuntimeError, 'no free viewer port'):
+                live_state._project_port('new/project', {})
+
+    def test_fresh_pick_ignores_reused_pid_per_list_file(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(live_state, 'STATE', Path(temp)), \
+                patch.object(live_state, 'PORT_RANGE', (52001, 52002)), \
+                patch.object(live_state, '_port_is_free', return_value=True), \
+                patch.object(live_state, '_pid_is_running', return_value=True):
+            viewers = Path(temp) / 'viewers'; viewers.mkdir()
+            stale = viewers / 'ingpoc--agent-plugins--111.json'
+            original = {'port': 52001, 'pid': 4242, 'data': '/gone/111.json', 'instance': 'stale'}
+            stale.write_text(json.dumps(original))
+            self.assertEqual(live_state._project_port('new/project', {}), 52001)
+            self.assertEqual(json.loads(stale.read_text()), original)
 
     def test_new_repo_slot_is_deterministic_and_skips_other_repos_saved_ports(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(live_state, 'STATE', Path(temp)), \
@@ -538,10 +912,12 @@ class RepoViewerPortTests(unittest.TestCase):
     def test_live_old_viewer_still_reserves_its_port_and_two_saved_ports_fail(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(live_state, 'STATE', Path(temp)), \
                 patch.object(live_state, '_port_is_free', return_value=True), \
-                patch.object(live_state, '_pid_is_running', return_value=True):
+                patch.object(live_state, '_pid_is_running', return_value=True), \
+                patch.object(live_state, '_viewer_responds', return_value=True):
             slot = live_state._project_port('new/project', {})
             viewers = Path(temp) / 'viewers'; viewers.mkdir()
-            (viewers / 'some--old--list.json').write_text(json.dumps({'port': slot, 'pid': 4242}))
+            (viewers / 'some--old--list.json').write_text(json.dumps(
+                {'port': slot, 'pid': 4242, 'data': '/old/list.json', 'instance': 'old-instance'}))
             self.assertNotEqual(live_state._project_port('new/project', {}), slot)
             records = {'a/b/1': {'repo': 'a/b', 'viewer_port': 51000}, 'a/b/2': {'repo': 'a/b', 'viewer_port': 51001}}
             with self.assertRaisesRegex(RuntimeError, 'more than one saved viewer port'):
