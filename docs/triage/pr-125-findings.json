@@ -1,0 +1,934 @@
+{
+  "title": "Samantha issues and recommended fixes",
+  "tracking": {
+    "pull_request": {
+      "label": "PR #125",
+      "url": "https://cursor.com/codebase/gurusharan/agent-plugins/pull/125",
+      "opened_at": null
+    },
+    "worktree": "bcl-after-124",
+    "verification_history": [],
+    "archived_note": "Previously verified fixes are preserved here and shown in PR #87.",
+    "installed_plugins": {
+      "observed_at": "2026-11-08T13:43:48.840859+00:00",
+      "source": "Read personal plugin manifests after installation; manifest versions do not independently identify running processes. Developer Observability 0.1.23 was also probed as a fresh MCP at PR head b631aa7.",
+      "versions": {
+        "agent-computer-use": "0.2.121",
+        "developer-observability": "0.1.23",
+        "context-ledger": "0.1.39",
+        "comet-control": "0.1.23"
+      }
+    },
+    "workflow": {
+      "stage": "collect",
+      "updated_at": "2026-11-28T16:15:37Z",
+      "now": "2026-11-28T16:15:37Z — Started collection"
+    },
+    "rollover": {
+      "source_pr": 124,
+      "unresolved_ids": [
+        "PR122-parked-backlog",
+        "BCL-195",
+        "BCL-196",
+        "BCL-198",
+        "BCL-199",
+        "BCL-200",
+        "BCL-201",
+        "BCL-203",
+        "DO-27"
+      ],
+      "excluded_ids": [],
+      "forced_gate_overrides": [
+        {
+          "cycle": 1,
+          "action": "set-stage",
+          "forced_at": "2026-11-14T11:20:27Z",
+          "verified_fixed": 8,
+          "threshold": 15,
+          "reason": "Guru approved rollover at 18 verified fixes (all count), 2026-11-14 16:48 IST",
+          "all_verified_fixed": 18
+        },
+        {
+          "cycle": 1,
+          "action": "rollover",
+          "forced_at": "2026-11-14T11:22:03Z",
+          "verified_fixed": 8,
+          "threshold": 15,
+          "reason": "Guru approved rollover at 18 verified fixes (all count), 2026-11-14 16:48 IST",
+          "all_verified_fixed": 18
+        },
+        {
+          "cycle": 9,
+          "action": "rollover",
+          "forced_at": "2026-11-20T12:05:55Z",
+          "verified_fixed": 0,
+          "threshold": 16
+        },
+        {
+          "cycle": 16,
+          "action": "set-stage",
+          "forced_at": "2026-11-28T16:15:00Z",
+          "verified_fixed": 3,
+          "threshold": 15,
+          "reason": "Owner explicitly authorized merging the CI-accepted remote PR 124 head and rolling over unresolved findings with the BCL count below threshold."
+        },
+        {
+          "cycle": 16,
+          "action": "merged",
+          "forced_at": "2026-11-28T16:15:02Z",
+          "verified_fixed": 3,
+          "threshold": 16,
+          "reason": "Owner explicitly authorized merging the CI-accepted remote PR 124 head and rolling over unresolved findings with the BCL count below threshold."
+        },
+        {
+          "cycle": 16,
+          "action": "rollover",
+          "forced_at": "2026-11-28T16:15:03Z",
+          "verified_fixed": 3,
+          "threshold": 16,
+          "reason": "Owner explicitly authorized merging the CI-accepted remote PR 124 head and rolling over unresolved findings with the BCL count below threshold."
+        }
+      ],
+      "source_merge": {
+        "commit_sha": "05260a0de0bc4ab9de3b0d0b1e39839b4695915c",
+        "merged_at": "2026-11-28T16:13:22Z",
+        "stacked_prs": {
+          "status": "complete",
+          "base_branch": "grokbot/samantha-0160-next7",
+          "target_branch": "main",
+          "retargeted_prs": [],
+          "pending_prs": [],
+          "todo": ""
+        }
+      }
+    },
+    "cycle": 17,
+    "round": 1,
+    "round_history": [
+      {
+        "round": 2,
+        "fixed": 61,
+        "ended_at": "2026-11-14T11:22:03Z"
+      },
+      {
+        "round": 1,
+        "fixed": 11,
+        "ended_at": "2026-11-14T14:58:05Z"
+      },
+      {
+        "round": 2,
+        "fixed": 78,
+        "ended_at": "2026-11-14T16:15:12Z"
+      },
+      {
+        "round": 1,
+        "fixed": 2,
+        "ended_at": "2026-11-15T10:31:39Z"
+      },
+      {
+        "round": 2,
+        "fixed": 19,
+        "ended_at": "2026-11-17T04:23:38Z"
+      },
+      {
+        "round": 1,
+        "fixed": 6,
+        "ended_at": "2026-11-17T07:50:53Z"
+      },
+      {
+        "round": 2,
+        "fixed": 38,
+        "ended_at": "2026-11-17T09:29:30Z"
+      },
+      {
+        "round": 1,
+        "fixed": 5,
+        "ended_at": "2026-11-17T10:01:33Z"
+      },
+      {
+        "round": 2,
+        "fixed": 11,
+        "ended_at": "2026-11-17T10:15:13Z"
+      },
+      {
+        "round": 3,
+        "fixed": 57,
+        "ended_at": "2026-11-17T10:25:18Z"
+      },
+      {
+        "round": 1,
+        "fixed": 5,
+        "ended_at": "2026-11-17T11:09:03Z"
+      },
+      {
+        "round": 2,
+        "fixed": 9,
+        "ended_at": "2026-11-17T11:41:12Z"
+      },
+      {
+        "round": 3,
+        "fixed": 10,
+        "ended_at": "2026-11-17T12:27:33Z"
+      },
+      {
+        "round": 4,
+        "fixed": 14,
+        "ended_at": "2026-11-17T13:03:40Z"
+      },
+      {
+        "round": 5,
+        "fixed": 15,
+        "ended_at": "2026-11-17T13:25:40Z"
+      },
+      {
+        "round": 6,
+        "fixed": 82,
+        "ended_at": "2026-11-17T14:06:58Z"
+      },
+      {
+        "round": 1,
+        "fixed": 1,
+        "ended_at": "2026-11-18T03:04:03Z"
+      },
+      {
+        "round": 2,
+        "fixed": 12,
+        "ended_at": "2026-11-18T06:10:55Z"
+      },
+      {
+        "round": 3,
+        "fixed": 12,
+        "ended_at": "2026-11-18T07:13:46Z"
+      },
+      {
+        "round": 4,
+        "fixed": 19,
+        "ended_at": "2026-11-18T08:30:44Z"
+      },
+      {
+        "round": 1,
+        "fixed": 7,
+        "ended_at": "2026-11-18T13:01:10Z"
+      },
+      {
+        "round": 2,
+        "fixed": 9,
+        "ended_at": "2026-11-18T16:44:06Z"
+      },
+      {
+        "round": 3,
+        "fixed": 14,
+        "ended_at": "2026-11-18T19:30:15Z"
+      },
+      {
+        "round": 4,
+        "fixed": 18,
+        "ended_at": "2026-11-18T19:37:23Z"
+      },
+      {
+        "round": 1,
+        "fixed": 6,
+        "ended_at": "2026-11-19T10:59:21Z"
+      },
+      {
+        "round": 2,
+        "fixed": 7,
+        "ended_at": "2026-11-19T11:48:40Z"
+      },
+      {
+        "round": 3,
+        "fixed": 28,
+        "ended_at": "2026-11-20T05:56:47Z"
+      },
+      {
+        "round": 6,
+        "fixed": 32,
+        "ended_at": "2026-11-20T09:10:17Z"
+      },
+      {
+        "round": 7,
+        "fixed": 32,
+        "ended_at": "2026-11-20T12:05:55Z"
+      },
+      {
+        "round": 1,
+        "fixed": 2,
+        "ended_at": "2026-11-20T15:22:28Z"
+      },
+      {
+        "round": 2,
+        "fixed": 6,
+        "ended_at": "2026-11-20T17:44:36Z"
+      },
+      {
+        "round": 3,
+        "fixed": 16,
+        "ended_at": "2026-11-21T08:49:24Z"
+      },
+      {
+        "round": 1,
+        "fixed": 4,
+        "ended_at": "2026-11-22T04:07:33Z"
+      },
+      {
+        "round": 2,
+        "fixed": 9,
+        "ended_at": "2026-11-22T09:04:52Z"
+      },
+      {
+        "round": 3,
+        "fixed": 18,
+        "ended_at": "2026-11-22T12:25:27Z"
+      },
+      {
+        "round": 1,
+        "fixed": 4,
+        "ended_at": "2026-11-22T13:42:25Z"
+      },
+      {
+        "round": 2,
+        "fixed": 5,
+        "ended_at": "2026-11-22T15:02:44Z"
+      },
+      {
+        "round": 3,
+        "fixed": 7,
+        "ended_at": "2026-11-22T16:38:10Z"
+      },
+      {
+        "round": 4,
+        "fixed": 9,
+        "ended_at": "2026-11-24T04:13:34Z"
+      },
+      {
+        "round": 5,
+        "fixed": 10,
+        "ended_at": "2026-11-24T06:19:20Z"
+      },
+      {
+        "round": 6,
+        "fixed": 14,
+        "ended_at": "2026-11-24T07:07:37Z"
+      },
+      {
+        "round": 7,
+        "fixed": 17,
+        "ended_at": "2026-11-24T09:02:09Z"
+      },
+      {
+        "round": 1,
+        "fixed": 3,
+        "ended_at": "2026-11-24T10:31:36Z"
+      },
+      {
+        "round": 2,
+        "fixed": 12,
+        "ended_at": "2026-11-24T14:29:22Z"
+      },
+      {
+        "round": 3,
+        "fixed": 17,
+        "ended_at": "2026-11-24T15:11:06Z"
+      },
+      {
+        "round": 1,
+        "fixed": 8,
+        "ended_at": "2026-11-24T16:58:53Z"
+      },
+      {
+        "round": 2,
+        "fixed": 11,
+        "ended_at": "2026-11-24T17:35:44Z"
+      },
+      {
+        "round": 3,
+        "fixed": 15,
+        "ended_at": "2026-11-24T18:03:04Z"
+      },
+      {
+        "round": 4,
+        "fixed": 16,
+        "ended_at": "2026-11-24T18:39:33Z"
+      },
+      {
+        "round": 5,
+        "fixed": 17,
+        "ended_at": "2026-11-24T18:51:29Z"
+      },
+      {
+        "round": 1,
+        "fixed": 1,
+        "ended_at": "2026-11-25T08:36:29Z"
+      },
+      {
+        "round": 2,
+        "fixed": 10,
+        "ended_at": "2026-11-25T15:22:18Z"
+      },
+      {
+        "round": 3,
+        "fixed": 15,
+        "ended_at": "2026-11-25T15:40:51Z"
+      },
+      {
+        "round": 4,
+        "fixed": 19,
+        "ended_at": "2026-11-25T16:16:22Z"
+      },
+      {
+        "round": 1,
+        "fixed": 6,
+        "ended_at": "2026-11-26T06:10:22Z"
+      },
+      {
+        "round": 2,
+        "fixed": 7,
+        "ended_at": "2026-11-26T06:54:51Z"
+      },
+      {
+        "round": 3,
+        "fixed": 15,
+        "ended_at": "2026-11-28T16:15:03Z"
+      }
+    ],
+    "introspect_history": [],
+    "archive": {
+      "path": "/Users/gurusharan/.agents/state/batched-change-list/ingpoc--agent-plugins/archive.json",
+      "count": 424
+    },
+    "parked": {
+      "path": "/Users/gurusharan/.agents/state/batched-change-list/ingpoc--agent-plugins/parked.json",
+      "count": 7,
+      "needs": [
+        "real microphone and spoken playback",
+        "live Windows runtime",
+        "an interrupt and thinking-level redesign under one session lock"
+      ]
+    },
+    "round_corrections": [
+      {
+        "from": 4,
+        "to": 6,
+        "reason": "rounds 5 and 6 ran while the stored counter stayed at 4 because plan replaced lanes mid-round (BCL-84)",
+        "corrected_at": "2026-11-20T08:19:11Z"
+      }
+    ],
+    "last_written_at": "2026-11-28T16:15:37Z",
+    "fix_order": {
+      "ids": [
+        "BCL-187",
+        "BCL-191",
+        "BCL-192"
+      ],
+      "by": "Grok Bot",
+      "at": "2026-11-26T06:10:40Z",
+      "reason": "Status accuracy first (BCL-187), then the viewer start race (BCL-191), then plan-head wording and 16px (BCL-192); ledger lanes deferred"
+    },
+    "fix_order_history": [
+      {
+        "ids": [
+          "PR120-r5-codex-reviewer-model-fallback",
+          "BCL-121",
+          "DO-2",
+          "DO-3"
+        ],
+        "by": "Grok Bot",
+        "at": "2026-11-24T06:12:19Z",
+        "reason": "Round 5 waste goes first next round: automatic reviewer fallback, then the plan-review cap, then observability token and filter gaps so Introspect can use collect."
+      },
+      {
+        "ids": [
+          "ACU-20",
+          "ACU-10",
+          "ACU-21",
+          "PR120-r6-stale-job-finish",
+          "PR120-r6-collect-job-coverage"
+        ],
+        "by": "Grok Bot",
+        "at": "2026-11-24T07:07:47Z",
+        "reason": "Guru 12:32 IST: product ACU first (island subagent view, then voice token re-check, then flaky tests), alongside round-6 waste (record a finish after a mid-job plan change, then store model and token source on official finishes)."
+      },
+      {
+        "ids": [
+          "DO-4",
+          "ACU-20",
+          "ACU-10",
+          "ACU-21",
+          "PR120-r6-stale-job-finish",
+          "PR120-r6-collect-job-coverage"
+        ],
+        "by": "Grok Bot",
+        "at": "2026-11-24T07:10:47Z",
+        "reason": "Guru 12:37 IST: local observability viewer is the top lane (new DO-4; --into DO-3 refused because DO-3 is closed). Then product ACU (island, voice tokens, flaky tests). Round-6 waste follows after these four."
+      },
+      {
+        "ids": [
+          "DO-11",
+          "DO-5",
+          "PR120-r6-gate-denominator",
+          "DO-7"
+        ],
+        "by": "Grok Bot",
+        "at": "2026-11-24T10:03:28Z",
+        "reason": "Viewer polish first, then event stamps, then the gate count and parked-reason gaps"
+      },
+      {
+        "ids": [
+          "BCL-110",
+          "BCL-113",
+          "PR120-r6-stale-job-finish",
+          "BCL-160",
+          "BCL-94",
+          "BCL-115",
+          "BCL-124",
+          "DO-9",
+          "DO-10",
+          "BCL-120",
+          "BCL-139"
+        ],
+        "by": "Grok Bot",
+        "at": "2026-11-24T10:31:37Z",
+        "reason": "Status accuracy first, then tracker upkeep, observability data, and Introspect tests"
+      },
+      {
+        "ids": [
+          "PR121-r2-live-state-guard",
+          "BCL-110",
+          "BCL-113",
+          "PR120-r6-stale-job-finish",
+          "BCL-160",
+          "BCL-94",
+          "BCL-115",
+          "BCL-124",
+          "DO-9",
+          "DO-10",
+          "BCL-120",
+          "BCL-139"
+        ],
+        "by": "Grok Bot",
+        "at": "2026-11-24T13:04:06Z",
+        "reason": "P0: tests and coding jobs must not write the live registry; then status accuracy, tracker upkeep, observability data, and Introspect tests"
+      }
+    ],
+    "carried_gates": [],
+    "round_started_at": "2026-11-26T06:54:51Z",
+    "gate": {
+      "merge_previous_pr_threshold": 16,
+      "report_threshold": 15
+    },
+    "post_merge_introspect": {
+      "result": "Introspect: no issues",
+      "at": "2026-11-24T19:29:09Z",
+      "steps": [
+        "Stage: Plan & fix",
+        "Stage: Review",
+        "Stage: Install",
+        "Stage: Verify",
+        "Parallel group count: 12",
+        "Codex write: R1-GUARD",
+        "Codex review: R1-GUARD",
+        "Polling and rework review: R1-GUARD",
+        "Codex write: R1-TOKENS",
+        "Codex review: R1-TOKENS",
+        "Polling and rework review: R1-TOKENS",
+        "Codex write: R1-JOBUX",
+        "Codex review: R1-JOBUX",
+        "Polling and rework review: R1-JOBUX",
+        "Codex write: R1-COSMETIC",
+        "Codex review: R1-COSMETIC",
+        "Polling and rework review: R1-COSMETIC",
+        "Codex write: R4-106",
+        "Codex review: R4-106",
+        "Polling and rework review: R4-106",
+        "Codex write: R4-171",
+        "Codex review: R4-171",
+        "Polling and rework review: R4-171",
+        "Codex write: R2-DEADLOCK",
+        "Codex review: R2-DEADLOCK",
+        "Polling and rework review: R2-DEADLOCK",
+        "Codex write: R3-TRACKER",
+        "Codex review: R3-TRACKER",
+        "Polling and rework review: R3-TRACKER",
+        "Codex write: R3-INTRO",
+        "Codex review: R3-INTRO",
+        "Polling and rework review: R3-INTRO",
+        "Codex write: R3-VERDICT",
+        "Codex review: R3-VERDICT",
+        "Polling and rework review: R3-VERDICT",
+        "Codex write: R4-GATES",
+        "Codex review: R4-GATES",
+        "Polling and rework review: R4-GATES",
+        "Test command: R4-GATES: /Users/gurusharan/.agents/artifacts/bcl-122/verify/r4-gates.sh",
+        "Codex write: R5-SHIP",
+        "Codex review: R5-SHIP",
+        "Polling and rework review: R5-SHIP",
+        "Test command: R5-SHIP: /Users/gurusharan/.agents/artifacts/bcl-122/verify/r4-ship.sh",
+        "Job wall time: R4-GATES a45debf54d0e41c99a67024fb4f88676 186s",
+        "Job wall time: R3-TRACKER 970165cfc5fb4e989708e3ee8492aa7e 185s",
+        "Job wall time: R3-INTRO 970165cfc5fb4e989708e3ee8492aa7e 185s",
+        "Repeat: interrupted verification runs",
+        "Repeat: review failures on R4-106",
+        "Repeat: review failures on R4-171",
+        "Repeat: review failures on R3-INTRO",
+        "Repeat: review failures on R2-DO1",
+        "Repeat: plan reviews on R2-DO1",
+        "Repeat: review failures on R4-GATES"
+      ],
+      "none": [
+        "Stage: Plan & fix",
+        "Stage: Review",
+        "Stage: Install",
+        "Stage: Verify",
+        "Parallel group count: 12",
+        "Codex write: R1-GUARD",
+        "Codex review: R1-GUARD",
+        "Polling and rework review: R1-GUARD",
+        "Codex write: R1-TOKENS",
+        "Codex review: R1-TOKENS",
+        "Polling and rework review: R1-TOKENS",
+        "Codex write: R1-JOBUX",
+        "Codex review: R1-JOBUX",
+        "Polling and rework review: R1-JOBUX",
+        "Codex write: R1-COSMETIC",
+        "Codex review: R1-COSMETIC",
+        "Polling and rework review: R1-COSMETIC",
+        "Codex write: R4-106",
+        "Codex review: R4-106",
+        "Polling and rework review: R4-106",
+        "Codex write: R4-171",
+        "Codex review: R4-171",
+        "Polling and rework review: R4-171",
+        "Codex write: R2-DEADLOCK",
+        "Codex review: R2-DEADLOCK",
+        "Polling and rework review: R2-DEADLOCK",
+        "Codex write: R3-TRACKER",
+        "Codex review: R3-TRACKER",
+        "Polling and rework review: R3-TRACKER",
+        "Codex write: R3-INTRO",
+        "Codex review: R3-INTRO",
+        "Polling and rework review: R3-INTRO",
+        "Codex write: R3-VERDICT",
+        "Codex review: R3-VERDICT",
+        "Polling and rework review: R3-VERDICT",
+        "Codex write: R4-GATES",
+        "Codex review: R4-GATES",
+        "Polling and rework review: R4-GATES",
+        "Test command: R4-GATES: /Users/gurusharan/.agents/artifacts/bcl-122/verify/r4-gates.sh",
+        "Codex write: R5-SHIP",
+        "Codex review: R5-SHIP",
+        "Polling and rework review: R5-SHIP",
+        "Test command: R5-SHIP: /Users/gurusharan/.agents/artifacts/bcl-122/verify/r4-ship.sh",
+        "Job wall time: R4-GATES a45debf54d0e41c99a67024fb4f88676 186s",
+        "Job wall time: R3-TRACKER 970165cfc5fb4e989708e3ee8492aa7e 185s",
+        "Job wall time: R3-INTRO 970165cfc5fb4e989708e3ee8492aa7e 185s",
+        "Repeat: interrupted verification runs",
+        "Repeat: review failures on R4-106",
+        "Repeat: review failures on R4-171",
+        "Repeat: review failures on R3-INTRO",
+        "Repeat: review failures on R2-DO1",
+        "Repeat: plan reviews on R2-DO1",
+        "Repeat: review failures on R4-GATES"
+      ],
+      "sections": {
+        "delete": {
+          "none": "Post-merge review of PR #122: BCL-125 already deleted the extra review and resort-failures commands (stored verify r4-gates.sh on installed 4031c6fa). No further command, stage, or API remained to subtract after the merge."
+        },
+        "simplify": {
+          "none": "Reviewed the cross-round repeats against failure_history. R3-INTRO and R4-GATES repeats were tool-fault runner_exit or incomplete_review, already classified as tool faults rather than code failures. R4-106 and R4-171 counted reviews were from cycle 12 and were verified on this PR. R2-DO1 stays parked for Guru; its cycle-12 reviews were not rerun after the intake freeze. 36 of 38 interrupted verification runs have no cycle stamp and remain in PR122-parked-backlog; the two cycle-14 interruptions (pr122-r1, pr122-r2) did not get a new workflow change this pass. No additional simplification after merge."
+        },
+        "optimize": {
+          "none": "Decision before the numbers: the 186s R4-GATES job and the 185s R3-TRACKER and R3-INTRO jobs are the same shared CI=1 check.py --jobs 6 cost, limited by test_bcl.py (about 182-189s in CI). That is one ship-suite duration, not three independent 185s lane costs, so no extra split or skip is proposed after merge."
+        },
+        "automate": {
+          "none": "Token and job-receipt capture already shipped on this PR (R1-TOKENS, BCL-147). No new observability findings under the intake freeze. Historical evidence gaps stay in PR122-parked-backlog."
+        }
+      },
+      "round": 1,
+      "cycle": 15,
+      "scope": "post_merge"
+    },
+    "stages_reached": [
+      "collect"
+    ]
+  },
+  "findings": [
+    {
+      "id": "PR122-parked-backlog",
+      "title": "Parked backlog of review nits and process ideas",
+      "source": "User requested",
+      "status": "blocked",
+      "summary": "Intake is frozen, so review nits, Introspect process ideas, and similar polish go here instead of opening new lanes.",
+      "impact": "These notes stay visible without expanding the open fix list.",
+      "done_when": "The owner unparks a note into a later list when it should be fixed.",
+      "observed": "24 Nov 2026 22:14 IST Asia/Calcutta Guru froze intake on pull request 122: only regressions and real product bugs get new issues; nits go into one parked backlog.",
+      "recommendation": "Append nits here with into, and leave this issue blocked until the owner asks to take one up.",
+      "details": {
+        "purpose": "Single parked backlog for frozen-intake nits and process ideas.",
+        "also reported as DO-11": "The per-round viewer still needs row polish Lane rows still share one why, hide column labels, and use dashes for missing data. Guru later approved the v3 calm viewer, which supersedes this polish. 24 Nov 2026 mid-afternoon live review, then cancelled 16:19 IST because the v3 viewer replaces the current page.",
+        "merged_from": "DO-11",
+        "also reported as new entry": "Needs-you row for issues waiting on the owner's decision A viewer row that lists issues parked or blocked waiting on the owner as 'Waiting on your decision' in Needs you. Guru parked this at 09:37 IST 25 Nov 2026. Shipped in 29c801f0 (owner_wait, issue wait field, Needs you row and rank); removed by a21dc8a3 (local, unpushed as of 09:50 IST), which keeps the one-issue payload fix.",
+        "also reported as PROC-07 (Likeminded)": "The change-list tool documents an add command it does not have; verify also refuses an env wrapper Docs gap plus missing feature: the docs name an add command the tool lacks, and a verify check cannot run under an environment wrapper, which is a deliberate refusal. 25 Nov 2026 10:00 IST Likeminded: bcl add returned unknown stage (0.1.70 has no add or check stages; official path is manage_findings.py batch). bcl verify refuses env by design (_plain_command).",
+        "also reported as DO-19": "Grok Bot and OpenCode jobs have no usage capture Missing default, owned by Observability; not DO-14 (Cursor CLI only). Only Codex sessions and BCL finish events with tokens_source stamp/inline plus tokens.total become usage rows. Likeminded: 31 Grok and OpenCode jobs, 0 rows; 17/17 jobs gaps (11 grok-bot-executor, 6 OpenCode). Done when: each Grok Bot and OpenCode job row shows model, plus version, tokens and cost when reported (null + not_reported otherwise). Path: usage sidecar per job id, Grok collector, opencode stats. Likeminded DOBS-01, DOBS-03.",
+        "also reported as DO-20": "Known native-build failures stay as raw build-step log lines Missing default, owned by Observability. Likeminded: SwiftPM resolve hang 12 min on Xcode 27 (BUILD-02), missing Metal toolchain (BUILD-03; does not match _LOG_ERROR) and duplicate privacy manifest were only build_step lines; checklog is CI/xctest oriented. Done when: a collect of those logs yields a named finding per class (package-resolve hang, missing Metal toolchain, duplicate/missing privacy manifest); hang classifier uses inactivity/timeout, not a keyword.",
+        "also reported as LM-EXEC-INTERRUPT": "One-off: Likeminded executor interrupted mid-lane An executor subagent stopped mid-lane (context limit) and the next run resumed from tracker and git state. 26 Nov 2026 IST, Likeminded; same happened once on #124 Round 5 and resumed cleanly. Logged only: the job-outcome model already marks a dead job interrupted and resumable, so no new rule or skill text."
+      },
+      "created_at": "2026-11-24T17:34:53Z",
+      "first_seen": {
+        "at": "2026-11-24T17:34:53Z",
+        "pr": null,
+        "round": 2,
+        "source": "created_at"
+      },
+      "state_changes": [
+        {
+          "at": "2026-11-24T17:34:53Z",
+          "from": "untested",
+          "to": "blocked",
+          "source": "tracker_update"
+        }
+      ],
+      "last_seen": {
+        "at": "2026-11-28T05:56:34Z",
+        "source": "verification_check"
+      }
+    },
+    {
+      "id": "BCL-195",
+      "title": "A Codex run that ends on a usage limit crashes the bcl job runner and leaves its job open",
+      "summary": "When Codex stops on a usage limit, its session log has a token-count event with no info, and bcl job crashes reading token usage, so the job is never finished.",
+      "impact": "The lane keeps a running job with a dead process, every plan and finding edit is refused until another job on that lane happens to close it, and the quota-out is not recorded as a tool fault.",
+      "done_when": "A job whose Codex log has a token-count event with null info finishes normally with tokens not reported, the job gets an exit code and the quota-out is recorded as a tool fault; a test covers it.",
+      "recommendation": "In bin/bcl _read_usage treat a missing or null info as no usage, and keep job finish independent of usage parsing.",
+      "observed": "26 Nov 2026 12:52 IST on #124: the R3-UNPARK review job hit the Codex usage limit; bcl crashed in _read_usage with AttributeError NoneType has no attribute get (counts = info.get(total_token_usage)); the lane job stayed open with a dead pid and bcl verify for BCL-193 was refused: plan and finding edits are blocked while a job is running.",
+      "priority": "high",
+      "source": "Agent reported",
+      "status": "untested",
+      "area": "batched-change-list",
+      "details": {
+        "kind": "bug",
+        "regression_against_main": "no"
+      },
+      "created_at": "2026-11-26T07:47:01Z",
+      "first_seen": {
+        "at": "2026-11-26T07:47:01Z",
+        "pr": null,
+        "round": 3,
+        "source": "created_at"
+      },
+      "state_changes": [],
+      "last_seen": {
+        "at": "2026-11-28T05:56:34Z",
+        "source": "verification_check"
+      }
+    },
+    {
+      "id": "BCL-196",
+      "title": "A fix job can start on a lane whose dependency is not verified, and then every later list write is refused",
+      "summary": "bcl job starts a fix on a lane that depends on an unverified lane; once that lane reaches review, the plan check refuses every install or verify write on the whole list with must wait for verified dependencies.",
+      "impact": "One dependent lane freezes installs and verifies for all lanes, including unrelated ones, until someone edits the dependency by hand through the plan.",
+      "done_when": "bcl job refuses to start a fix on a lane with unverified dependencies (or the plan check only refuses writes to that lane); a test covers the refusal and an unrelated lane's install still works.",
+      "recommendation": "Run the same dependency check at job start that the plan validation runs later, and scope the later refusal to the dependent lane.",
+      "observed": "26 Nov 2026 13:18 IST on #124: the CL-3 fix job started on R2-CL-VIEW (depends on R2-CL-CAPTURE, not verified); afterwards bcl install --ids BCL-193 failed with R2-CL-VIEW must wait for verified dependencies: R2-CL-CAPTURE, until the dependency was removed with update-plan-group.",
+      "priority": "medium",
+      "source": "Agent reported",
+      "status": "untested",
+      "area": "batched-change-list",
+      "details": {
+        "kind": "bug",
+        "regression_against_main": "no"
+      },
+      "created_at": "2026-11-26T07:48:53Z",
+      "first_seen": {
+        "at": "2026-11-26T07:48:53Z",
+        "pr": null,
+        "round": 3,
+        "source": "created_at"
+      },
+      "state_changes": [],
+      "last_seen": {
+        "at": "2026-11-28T05:56:34Z",
+        "source": "verification_check"
+      }
+    },
+    {
+      "id": "BCL-198",
+      "title": "A job can show another job's model as its session",
+      "summary": "When a job has no captured session, its record can name an earlier implementer as though that were its own session.",
+      "impact": "An agent inspecting the job cannot reliably tell which session produced its work, and usage attribution may be harder to audit.",
+      "done_when": "A job without a captured session leaves its session missing or explicitly not reported, while review still accepts a separately recorded implementer identity. A regression test covers consecutive jobs with different models.",
+      "observed": "On PR #124, fix job 81c05e90897a4a3492b07aabbf405d18 had model session-worker and no reported tokens but session gpt-6-luna; subsequent review f222ea865fb74f3eb5965965bbe7e2d6 had model independent-session-review and session session-worker. Source bcl 0.1.78 falls back to implementer_identity when no current usage path exists. Downstream token misattribution has not been reproduced.",
+      "recommendation": "Keep implementer identity separate from the current job's session; do not populate session from a prior job.",
+      "priority": "medium",
+      "source": "Agent reported",
+      "status": "untested",
+      "area": "batched-change-list",
+      "details": {
+        "kind": "bug",
+        "regression_against_main": "unknown"
+      },
+      "created_at": "2026-11-27T05:54:55Z",
+      "first_seen": {
+        "at": "2026-11-27T05:54:55Z",
+        "pr": null,
+        "round": 3,
+        "source": "created_at"
+      },
+      "state_changes": [],
+      "last_seen": {
+        "at": "2026-11-28T05:56:34Z",
+        "source": "verification_check"
+      }
+    },
+    {
+      "id": "BCL-199",
+      "title": "Issue navigation uses plugin groups for single-app projects",
+      "summary": "The issue list offers plugin grouping even when the project is one app and plugin categories do not describe its issues.",
+      "impact": "The navigation creates misleading or meaningless categories and makes it harder to find issues in an app.",
+      "done_when": "A single-app list defaults to a useful issue or group view without misleading plugin labels; multi-plugin lists retain accurate plugin and group navigation, and saved preferences do not distort a different list.",
+      "observed": "User reported 27 Nov 2026: By plugin makes sense in the agent-plugins repository but not when BCL is used for a single app. The current template hard-codes the control and the renderer can fall back to other. BCL-167 covers the existing multi-plugin toggle, not this context.",
+      "recommendation": "Make navigation adapt to the actual project's issue categories and preserve multi-plugin behavior.",
+      "priority": "high",
+      "source": "User requested",
+      "status": "untested",
+      "area": "batched-change-list",
+      "details": {
+        "kind": "product",
+        "regression_against_main": "unknown"
+      },
+      "created_at": "2026-11-27T06:12:29Z",
+      "first_seen": {
+        "at": "2026-11-27T06:12:29Z",
+        "pr": null,
+        "round": 3,
+        "source": "created_at"
+      },
+      "state_changes": [],
+      "last_seen": {
+        "at": "2026-11-28T05:56:34Z",
+        "source": "verification_check"
+      }
+    },
+    {
+      "id": "BCL-200",
+      "title": "The change-list viewer is hard for owners to review",
+      "summary": "The page puts workflow machinery ahead of the issues and makes important issue context difficult to scan.",
+      "impact": "Owners must decode the process and open extra detail before they can understand progress, priority and what a fix should achieve.",
+      "done_when": "The initial view makes issues and plain-language progress easy to find, issue titles are distinguishable, impact and completion criteria are visible, and technical workflow and evidence remain available on demand. Verify issue navigation, responsive and keyboard behavior with the rendered viewer.",
+      "observed": "User requested a more user-friendly batched change-list UI on 27 Nov 2026. Independent UI and UX reviews of the live PR #124 captures found workflow detail dominates the first viewport, progress labels compete, the navigation truncates titles, and impact and completion criteria sit behind details. Captures: ~/.agents/artifacts/bcl-ui-review-20261127-0610/overview.png, issue.png and details.png. Static captures do not establish interaction or accessibility conformance.",
+      "recommendation": "Redesign the issue-review journey around a concise progress summary and readable issue list, progressively disclosing operational details and evidence.",
+      "priority": "high",
+      "source": "User requested",
+      "status": "untested",
+      "area": "batched-change-list",
+      "details": {
+        "kind": "product",
+        "regression_against_main": "unknown"
+      },
+      "created_at": "2026-11-27T06:12:39Z",
+      "first_seen": {
+        "at": "2026-11-27T06:12:39Z",
+        "pr": null,
+        "round": 3,
+        "source": "created_at"
+      },
+      "state_changes": [],
+      "last_seen": {
+        "at": "2026-11-28T05:56:34Z",
+        "source": "verification_check"
+      }
+    },
+    {
+      "id": "BCL-201",
+      "title": "The repository test inventory can miss inherited test cases",
+      "summary": "The full test inventory can omit a test file when its tests inherit from a shared base in another file.",
+      "impact": "A full test run can report success without executing real tests, giving reviewers a false sense of coverage.",
+      "done_when": "The repository inventory finds runnable unittest cases that inherit an imported test base without counting ordinary scripts as tests; a regression covers inventory and actual runner execution.",
+      "observed": "On 27 Nov 2026 the full PR #124 suite omitted the CL-3 browser test, whose class inherits an imported ViewerBase. An isolated fixture inheriting an imported unittest.TestCase subclass is also classified as a script by scripts/check_inventory.py. The new browser checks are separately moving to the explicit integration contract; this finding covers the general inventory gap.",
+      "recommendation": "Correct test discovery at its owner and verify both inherited tests and non-test scripts in an isolated fixture.",
+      "priority": "high",
+      "source": "Agent reported",
+      "status": "untested",
+      "area": "agent-plugins",
+      "details": {
+        "kind": "bug",
+        "regression_against_main": "unknown"
+      },
+      "created_at": "2026-11-27T06:15:06Z",
+      "first_seen": {
+        "at": "2026-11-27T06:15:06Z",
+        "pr": null,
+        "round": 3,
+        "source": "created_at"
+      },
+      "state_changes": [],
+      "last_seen": {
+        "at": "2026-11-28T05:56:34Z",
+        "source": "verification_check"
+      }
+    },
+    {
+      "id": "BCL-203",
+      "title": "Stopping verification can leave install lanes permanently busy",
+      "summary": "After an interrupted verification run, lanes can remain marked as installing and block a follow-up repair release.",
+      "impact": "An agent cannot install the fix needed to resume verification without an official way to close the stale install markers.",
+      "done_when": "A stopped or interrupted verification run permits an evidence-preserving recovery of completed or interrupted install markers without changing issue verdicts; active installs remain protected. Verify the recovery and release gate with a realistic tracker fixture. Adding an issue must not reopen a stopped run.",
+      "observed": "PR #124 on 28 Nov 2026: after stop-verify for the BCL-202 evidence defect, R2-RACE, R2-PLANHEAD and R2-CL-VIEW remained installing. Release-check for the reviewed BCL-202 fix is blocked. BCL-190 only repairs lists already recorded as merged. Adding BCL-203 then reopened the stopped run as active while retaining stopped and ended_at; source add reopens complete runs unconditionally.",
+      "recommendation": "Provide a guarded recovery for stale install markers on an unmerged list after verification stops, preserving install and verification history.",
+      "priority": "high",
+      "source": "Agent reported",
+      "status": "untested",
+      "area": "batched-change-list",
+      "details": {
+        "kind": "bug",
+        "regression_against_main": "unknown"
+      },
+      "created_at": "2026-11-28T04:26:48Z",
+      "first_seen": {
+        "at": "2026-11-28T04:26:48Z",
+        "pr": null,
+        "round": 3,
+        "source": "created_at"
+      },
+      "state_changes": [],
+      "last_seen": {
+        "at": "2026-11-28T05:56:34Z",
+        "source": "verification_check"
+      }
+    },
+    {
+      "id": "DO-27",
+      "title": "Developer Observability returns too much historical issue data by default",
+      "summary": "The default PR issue response includes every run and round, drowning the current issue summary in historical payload.",
+      "impact": "Agents spend context parsing irrelevant history instead of selecting the failure or task step that needs follow-up.",
+      "done_when": "Default responses show concise current-round context. The skill teaches agents to choose an issue or task-step ID and request one detail at a time, with historical lists available only by explicit request. The same PR query is measured before and after, and the installed client proves this behavior before the issue is closed.",
+      "observed": "User requested high-signal Developer Observability responses with progressive disclosure by default. On the same filtered PR #124 query, the prior response was 4,895,246 characters (23 issues, 783 runs, 57 rounds); current source returns 33,612 characters (23 issues, 4 runs, 1 round). Focused source tests pass. Installed Developer Observability is still 0.1.38, so installed/live acceptance remains pending.",
+      "recommendation": "Make current-round summaries the default; fetch one issue or task-step detail only after selecting its ID, and require scope=all for historical lists.",
+      "priority": "high",
+      "source": "User reported",
+      "status": "untested",
+      "area": "developer-observability",
+      "details": {
+        "kind": "efficiency",
+        "before_response_chars": "4895246",
+        "after_response_chars": "33612",
+        "installed_live_verified": "false",
+        "reference": "observability_issues; scope=now; issue_id for detail; scope=all for history."
+      },
+      "created_at": "2026-11-28T07:20:22Z",
+      "first_seen": {
+        "at": "2026-11-28T07:19:26Z",
+        "pr": "124",
+        "round": 3,
+        "source": "User reported"
+      },
+      "state_changes": [
+        {
+          "at": "2026-11-28T07:20:22Z",
+          "from": "untested",
+          "to": "in_progress",
+          "source": "tracker_update"
+        }
+      ]
+    }
+  ]
+}
