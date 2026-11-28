@@ -1491,6 +1491,7 @@ class ObservabilityAPI:
                     if evidence.get(key) is not None}
         raw_timeline = finding.get('event_timeline', [])
         timeline = []
+        page_ids = set(page)
         safe_evidence_fields = ('tool', 'program', 'error_type', 'exception_type', 'classification', 'exit_code',
                                 'failing_test', 'version', 'first_error_line',
                                 'version_attribution', 'session_attribution',
@@ -1501,7 +1502,8 @@ class ObservabilityAPI:
                              'last_client_wire_type', 'last_client_wire_s', 'last_mic_append_s')
         if isinstance(raw_timeline, list):
             for item in raw_timeline[:64]:
-                if not isinstance(item, dict) or not isinstance(item.get('event_id'), str):
+                if (not isinstance(item, dict) or not isinstance(item.get('event_id'), str)
+                        or item['event_id'] not in page_ids):
                     continue
                 safe = item.get('safe_evidence', {})
                 safe = safe if isinstance(safe, dict) else {}

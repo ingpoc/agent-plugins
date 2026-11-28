@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.40
+
+- Agent MCP issue lists for `agent-plugins` default to a compact shortlist (id, title, state, lane, needs_you); one `issue_id` returns a compact summary, and `include=trail|jobs|rollup` or `scope=all` expands only when requested (DO-27).
+
 ## 0.1.39
 
 - Adds a project-scoped hotfix summary and dashboard card, with one verification, authorization, or rollover evidence facet loaded on demand.
@@ -116,8 +120,6 @@
 
 - Collapse explicitly identified mirrored startup events while retaining provenance.
 
-
-## 0.1.16 (2026-11-06)
 
 - Add task-linked summaries, Ledger diagnostics, microphone state, and island transition evidence.
 
