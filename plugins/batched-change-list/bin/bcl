@@ -1094,8 +1094,7 @@ KNOWN_STAGES = frozenset((
 ))
 
 
-def main():
-    live_state.allow_live_writes()
+def _main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path); parser.add_argument("--render", type=Path)
     parser.add_argument("--progress", type=Path); parser.add_argument("--now")
@@ -1799,5 +1798,14 @@ def main():
 
     finally:
         release_verification_claim()
+
+def main():
+    live_state.allow_live_writes()
+    try:
+        return _main()
+    finally:
+        # Keep the live-write grant scoped to this CLI invocation.
+        live_state._LIVE_WRITES_ALLOWED = False
+
 
 if __name__ == "__main__": main()
