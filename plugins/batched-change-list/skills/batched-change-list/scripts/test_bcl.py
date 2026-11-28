@@ -812,7 +812,7 @@ elif args[:2] != ['pr', 'edit']:
 
     def test_verify_start_runs_driver_self_test(self):
         import inspect
-        self.assertIn("verify_driver.self_test()", inspect.getsource(bcl_entrypoint.main))
+        self.assertIn("verify_driver.self_test()", inspect.getsource(bcl_entrypoint._main))
 
     def test_verify_records_fixed_result_from_a_verifying_lane(self):
         live, command = self._lane_ready()
