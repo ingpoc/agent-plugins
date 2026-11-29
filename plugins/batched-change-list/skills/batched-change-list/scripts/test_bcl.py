@@ -320,7 +320,7 @@ elif args[:2] != ['pr', 'edit']:
         self.data = self.home / "docs/triage/pr-123-findings.json"; self.data.write_text(json.dumps(tracker))
         self.page = self.data.with_suffix(".html"); self.page.write_text("initial")
         self.git(self.home, "add", "."); self.git(self.home, "commit", "-qm", "initial")
-        self.second = self.root / "second"; self.git(self.home, "worktree", "add", "-qb", "other", str(self.second))
+        self.initial_head = self.git(self.home, "rev-parse", "HEAD").stdout.strip()
         other_viewer = self.state / "viewers" / "other-list.json"; other_viewer.parent.mkdir(parents=True, exist_ok=True)
         other_viewer.write_text(json.dumps({"port":53366, "data":"/another/list.json"}))
         self.call_without_viewer("adopt", self.data)
@@ -339,6 +339,13 @@ elif args[:2] != ['pr', 'edit']:
         key = "example/project/123"
         viewer = self.state / "viewers" / (live_state.safe_component(record["repo"].replace("/", "--")) + ".json")
         viewer.write_text(json.dumps({"port": self.viewer_port, "pid": None, "data": record["live"]}))
+
+    @property
+    def second(self):
+        path = self.root / "second"
+        if not path.exists():
+            self.git(self.home, "worktree", "add", "-qb", "other", str(path), self.initial_head)
+        return path
 
     def cleanup_viewers(self):
         owned = viewer_test_guard.viewer_pids_under([self.root])
