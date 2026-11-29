@@ -2337,6 +2337,57 @@ def record_hotfix(document, operation):
     return record
 
 
+def find_direct_hotfix(tracking, identifier):
+    record = next((row for row in tracking.get("hotfix_history", [])
+                   if row.get("mode") == "direct" and row.get("id") == identifier), None)
+    if record is None or record["pr_url"] != (tracking.get("pull_request") or {}).get("url"):
+        raise ValueError("direct hotfix ID is not on this tracker")
+    if record.get("phase") not in {"planned", "verified", "authorized"}:
+        raise ValueError("direct hotfix is beyond candidate verification and authorization")
+    return record
+
+
+def hotfix_evidence(kind, value):
+    fields = ({"head", "verifier", "focused_ref", "suite_ref"} if kind == "verification"
+              else {"head", "owner", "decision_ref", "actions"})
+    if not isinstance(value, dict) or set(value) != fields:
+        raise ValueError(f"hotfix {kind} requires exactly: " + ", ".join(sorted(fields)))
+    result = {}
+    for field in fields - {"actions"}:
+        text = value[field]
+        if not isinstance(text, str) or not text.strip() or len(text) > 400 or not text.isprintable():
+            raise ValueError(f"hotfix {field} must be a short single line")
+        result[field] = text.strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", result["head"]):
+        raise ValueError("hotfix evidence requires the full candidate SHA")
+    if kind == "authority":
+        actions = value["actions"]
+        if (not isinstance(actions, list) or any(action not in ("merge", "rollover", "override_gate") for action in actions)
+                or not {"merge", "rollover"}.issubset(actions) or len(set(actions)) != len(actions)):
+            raise ValueError("hotfix authority requires merge and rollover actions; override_gate is optional")
+        result["actions"] = sorted(actions)
+    return result
+
+
+def record_hotfix_evidence(tracking, operation):
+    record = find_direct_hotfix(tracking, operation.get("hotfix_id"))
+    kind = operation.get("kind")
+    if kind not in {"verification", "authority"}:
+        raise ValueError("unknown hotfix evidence kind")
+    evidence = hotfix_evidence(kind, operation.get("evidence"))
+    if kind == "verification" and evidence["head"] == record["base_head"]:
+        raise ValueError("hotfix verification requires a candidate different from the starting head")
+    if kind == "authority" and record.get("verification", {}).get("head") != evidence["head"]:
+        raise ValueError("hotfix authority must match the verified head")
+    if record.get(kind) != evidence:
+        record[kind] = evidence
+        record[f"{kind}_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        if kind == "verification":
+            record.pop("authority", None)
+            record.pop("authority_at", None)
+        record["phase"] = "verified" if kind == "verification" else "authorized"
+
+
 MAX_ROUND_LANES = 4
 
 
@@ -3898,6 +3949,9 @@ def run(args, parser):
                 if action == "hotfix":
                     record_hotfix(store["document"], operation)
                     findings = store["document"]["findings"]
+                    continue
+                if action == "hotfix-evidence":
+                    record_hotfix_evidence(store["document"]["tracking"], operation)
                     continue
                 index = find_index(findings, operation.get("id"))
                 if action == "update":

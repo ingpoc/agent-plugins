@@ -128,5 +128,10 @@ The spec captures the four admission criteria as reproduction, bounded paths,
 acceptance, and recovery, plus the PR base head and owner decision reference.
 The focused CLI fixtures passed for legacy and direct admission, head mismatch,
 missing authorization reference, unrelated edits, idempotent retry, and unchanged
-findings and merge count. This is source fixture evidence. Candidate verification,
-merge authority, recovery, MCP, and installed acceptance remain pending.
+findings and merge count. Candidate verification and owner decision receipts
+now use separate commands. Fixtures cover a snapshot-only candidate, a committed
+out-of-scope file, remote head mismatch, and clearing authority when new
+verification replaces the prior candidate. The receipts capture supplied
+evidence references. They do not run tests, inspect owner messages, or merge a
+PR. The manual end-to-end merge and rollover replay, resumable continuation,
+MCP, and installed acceptance remain pending.

@@ -438,6 +438,46 @@ def _rollover_successor(record, merge_commit):
     return None
 
 
+def _hotfix_paths(raw):
+    return {os.fsdecode(path) for path in raw.split(b"\0") if path}
+
+
+def _check_hotfix_paths(paths, scopes):
+    if any(not any(path == scope or path.startswith(scope + "/") for scope in scopes) for path in paths):
+        raise ValueError("direct hotfix found changes outside its declared paths")
+
+
+def _hotfix_evidence_operation(args, tracking, tracker):
+    home = tracker["home"]
+    kind, source = ("verification", args.hotfix_proof) if args.hotfix_proof else ("authority", args.hotfix_authority)
+    record = manage_findings.find_direct_hotfix(tracking, args.hotfix_id)
+    evidence = manage_findings.hotfix_evidence(kind, json.loads(source.read_text()))
+    head = evidence["head"]
+    if kind == "verification":
+        if record.get(kind) != evidence:
+            if live_state.git(home, "rev-parse", "HEAD") != head:
+                raise ValueError("hotfix proof must match the local candidate head")
+            managed = {tracker.get("snapshot"), tracker.get("html")}
+            dirty = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z", "HEAD"], cwd=home)
+            untracked = subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=home)
+            if _hotfix_paths(dirty + untracked) - managed:
+                raise ValueError("hotfix proof requires a clean candidate outside the managed tracker and report")
+            subprocess.run(["git", "merge-base", "--is-ancestor", record["base_head"], head], cwd=home, check=True)
+            changed = subprocess.check_output(
+                ["git", "diff", "--no-renames", "--name-only", "-z", record["base_head"], head], cwd=home)
+            paths = _hotfix_paths(changed) - managed
+            _check_hotfix_paths(paths, record["paths"])
+            if not paths:
+                raise ValueError("hotfix proof requires a committed patch in scope")
+    else:
+        if record.get("verification", {}).get("head") != head:
+            raise ValueError("hotfix authority must match the verified head")
+        remote = _merge_check_remote(record["pr_url"], home)
+        if remote.get("state") not in {"open", "draft"} or remote.get("head") != head:
+            raise ValueError("hotfix authority must match the current remote PR head")
+    return {"action": "hotfix-evidence", "hotfix_id": record["id"], "kind": kind, "evidence": evidence}
+
+
 def _merge_check(data, record, version):
     tracking = data["tracking"]
     findings = data["findings"]
@@ -1207,6 +1247,9 @@ def _main():
     parser.add_argument("--progress", type=Path); parser.add_argument("--now")
     parser.add_argument("--ids", action="append", default=[]); parser.add_argument("--plan", type=Path)
     parser.add_argument("--hotfix-spec", type=Path, help="hotfix: admit direct work from a JSON scope and evidence record")
+    parser.add_argument("--hotfix-id", help="hotfix: stable ID for a direct hotfix")
+    parser.add_argument("--hotfix-proof", type=Path, help="hotfix: record candidate verification from JSON")
+    parser.add_argument("--hotfix-authority", type=Path, help="hotfix: record the owner's decision from JSON")
     parser.add_argument("--into", help="merge: the finding that absorbs the others")
     parser.add_argument("--result"); parser.add_argument("--issues", type=Path); parser.add_argument("--sections", type=Path); parser.add_argument("--draft", type=Path)
     parser.add_argument("--scope", choices=("post_merge",), help="introspect: record a post-merge Introspect")
@@ -1236,8 +1279,8 @@ def _main():
     command_args = job_command if args.stage == "job" or (args.stage == "report-step" and job_command) else unknown
     if args.stage not in KNOWN_STAGES:
         parser.error("unknown stage")
-    if args.hotfix_spec and args.stage != "hotfix":
-        parser.error("--hotfix-spec is only valid for hotfix")
+    if any((args.hotfix_spec, args.hotfix_id, args.hotfix_proof, args.hotfix_authority)) and args.stage != "hotfix":
+        parser.error("hotfix options are only valid for hotfix")
     if args.stage == "install-local":
         try: install_local()
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
@@ -1387,7 +1430,13 @@ def _main():
         report, base = live_state.report_paths(record, live)
         try:
             direct_id = None
-            if args.hotfix_spec:
+            if args.hotfix_id or args.hotfix_proof or args.hotfix_authority:
+                if (not args.hotfix_id or bool(args.hotfix_proof) == bool(args.hotfix_authority)
+                        or args.ids or args.hotfix_spec or args.by or args.reason):
+                    raise ValueError("hotfix evidence requires --hotfix-id and exactly one of --hotfix-proof or --hotfix-authority")
+                operation = _hotfix_evidence_operation(args, tracking, record)
+                direct_id = args.hotfix_id
+            elif args.hotfix_spec:
                 if args.ids:
                     raise ValueError("use --hotfix-spec or --ids")
                 operation.update(direct=json.loads(args.hotfix_spec.read_text()),
@@ -1408,10 +1457,7 @@ def _main():
                     raise ValueError("direct hotfix requires matching tracker, worktree, and open PR heads")
                 changed = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z", "HEAD"], cwd=home)
                 untracked = subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=home)
-                paths = [os.fsdecode(path) for path in (changed + untracked).split(b"\0") if path]
-                if any(not any(path == allowed or path.startswith(allowed + "/") for allowed in admission["paths"])
-                       for path in paths):
-                    raise ValueError("direct hotfix found changes outside its declared paths")
+                _check_hotfix_paths(_hotfix_paths(changed + untracked), admission["paths"])
             elif not args.ids or not (args.reason or "").strip() or not (args.by or "").strip():
                 raise ValueError("hotfix requires --ids ID, --by APPROVER, and --reason")
             _job_write(record, live, report, base, [operation])

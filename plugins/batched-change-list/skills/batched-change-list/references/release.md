@@ -21,3 +21,17 @@ decision for the work). The worktree and open PR must match the starting head.
 Direct admission records a planned hotfix in the tracker without creating a
 finding or affecting gate counts. The admission record does not grant authority
 to install, merge, roll over, or override a gate.
+
+For a direct hotfix ID, record passing candidate checks with `bcl --data TRACKER
+hotfix --hotfix-id ID --hotfix-proof FILE`. The JSON contains the full candidate
+`head`, `verifier`, `focused_ref`, and `suite_ref`. Supply references to actual
+passing results for that commit. BCL checks ancestry, the committed patch's
+scope, and worktree cleanliness outside the managed tracker and report. Only
+those two generated paths are excluded from the product patch check.
+
+Record the separate owner decision with `bcl --data TRACKER hotfix --hotfix-id
+ID --hotfix-authority FILE`. The JSON contains `head`, `owner`, `decision_ref`,
+and `actions` containing `merge` and `rollover`. Include `override_gate` only
+when the owner explicitly authorized it. The head must match both the recorded
+verification and the remote PR. A replacement verification clears the old
+decision. These commands record evidence and do not execute a release.

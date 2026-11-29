@@ -3307,7 +3307,8 @@ elif args[:2] != ['pr', 'edit']:
         self.assertEqual(started.returncode, 0, started.stderr)
         self.git(self.home, "add", ".")
         self.git(self.home, "commit", "--allow-empty", "-qm", "freeze adopted tracker")
-        live = Path(json.loads((self.state / "registry.json").read_text())["example/project/123"]["live"])
+        tracker = json.loads((self.state / "registry.json").read_text())["example/project/123"]
+        live = Path(tracker["live"])
         before = json.loads(live.read_text())
         head = live_state.git(self.home, "rev-parse", "HEAD")
         spec_file = self.root / "hotfix.json"
@@ -3345,6 +3346,54 @@ elif args[:2] != ['pr', 'edit']:
         self.assertEqual(after["tracking"].get("plan"), before["tracking"].get("plan"))
         self.assertEqual(bcl_entrypoint.manage_findings.check_gate_count.merge_gate_count(after),
                          bcl_entrypoint.manage_findings.check_gate_count.merge_gate_count(before))
+
+        proof = self.root / "proof.json"
+        authority = self.root / "authority.json"
+        identity = ("--hotfix-id", receipt["id"])
+        self.git(self.home, "add", tracker["snapshot"], tracker["html"])
+        self.git(self.home, "commit", "-qm", "snapshot admission")
+        snapshots_only = live_state.git(self.home, "rev-parse", "HEAD")
+        proof_data = {"head": snapshots_only, "verifier": "Reviewer",
+                      "focused_ref": "disposable check receipt", "suite_ref": "package suite receipt"}
+        proof.write_text(json.dumps(proof_data))
+        self.assertIn("requires a committed patch in scope",
+                      self.call_without_viewer("hotfix", live, *identity, "--hotfix-proof", proof).stderr)
+        changed = self.home / "plugins" / "batched-change-list" / "fix.py"
+        changed.parent.mkdir(parents=True)
+        for revision in ("first", "second"):
+            changed.write_text(f"# {revision}\n")
+            self.git(self.home, "add", str(changed))
+            self.git(self.home, "commit", "-qm", revision)
+            candidate = live_state.git(self.home, "rev-parse", "HEAD")
+            proof_data["head"] = candidate
+            proof.write_text(json.dumps(proof_data))
+            result = self.call_without_viewer("hotfix", live, *identity, "--hotfix-proof", proof)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            current = json.loads(result.stdout)
+            self.assertEqual(current["verification"]["head"], candidate)
+            self.assertEqual(current["phase"], "verified")
+            self.assertNotIn("authority", current)
+            if revision == "first":
+                authority.write_text(json.dumps({"head": candidate, "owner": "Owner",
+                                                 "decision_ref": "owner approved this exact head",
+                                                 "actions": ["merge", "rollover"]}))
+                with patch.object(bcl_entrypoint, "_merge_check_remote", return_value={"state": "open", "head": head}):
+                    refused = self.call_without_viewer("hotfix", live, *identity, "--hotfix-authority", authority)
+                self.assertIn("current remote PR head", refused.stderr)
+                with patch.object(bcl_entrypoint, "_merge_check_remote", return_value={"state": "open", "head": candidate}):
+                    authorized = self.call_without_viewer("hotfix", live, *identity, "--hotfix-authority", authority)
+                self.assertEqual(authorized.returncode, 0, authorized.stderr)
+                self.assertEqual(json.loads(authorized.stdout)["phase"], "authorized")
+        refused = self.call_without_viewer("hotfix", live, *identity, "--hotfix-authority", authority)
+        self.assertIn("match the verified head", refused.stderr)
+        outside.write_text("unrelated committed change")
+        self.git(self.home, "add", str(outside))
+        self.git(self.home, "commit", "-qm", "outside admitted scope")
+        proof_data["head"] = live_state.git(self.home, "rev-parse", "HEAD")
+        proof.write_text(json.dumps(proof_data))
+        refused = self.call_without_viewer("hotfix", live, *identity, "--hotfix-proof", proof)
+        self.assertIn("outside its declared paths", refused.stderr)
+        self.assertEqual(json.loads(live.read_text())["findings"], before["findings"])
 
     def test_post_merge_introspect_command_records_on_a_fresh_list(self):
         registry_path = self.state / "registry.json"
