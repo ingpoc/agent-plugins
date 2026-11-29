@@ -55,7 +55,7 @@ existing backend. It never writes trackers or originates merge or release action
 
 ### 2. Prove and then automate the merge-to-successor handoff
 
-- [ ] Run the sequence manually in a disposable repository and tracker first:
+- [x] Run the sequence manually in a disposable repository and tracker first:
   reproduce, fix, independently verify the candidate, run `bcl merge-check`,
   merge the pinned authorized head, confirm its merge SHA, find or create the
   successor PR, carry unresolved IDs, retain parked items, and verify the
@@ -133,5 +133,12 @@ now use separate commands. Fixtures cover a snapshot-only candidate, a committed
 out-of-scope file, remote head mismatch, and clearing authority when new
 verification replaces the prior candidate. The receipts capture supplied
 evidence references. They do not run tests, inspect owner messages, or merge a
-PR. The manual end-to-end merge and rollover replay, resumable continuation,
-MCP, and installed acceptance remain pending.
+PR. The local manual rehearsal passed in
+`test_direct_hotfix_manual_merge_and_rollover_rehearsal`. It reproduced the
+defect, merged the verified SHA in a disposable Git repository, and called the
+existing BCL stages separately. The fixture pauses after merge and confirms no
+successor exists, then rolls over, refuses a duplicate, and publishes the
+successor viewer. It checks the retained issue, parked sidecar, and source
+receipt. Forge responses were simulated. The new bound merge receipt refuses
+head drift and a mismatched override and can be replayed. Resumable
+continuation, MCP, and installed acceptance remain pending.

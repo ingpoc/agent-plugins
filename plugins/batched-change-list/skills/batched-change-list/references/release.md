@@ -35,3 +35,10 @@ and `actions` containing `merge` and `rollover`. Include `override_gate` only
 when the owner explicitly authorized it. The head must match both the recorded
 verification and the remote PR. A replacement verification clears the old
 decision. These commands record evidence and do not execute a release.
+
+After the authorized PR actually merges, use `bcl --data TRACKER merged
+--hotfix-id ID` to record its remote merge receipt. BCL matches the merged PR
+head against the verified and authorized SHA before recording anything. If it
+needs a gate override, use `--force --reason DECISION_REF` with the recorded
+owner decision and `override_gate` action. Repeating receipt capture for the
+same merge does not create a second hotfix record.

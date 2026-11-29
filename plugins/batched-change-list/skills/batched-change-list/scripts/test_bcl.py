@@ -3395,6 +3395,113 @@ elif args[:2] != ['pr', 'edit']:
         self.assertIn("outside its declared paths", refused.stderr)
         self.assertEqual(json.loads(live.read_text())["findings"], before["findings"])
 
+    def test_direct_hotfix_manual_merge_and_rollover_rehearsal(self):
+        registry_path = self.state / "registry.json"
+        source = json.loads(registry_path.read_text())["example/project/123"]
+        live = Path(source["live"])
+        doc = json.loads(live.read_text())
+        stamp = "2026-11-24T12:00:00Z"
+        doc["findings"][0]["status"] = "in_progress"
+        doc["findings"][1]["status"] = "verified_fixed"
+        doc["tracking"].update(round=1, cycle=1, stages_reached=["collect", "introspect"],
+                               workflow={"stage": "gate", "updated_at": stamp}, introspect={
+                                   "result": "Source run reviewed", "at": stamp, "steps": [], "none": [],
+                                   "round": 1, "cycle": 1, "sections": {
+                                       name: {"none": "Reviewed"} for name in
+                                       ("delete", "simplify", "optimize", "automate")}})
+        live.write_text(json.dumps(doc))
+        self.data.write_text(json.dumps(doc))
+        parked = live.parent / "parked.json"
+        blocked = {**doc["findings"][0], "id": "PARKED-01", "status": "blocked", "needs": "external device"}
+        parked.write_text(json.dumps([blocked]))
+        parked_before = parked.read_bytes()
+
+        product = self.home / "check.py"
+        product.write_text("assert False\n")
+        self.git(self.home, "add", ".")
+        self.git(self.home, "commit", "-qm", "reproducible baseline")
+        base = self.git(self.home, "rev-parse", "HEAD").stdout.strip()
+        self.git(self.second, "merge", "--ff-only", base)
+        self.assertNotEqual(subprocess.run([sys.executable, str(product)], capture_output=True).returncode, 0)
+        spec = self.root / "admission.json"
+        spec.write_text(json.dumps({"title": "Restore check", "base_head": base, "paths": ["check.py"],
+                                    "reproduction": "check.py exits 1 on the baseline",
+                                    "acceptance": "check.py exits 0", "recovery": "Revert check.py",
+                                    "authorization_ref": "disposable fixture owner decision"}))
+        remote = {"provider": "gh", "state": "open", "head": base, "ci_passing": True, "mergeable": True}
+        reason = "fixture owner authorized the threshold override"
+        with patch.object(bcl_entrypoint, "_merge_check_remote", return_value=remote):
+            admit = self.call_without_viewer("hotfix", live, "--hotfix-spec", spec, "--by", "Owner", "--reason", reason)
+        self.assertEqual(admit.returncode, 0, admit.stderr)
+        hotfix_id = json.loads(admit.stdout)["id"]
+        product.write_text("assert True\n")
+        self.git(self.home, "add", "check.py")
+        self.git(self.home, "commit", "-qm", "restore check")
+        candidate = self.git(self.home, "rev-parse", "HEAD").stdout.strip()
+        self.assertEqual(subprocess.run([sys.executable, str(product)], capture_output=True).returncode, 0)
+        proof = self.root / "manual-proof.json"
+        proof.write_text(json.dumps({"head": candidate, "verifier": "fixture reviewer",
+                                     "focused_ref": "check.py subprocess exit 0",
+                                     "suite_ref": "disposable fixture package has one check"}))
+        result = self.call_without_viewer("hotfix", live, "--hotfix-id", hotfix_id, "--hotfix-proof", proof)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        authority = self.root / "manual-authority.json"
+        authority.write_text(json.dumps({"head": candidate, "owner": "Owner", "decision_ref": reason,
+                                         "actions": ["merge", "rollover", "override_gate"]}))
+        remote["head"] = candidate
+        with patch.object(bcl_entrypoint, "_merge_check_remote", return_value=remote):
+            result = self.call_without_viewer("hotfix", live, "--hotfix-id", hotfix_id, "--hotfix-authority", authority)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            preflight = self.call_without_viewer("merge-check", live)
+        self.assertEqual(preflight.returncode, 0, preflight.stderr)
+        self.assertEqual(json.loads(preflight.stdout)["remote"]["head"], candidate)
+        self.assertEqual(json.loads(preflight.stdout)["gates"]["merge"]["fixed"], 1)
+        result = self.call_without_viewer("report", live, "--force", "--reason", reason)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        self.git(self.second, "merge", "--no-ff", candidate, "-m", "merge exactly the verified hotfix")
+        merge_sha = self.git(self.second, "rev-parse", "HEAD").stdout.strip()
+        self.assertEqual(self.git(self.second, "rev-parse", "HEAD^2").stdout.strip(), candidate)
+        remote.update(state="merged", head=base, commit_sha=merge_sha, merged_at=stamp, branch="feature-123")
+        merge_args = ("--hotfix-id", hotfix_id, "--force")
+        with patch.object(bcl_entrypoint, "_merge_check_remote", return_value=remote):
+            stale = self.call_without_viewer("merged", live, *merge_args, "--reason", reason)
+            self.assertIn("authority for the verified remote head", stale.stderr)
+            remote["head"] = candidate
+            unapproved = self.call_without_viewer("merged", live, *merge_args, "--reason", "different reason")
+            self.assertIn("requires the recorded owner decision", unapproved.stderr)
+            result = self.call_without_viewer("merged", live, *merge_args, "--reason", reason)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            replay = self.call_without_viewer("merged", live, *merge_args, "--reason", reason)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+        saved = json.loads(live.read_text())["tracking"]["hotfix_history"][-1]
+        self.assertEqual(saved["phase"], "merged")
+        self.assertEqual(saved["merge"]["commit_sha"], merge_sha)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("example/project/124", json.loads(registry_path.read_text()))
+        merged_source = live.read_bytes()
+
+        successor_home = self.root / "feature-124"
+        self.git(self.second, "worktree", "add", "-qb", "feature-124", str(successor_home), merge_sha)
+        rollover = ("--new-pr", "124", "--worktree", "feature-124", "--force", "--reason", reason)
+        result = self.call_without_viewer("rollover", live, *rollover)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        duplicate = self.call_without_viewer("rollover", live, *rollover)
+        self.assertNotEqual(duplicate.returncode, 0)
+        registry = json.loads(registry_path.read_text())
+        successor = registry["example/project/124"]
+        successor_live = Path(successor["live"])
+        next_doc = json.loads(successor_live.read_text())
+        self.assertEqual(next_doc["tracking"]["rollover"]["source_merge"]["commit_sha"], merge_sha)
+        self.assertEqual([(r["id"], r["status"]) for r in next_doc["findings"]], [("ISSUE-01", "untested")])
+        self.assertEqual(parked.read_bytes(), parked_before)
+        self.assertEqual(live.read_bytes(), merged_source)
+        started = self.call("start", successor_live)
+        self.assertEqual(started.returncode, 0, started.stderr)
+        viewer = json.loads(self.viewer_state_path(successor_live).read_text())
+        self.assertEqual(Path(viewer["data"]), successor_live)
+        self.assertIn("ISSUE-01", (successor_home / successor["html"]).read_text())
+
     def test_post_merge_introspect_command_records_on_a_fresh_list(self):
         registry_path = self.state / "registry.json"
         registry = json.loads(registry_path.read_text())

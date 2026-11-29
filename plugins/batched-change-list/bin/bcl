@@ -390,13 +390,15 @@ def _pull_request_data(provider, url, repo):
             continue
     return None, f"{provider} could not return merge metadata"
 
-def _merge_check_remote(url, home):
+def _merge_check_remote(url, home, *, receipt=False):
     number = re.search(r"/pull/(\d+)$", urlsplit(url).path)
     if not number:
         return {"state": "unlinked"}
     provider = _provider(url)
     fields = ("state,headRefOid,isDraft,mergeStateStatus,statusCheckRollup" if provider == "gh"
               else "status,headSha,mergeability")
+    if receipt:
+        fields += ",mergeCommit,mergedAt,headRefName" if provider == "gh" else ",mergeCommitSha,mergedAt,headRef"
     try:
         repo = live_state.repo_id(home, provider)
         result = subprocess.run(
@@ -407,17 +409,21 @@ def _merge_check_remote(url, home):
         return {"state": "unknown", "provider": provider}
     if not isinstance(data, dict):
         return {"state": "unknown", "provider": provider}
+    extra = {}
+    if receipt:
+        extra = {"commit_sha": _merge_commit(data.get("mergeCommitSha") or data.get("mergeCommit")),
+                 "merged_at": data.get("mergedAt"), "branch": data.get("headRef") or data.get("headRefName")}
     if provider == "origin":
         merge = data.get("mergeability") or {}
         return {"provider": provider, "state": data.get("status", "unknown"), "head": data.get("headSha"),
-                "ci_passing": merge.get("ciPassing"), "mergeable": merge.get("mergeable")}
+                "ci_passing": merge.get("ciPassing"), "mergeable": merge.get("mergeable"), **extra}
     checks = data.get("statusCheckRollup") or []
     ci_passing = all((row.get("status") == "COMPLETED"
                       and row.get("conclusion") in {"SUCCESS", "SKIPPED", "NEUTRAL"})
                      or row.get("state") == "SUCCESS" for row in checks) if checks else None
     return {"provider": provider, "state": "draft" if data.get("isDraft") else data.get("state", "unknown").lower(),
             "head": data.get("headRefOid"), "ci_passing": ci_passing,
-            "mergeable": data.get("mergeStateStatus") == "CLEAN"}
+            "mergeable": data.get("mergeStateStatus") == "CLEAN", **extra}
 
 
 def _rollover_successor(record, merge_commit):
@@ -1279,8 +1285,10 @@ def _main():
     command_args = job_command if args.stage == "job" or (args.stage == "report-step" and job_command) else unknown
     if args.stage not in KNOWN_STAGES:
         parser.error("unknown stage")
-    if any((args.hotfix_spec, args.hotfix_id, args.hotfix_proof, args.hotfix_authority)) and args.stage != "hotfix":
-        parser.error("hotfix options are only valid for hotfix")
+    if any((args.hotfix_spec, args.hotfix_proof, args.hotfix_authority)) and args.stage != "hotfix":
+        parser.error("hotfix evidence options are only valid for hotfix")
+    if args.hotfix_id and args.stage not in {"hotfix", "merged"}:
+        parser.error("--hotfix-id requires hotfix or merged")
     if args.stage == "install-local":
         try: install_local()
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
@@ -1581,6 +1589,29 @@ def _main():
         sys.stdout.write(result.stdout)
         return
     if args.stage == "merged":
+        hotfix_head = None
+        if args.hotfix_id:
+            try:
+                if any((args.pr_url, args.merge_commit, args.merged_at, args.base_branch)):
+                    raise ValueError("hotfix merge receipt must come from its registered remote PR")
+                hotfix = manage_findings.find_direct_hotfix(tracking, args.hotfix_id, phases={"authorized", "merged"})
+                remote = _merge_check_remote(hotfix["pr_url"], record["home"], receipt=True)
+                hotfix_head = remote.get("head")
+                manage_findings.check_hotfix_merge_authority(hotfix, hotfix_head, args.force, args.reason)
+                if remote["state"] != "merged" or not remote.get("commit_sha") or not remote.get("merged_at"):
+                    raise ValueError("hotfix merge receipt requires a confirmed remote merge")
+                if hotfix["phase"] == "merged":
+                    if hotfix["merge"]["commit_sha"] != remote["commit_sha"]:
+                        raise ValueError("remote merge differs from the recorded hotfix merge")
+                    live_state.snapshot(record, live)
+                    live_state.stop_viewer(key, record)
+                    print(json.dumps(hotfix["merge"]))
+                    return
+                args.merge_commit, args.merged_at, args.base_branch = remote["commit_sha"], remote["merged_at"], remote.get("branch")
+                if not args.base_branch:
+                    raise ValueError("hotfix merge receipt requires the remote head branch")
+            except (OSError, RuntimeError, ValueError) as error:
+                parser.error(str(error))
         if args.force:
             try:
                 args.reason = manage_findings.require_override_reason(args.reason, "merged")
@@ -1606,6 +1637,8 @@ def _main():
         report, base = live_state.report_paths(record, live)
         command = [sys.executable, str(MANAGE), "batch", str(live), "-", "--render", str(report), "--base", str(base)]
         operation = {"action":"set-stage", "stage":"merged", "merged":merged}
+        if args.hotfix_id:
+            operation.update(hotfix_id=args.hotfix_id, hotfix_head=hotfix_head)
         if args.force:
             operation["override_reason"] = args.reason.strip()
             command.append("--force")

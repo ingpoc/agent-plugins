@@ -2337,14 +2337,25 @@ def record_hotfix(document, operation):
     return record
 
 
-def find_direct_hotfix(tracking, identifier):
+def find_direct_hotfix(tracking, identifier, *, phases=("planned", "verified", "authorized")):
     record = next((row for row in tracking.get("hotfix_history", [])
                    if row.get("mode") == "direct" and row.get("id") == identifier), None)
     if record is None or record["pr_url"] != (tracking.get("pull_request") or {}).get("url"):
         raise ValueError("direct hotfix ID is not on this tracker")
-    if record.get("phase") not in {"planned", "verified", "authorized"}:
-        raise ValueError("direct hotfix is beyond candidate verification and authorization")
+    if record.get("phase") not in phases:
+        raise ValueError("direct hotfix is not in a phase that permits this operation")
     return record
+
+
+def check_hotfix_merge_authority(record, head, force, reason):
+    authority = record.get("authority") or {}
+    if not head or (record.get("verification") or {}).get("head") != head or authority.get("head") != head:
+        raise ValueError("hotfix merge requires authority for the verified remote head")
+    if "merge" not in authority.get("actions", []):
+        raise ValueError("hotfix has no merge authority")
+    if force and ("override_gate" not in authority["actions"] or not isinstance(reason, str)
+                  or reason.strip() != authority.get("decision_ref")):
+        raise ValueError("hotfix gate override requires the recorded owner decision")
 
 
 def hotfix_evidence(kind, value):
@@ -3830,6 +3841,12 @@ def run(args, parser):
                         raise ValueError("stale_after_min must be a positive integer")
                     if stage == "merged":
                         merged = validate_merged_record(operation.get("merged"))
+                        if "hotfix_id" in operation:
+                            hotfix = find_direct_hotfix(tracking, operation["hotfix_id"], phases={"authorized"})
+                            check_hotfix_merge_authority(hotfix, operation.get("hotfix_head"), args.force,
+                                                         operation.get("override_reason"))
+                            hotfix["merge"] = {key: merged[key] for key in ("commit_sha", "merged_at")}
+                            hotfix["phase"] = "merged"
                         tracking["merged"] = copy.deepcopy(merged)
                         updated_at = merged["merged_at"]
                         clear_finished_running_state(store["document"], updated_at, merged=True)
