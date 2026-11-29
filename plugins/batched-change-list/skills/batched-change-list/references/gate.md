@@ -2,6 +2,8 @@
 
 Before merge or rollover, run `bcl --data <live-tracker.json> merge-check`. It returns the remote PR head and CI verdict, BCL gate counts and exclusions, recorded overrides, pending IDs and the next action. It reads only. The plugin version and gate rules fingerprint identify the rules used if two copies disagree. Use `bcl status` when you need lane detail. A clear preflight still requires merge authorization and an unchanged head.
 
+`check_gate_count.py` owns the gate counts used by the preflight and can check the merge gate without contacting the forge.
+
 The gate counts `verified_fixed` findings on **this list** except IDs in `tracking.rollover.excluded_ids` and completed `WF-` records marked `fixed_in: Introspect`. Those records only document a review. Real process and page-tool findings still count, including older unresolved `WF-` findings.
 
 The report gate is met when the count reaches `tracking.rollover_threshold` (default `gate.default_threshold` in `scripts/workflow_definition.json`), or when no counted findings remain open. Rollover requires the count to reach the higher of the rollover threshold and `gate.merge_previous_pr_threshold`; it has no no-open-findings exception. Merging the previous PR also requires `gate.merge_previous_pr_threshold` and does not inherit the no-open-findings exception.

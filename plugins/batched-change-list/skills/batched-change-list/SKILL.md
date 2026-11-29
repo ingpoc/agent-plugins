@@ -22,7 +22,7 @@ description: Use when collecting findings one at a time, managing build-install-
 | Install | After group review | `references/install.md` | `bcl install`, `bcl release-check` |
 | Verify | After its install | `references/verify.md` | `bcl verify` |
 | Introspect | After every round's Verify | `references/introspect.md` | `bcl introspect`, `check_introspect.py` |
-| Gate | After Introspect or before merge and rollover | `references/gate.md` | `bcl merge-check` |
+| Gate | After Introspect or checking rollover | `references/gate.md` | `bcl merge-check` |
 | Report & roll over | When gate is met | `references/report-rollover.md` | `bcl report`, `bcl rollover` |
 | Merge previous PR | When the PR merges |  | `bcl merged`, `bcl install-local` |
 
