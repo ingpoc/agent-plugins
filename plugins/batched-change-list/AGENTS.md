@@ -14,7 +14,7 @@ Requires `python3` (standard library only). Nothing else to install or configure
 
 1. Confirm the skill is listed: `batched-change-list`. If the client lists plugins but not their skills, its skill discovery is off; fix that in the client, not by copying this folder elsewhere.
 2. Put the initial tracker in the product repo using `skills/batched-change-list/examples/findings.json` as the shape, then run `bcl --data <tracker.json> adopt`. The live tracker is outside git; successful stages snapshot JSON and HTML and commit them only in the adopting home worktree.
-3. Self-validate the package after any edit:
+3. For chart or docs-only changes, regenerate the chart if affected and check it with `python3 scripts/statechart.py --check` from the skill directory. For runtime changes, run affected tests as you work and the full suite once on the final candidate before shipping:
 
 ```sh
 cd skills/batched-change-list

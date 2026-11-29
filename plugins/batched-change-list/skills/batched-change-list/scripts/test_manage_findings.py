@@ -231,7 +231,7 @@ class ManageFindingsTests(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("gated lane", refused.stderr)
 
-    def test_collect_is_refused_until_post_merge_introspect(self):
+    def test_collect_is_available_without_post_merge_introspect(self):
         document = copy.deepcopy(self.document)
         document["findings"][0]["status"] = "in_progress"
         document["tracking"] = {"cycle": 2, "round": 1, "stages_reached": [],
@@ -240,11 +240,10 @@ class ManageFindingsTests(unittest.TestCase):
         start = {"action": "set-activity", "stage": "collect", "ids": [document["findings"][0]["id"]],
                  "now": "Started collection"}
         result = self._replay_batch(document, start)
-        self.assertNotEqual(result.returncode, 0, result.stderr)
-        self.assertIn("post-merge Introspect", result.stderr)
-        document["tracking"]["post_merge_introspect"] = {"scope": "post_merge", "at": "2026-11-24T12:01:00Z"}
-        allowed = self._replay_batch(document, start)
-        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        saved = json.loads(self.data.read_text())
+        self.assertEqual(saved["tracking"]["workflow"]["stage"], "collect")
+        self.assertNotIn("post_merge_introspect", saved["tracking"])
 
     def test_post_merge_introspect_records_without_verify_and_keeps_collect_open(self):
         import check_introspect
@@ -803,7 +802,7 @@ class ManageFindingsTests(unittest.TestCase):
 
     def test_each_phase_updates_the_timeline_and_can_be_cleared(self):
         ops, page = self.root / 'phase.json', self.root / 'report.html'
-        for stage in ('collect', 'present', 'plan_fix', 'None'):
+        for stage in ('collect', 'plan_fix', 'None'):
             pre = []
             if stage == 'plan_fix':
                 pre.extend([{'action':'set-plan','plan':{'round':1,'groups':[{'id':'A','finding_ids':['ISSUE-01'],'depends_on':[],'status':'pending'}]}},
@@ -816,7 +815,7 @@ class ManageFindingsTests(unittest.TestCase):
             expected = None if stage == 'None' else stage
             self.assertEqual(doc['tracking']['workflow']['stage'], expected)
             html = page.read_text()
-            current_steps = 1 if stage in ('collect', 'present') else 0
+            current_steps = 1 if stage == 'collect' else 0
             with self.subTest(stage=stage):
                 self.assertEqual(html.count('aria-current="step"'), current_steps)
             self.assertNotIn('class="workflow-now"', html)
@@ -971,16 +970,18 @@ class ManageFindingsTests(unittest.TestCase):
         second["tracking"].pop("last_written_at")
         self.assertEqual(first, second)
 
-    def test_plan_fix_cannot_restart_before_current_introspect(self):
+    def test_plan_fix_can_restart_without_current_introspect(self):
         plan = {'action':'set-plan','plan':{'round':1,'groups':[{'id':'A','name':'Plain group','finding_ids':['ISSUE-01'],'depends_on':[],'status':'pending','worktree':'fix-a','codex':{'implementer_session':'writer','reviewer_session':'reviewer'}}]}}
         self.data.write_text(json.dumps(self._path1_pre()))
         before = self.data.read_bytes()
         ops = self.root / 'round.json'
         ops.write_text(json.dumps([plan, {'action':'set-activity','stage':'plan_fix','ids':['ISSUE-01'],'now':'Plan'}]))
         result = self.cli('batch', self.data, ops, '--render', self.root / 'round.html')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("record this round's introspect", result.stderr)
-        self.assertEqual(self.data.read_bytes(), before)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        saved = json.loads(self.data.read_text())
+        self.assertEqual(saved["tracking"]["workflow"]["stage"], "plan_fix")
+        self.assertEqual(saved["tracking"]["round"], 1)
+        self.assertNotIn("introspect", saved["tracking"])
 
     def test_set_activity_marks_group_and_renders_single_now_line(self):
         operations, page = self.root / 'activity.json', self.root / 'activity.html'
@@ -1038,7 +1039,7 @@ class ManageFindingsTests(unittest.TestCase):
         result = self.cli('batch', self.data, operations, '--render', page)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_full_cycle_needs_introspect_before_report_small_cycle_does_not(self):
+    def test_forced_report_does_not_require_introspect(self):
         page = self.root / 'gate.html'
         def batch(*items, force=False):
             ops = self.root / 'gate.json'
@@ -1051,8 +1052,9 @@ class ManageFindingsTests(unittest.TestCase):
         document.setdefault('tracking', {})['plan'] = {'round':1,'groups':[{'id':'A','finding_ids':['ISSUE-01'],'depends_on':[],'status':'pending'}]}
         document['tracking']['stages_reached'] = ['verify']
         self.data.write_text(json.dumps(document))
-        result = batch({'action':'introspect','sections':{'delete':{'none':'No deletions this cycle.'},'simplify':{'none':'No simplifications this cycle.'},'optimize':{'none':'No optimizations this cycle.'},'automate':{'none':'No automations this cycle.'}},'result':'no issues'}, {'action':'set-stage','stage':'report_rollover'}, force=True)
+        result = batch({'action':'set-stage','stage':'report_rollover'}, force=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('introspect', json.loads(self.data.read_text())['tracking'])
         self.assertNotEqual(batch({'action':'set-stage','stage':'install'}).returncode, 0)
         blocked = batch({'action':'set-stage','stage':'report_rollover'})
         self.assertNotEqual(blocked.returncode, 0)
@@ -1112,7 +1114,7 @@ class ManageFindingsTests(unittest.TestCase):
         self.assertEqual(doc['tracking']['introspect_history'][-1], record)
         self.assertFalse(any(item['id'] == 'WF-01' for item in doc['findings']))
         self.assertIn('introspect-sections', page.read_text())
-        self.assertEqual(doc['tracking']['plan']['status'] if 'plan' in doc.get('tracking',{}) else 'closed', 'closed')
+        self.assertNotEqual(doc['tracking'].get('plan', {}).get('status'), 'closed')
 
     def test_introspect_leaves_active_verification_checks_unchanged(self):
         page, ops = self.root / 'run.html', self.root / 'run.json'
@@ -2683,9 +2685,7 @@ class ManageFindingsTests(unittest.TestCase):
             },
         }
 
-    def test_statechart_path1_refuses_planning_next_round_without_this_rounds_introspect(self):
-        # Mini /tmp/bcl-statechart-replay/path1-skip-introspect-then-plan: on 0.1.22,
-        # set-activity plan_fix after Install/Verify with no Introspect advanced the round.
+    def test_statechart_path1_allows_plan_activity_without_this_rounds_introspect(self):
         document = self._path1_pre()
         self.data.write_text(json.dumps(document), encoding="utf-8")
         original = self.data.read_bytes()
@@ -2695,16 +2695,13 @@ class ManageFindingsTests(unittest.TestCase):
             "ids": ["ISSUE-01"],
             "now": "Plan round 2 without introspect",
         })
-        self.assertNotEqual(result.returncode, 0, result.stderr)
-        self.assertIn("this round's introspect", result.stderr)
-        self.assertIn("returning to plan_fix", result.stderr)
-        self.assertEqual(self.data.read_bytes(), original)
-        tracking = json.loads(original)["tracking"]
+        self.assertEqual(result.returncode, 0, result.stderr)
+        tracking = json.loads(self.data.read_text())["tracking"]
         self.assertEqual(tracking["round"], 1)
-        self.assertEqual(tracking["workflow"]["stage"], "verify")
-        self.assertIsNone(tracking.get("introspect"))
+        self.assertEqual(tracking["workflow"]["stage"], "plan_fix")
+        self.assertNotIn("introspect", tracking)
 
-    def test_set_plan_requires_this_rounds_introspect_when_returning_from_verify(self):
+    def test_set_plan_requires_settled_lanes_not_introspect_when_starting_next_round(self):
         document = self._path1_pre()
         self.data.write_text(json.dumps(document), encoding="utf-8")
         original = self.data.read_bytes()
@@ -2713,35 +2710,35 @@ class ManageFindingsTests(unittest.TestCase):
         }]}}
         result = self._replay_batch(json.loads(original), plan)
         self.assertNotEqual(result.returncode, 0, result.stderr)
-        self.assertIn("this round's introspect", result.stderr)
+        self.assertIn("cannot start round 2: round 1 has open lanes", result.stderr)
         self.assertEqual(self.data.read_bytes(), original)
         current = json.loads(original)
         current["findings"][0]["status"] = "failing"
         current["tracking"]["plan"]["groups"][0].update(status="failed", phase="verify")
         current["tracking"]["plan"]["groups"][0]["verify"].update(status="failed", failed=1, total=1)
-        workflow_before_edit = current["tracking"]["workflow"].copy()
-        result = self._replay_batch(current, {"action": "set-plan", "plan": current["tracking"]["plan"]})
+        result = self._replay_batch(current, plan)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(self.data.read_text())["tracking"]["workflow"], workflow_before_edit)
-        before_next_plan = self.data.read_bytes()
+        self.assertEqual(json.loads(self.data.read_text())["tracking"]["round"], 2)
+        self.assertEqual(json.loads(self.data.read_text())["tracking"]["workflow"]["stage"], "plan_fix")
         next_plan_ops = self.root / "next-plan.json"
         next_plan_ops.write_text(json.dumps([{
             "action": "set-activity", "stage": "plan_fix", "ids": ["ISSUE-01"],
             "now": "Try next plan without introspect",
         }]))
         result = self.cli("batch", self.data, next_plan_ops, "--render", self.root / "next-plan.html")
-        self.assertNotEqual(result.returncode, 0, result.stderr)
-        self.assertIn("this round's introspect", result.stderr)
-        self.assertEqual(self.data.read_bytes(), before_next_plan)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        restarted = json.loads(self.data.read_text())["tracking"]
+        self.assertEqual(restarted["workflow"]["stage"], "plan_fix")
+        self.assertEqual(restarted["round"], 2)
         none = {key: {"none": f"No {key} changes."} for key in ("delete", "simplify", "optimize", "automate")}
         result = self._replay_batch(current, {"action": "introspect", "sections": none}, plan)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(self.data.read_text())["tracking"]["introspect"]["round"], 1)
         self.assertEqual(json.loads(self.data.read_text())["tracking"]["plan"]["groups"][0]["id"], "A")
-        present = json.loads(original)
-        present["tracking"]["workflow"]["stage"] = "present"
-        present["tracking"]["stages_reached"] = ["collect", "present"]
-        result = self._replay_batch(present, {"action": "set-plan", "plan": {
+        collected = json.loads(original)
+        collected["tracking"]["workflow"]["stage"] = "collect"
+        collected["tracking"]["stages_reached"] = ["collect"]
+        result = self._replay_batch(collected, {"action": "set-plan", "plan": {
             "round": 1, "groups": [{"id": "A", "finding_ids": ["ISSUE-01"], "depends_on": [], "status": "pending"}],
         }})
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -2761,7 +2758,7 @@ class ManageFindingsTests(unittest.TestCase):
         }]}}
         result = self._replay_batch(json.loads(original), {"action": "set-stage", "stage": "report_rollover"})
         self.assertNotEqual(result.returncode, 0, result.stderr)
-        self.assertIn("this round's introspect", result.stderr)
+        self.assertIn("report_rollover requires verify", result.stderr)
         self.assertEqual(self.data.read_bytes(), original)
         document["tracking"]["stages_reached"].append("verify")
         result = self._replay_batch(document, {"action": "introspect", "sections": none}, premature_plan)
@@ -2784,69 +2781,47 @@ class ManageFindingsTests(unittest.TestCase):
                 self.assertIn(f"verify requires {prerequisite}", result.stderr)
                 self.assertEqual(self.data.read_bytes(), original)
 
-    def test_statechart_path2_refuses_report_rollover_on_earlier_rounds_introspect(self):
-        # Mini /tmp/bcl-statechart-replay/path2-stale-introspect-then-report: on 0.1.22,
-        # set-stage report_rollover succeeded because an earlier round's record was present.
+    def test_statechart_path2_allows_report_rollover_with_earlier_introspect(self):
         document = self._path2_pre()
         self.data.write_text(json.dumps(document), encoding="utf-8")
         original = self.data.read_bytes()
         result = self._replay_batch(json.loads(original), {"action": "set-stage", "stage": "report_rollover"})
-        self.assertNotEqual(result.returncode, 0, result.stderr)
-        self.assertIn("this round's introspect", result.stderr)
-        self.assertIn("report_rollover", result.stderr)
-        self.assertEqual(self.data.read_bytes(), original)
-        tracking = json.loads(original)["tracking"]
+        self.assertEqual(result.returncode, 0, result.stderr)
+        tracking = json.loads(self.data.read_text())["tracking"]
         self.assertEqual(tracking["round"], 2)
         self.assertEqual(tracking["introspect"]["round"], 1)
-        self.assertEqual(tracking["workflow"]["stage"], "verify")
+        self.assertEqual(tracking["workflow"]["stage"], "report_rollover")
 
-    def test_this_rounds_introspect_allows_next_plan_and_report(self):
-        none = {
-            "delete": {"none": "No deletions this cycle."},
-            "simplify": {"none": "No simplifications this cycle."},
-            "optimize": {"none": "No optimizations this cycle."},
-            "automate": {"none": "No automations this cycle."},
-        }
+    def test_next_plan_and_report_do_not_require_introspect(self):
         completed_round = self._path1_pre()
         completed_round["tracking"]["plan"]["groups"][0].update(status="blocked", blocked_reason="test lane complete")
         next_plan = copy.deepcopy(completed_round["tracking"]["plan"])
         next_plan["round"] = 2
         next_plan["groups"][0].update(status="pending")
-        path1 = self._replay_batch(completed_round,
-            {"action": "introspect", "sections": none, "result": "round 1 done"},
-            {"action": "set-plan", "plan": next_plan})
+        path1 = self._replay_batch(completed_round, {"action": "set-plan", "plan": next_plan})
         self.assertEqual(path1.returncode, 0, path1.stderr)
         tracking = json.loads(self.data.read_text())["tracking"]
         self.assertEqual(tracking["round"], 2)
         self.assertEqual(tracking["workflow"]["stage"], "plan_fix")
         self.assertEqual(tracking["plan"]["groups"][0]["status"], "blocked")
-        self.assertEqual(tracking["introspect"]["round"], 1)
-        self.assertEqual(tracking["introspect"]["cycle"], 1)
-        path2 = self._replay_batch(self._path2_pre(), {"action": "introspect", "sections": none, "result": "round 2 done"}, {
+        self.assertNotIn("introspect", tracking)
+        path2 = self._replay_batch(self._path2_pre(), {
             "action": "set-stage", "stage": "report_rollover",
         })
         self.assertEqual(path2.returncode, 0, path2.stderr)
         tracking = json.loads(self.data.read_text())["tracking"]
         self.assertEqual(tracking["workflow"]["stage"], "report_rollover")
-        self.assertEqual(tracking["introspect"]["round"], 2)
+        self.assertEqual(tracking["introspect"]["round"], 1)
         self.assertEqual(tracking["introspect"]["cycle"], 1)
-        self.assertEqual(tracking["introspect"]["result"], "round 2 done")
+        self.assertEqual(tracking["introspect"]["result"], "round 1 introspect")
 
     def test_new_plan_after_completed_round_advances_once(self):
-        none = {
-            "delete": {"none": "No deletions this cycle."},
-            "simplify": {"none": "No simplifications this cycle."},
-            "optimize": {"none": "No optimizations this cycle."},
-            "automate": {"none": "No automations this cycle."},
-        }
         document = self._path1_pre()
         document["tracking"]["plan"]["groups"][0].update(status="blocked", blocked_reason="test lane complete")
         next_plan = copy.deepcopy(document["tracking"]["plan"])
         next_plan["round"] = 2
         next_plan["groups"][0].update(status="pending", phase="fix")
-        result = self._replay_batch(document,
-            {"action": "introspect", "sections": none, "result": "round 1 done"},
-            {"action": "set-plan", "plan": next_plan})
+        result = self._replay_batch(document, {"action": "set-plan", "plan": next_plan})
         self.assertEqual(result.returncode, 0, result.stderr)
         tracking = json.loads(self.data.read_text())["tracking"]
         self.assertEqual(tracking["round"], 2)
@@ -2854,6 +2829,7 @@ class ManageFindingsTests(unittest.TestCase):
         self.assertEqual(tracking["plan"]["groups"][0]["status"], "blocked")
         self.assertEqual(tracking["round_history"][0]["round"], 1)
         self.assertEqual(len(tracking["round_history"]), 1)
+        self.assertNotIn("introspect", tracking)
 
     def test_new_round_keeps_requested_status_for_gated_lane(self):
         none = {

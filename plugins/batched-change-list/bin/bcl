@@ -175,8 +175,9 @@ def _read_usage(path, job_id):
                 except ValueError: continue
                 payload = row.get("payload", row)
                 if payload.get("type") == "token_count":
-                    info = payload.get("info", {})
-                    counts = info.get("total_token_usage") or counts
+                    info = payload.get("info")
+                    if isinstance(info, dict):
+                        counts = info.get("total_token_usage") or counts
         if not isinstance(counts, dict):
             return None
         cached = counts.get("cached_input_tokens", counts.get("cached_tokens", 0))
@@ -1078,9 +1079,7 @@ def _install_tree_digest(root):
         count += 1
     return digest.hexdigest(), count
 
-def install_local():
-    with (HERE / "plugin.json").open() as manifest:
-        version = json.load(manifest)["version"]
+def _local_install_revision():
     revision = subprocess.check_output(["git", "-C", str(HERE), "rev-parse", "HEAD"], text=True).strip()
     # Only plugin-tree changes block install. The list's own snapshot and page live
     # outside this directory and are rewritten on every stage.
@@ -1089,7 +1088,14 @@ def install_local():
         text=True,
     )
     if dirty:
-        raise ValueError("plugin checkout has local changes; install from the merged HEAD")
+        raise ValueError("plugin checkout has local changes; run bcl install-local from the clean merged checkout")
+    return revision
+
+
+def install_local():
+    revision = _local_install_revision()
+    with (HERE / "plugin.json").open() as manifest:
+        version = json.load(manifest)["version"]
     plugin_sha, _ = _install_tree_digest(HERE)
     skill_source = HERE / "skills/batched-change-list"
     skill_sha, _ = _install_tree_digest(skill_source)
@@ -1102,6 +1108,9 @@ def install_local():
     ]
     print(f"bcl install-local: revision {revision}")
     for source, destination, source_sha in destinations:
+        if destination.is_dir() and not destination.is_symlink() and _install_tree_digest(destination)[0] == source_sha:
+            print(f"  {destination} already matches")
+            continue
         if destination.is_symlink():
             destination.unlink()
         elif destination.exists():
@@ -1251,6 +1260,86 @@ def _new_pr_url(old_url, number, explicit):
     return url
 
 
+def _closeout(args, record, live):
+    data = json.loads(live.read_text())
+    tracking = data["tracking"]
+    home = Path(record["home"])
+    url = (tracking.get("pull_request") or {}).get("url", "")
+    if not url or _new_pr_url(url, int(record["id"]), None) != url:
+        raise ValueError("closeout requires a tracker linked to its source PR; run bcl link-pr")
+    remote = _merge_check_remote(url, home, receipt=True)
+    if remote["state"] != "merged" or not all(remote.get(k) for k in ("commit_sha", "merged_at", "branch")):
+        raise ValueError("closeout requires a confirmed remote merge receipt; run bcl merge-check")
+    sha = remote["commit_sha"]
+    manage_findings.validate_merged_record({**remote, "stacked_prs": {"status": "pending"}})
+    merged = tracking.get("merged")
+    if merged and (merged["commit_sha"] != sha or merged["merged_at"] != remote["merged_at"]):
+        raise ValueError("recorded merge differs from the remote receipt; inspect bcl merge-check")
+
+    next_url = _new_pr_url(url, args.new_pr, None)
+    worktree = live_state.rollover_home(record, args.worktree).resolve()
+    registry = live_state.registry()
+    successor = registry.get(f"{record['repo']}/{args.new_pr}")
+    registered = _rollover_successor(record, sha)
+    label = f"PR #{args.new_pr}"
+    if registered and registered != label:
+        raise ValueError(f"closeout already registered {registered}; retry with that successor")
+    if successor:
+        if (registered != label or Path(successor["home"]).resolve() != worktree
+                or json.loads(Path(successor["live"]).read_text())["tracking"]["pull_request"]["url"] != next_url):
+            raise ValueError("successor registry entry conflicts with closeout; inspect bcl merge-check")
+        steps = ["start"] if successor.get("rollover_pending") else []
+    else:
+        common = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+        if (worktree == home.resolve() or Path(live_state.git(worktree, "rev-parse", "--show-toplevel")).resolve() != worktree
+                or live_state.git(worktree, *common) != live_state.git(home, *common)):
+            raise ValueError("closeout requires a separate linked successor worktree")
+        target = _merge_check_remote(next_url, worktree)
+        if target["state"] not in {"open", "draft"} or target.get("head") != live_state.git(worktree, "rev-parse", "HEAD"):
+            raise ValueError("successor worktree must match its remote PR head")
+        if subprocess.run(["git", "merge-base", "--is-ancestor", sha, target["head"]], cwd=worktree).returncode:
+            raise ValueError("successor PR head does not include the source merge")
+        gates = manage_findings.check_gate_count
+        for name, check in (("report", gates.gate_count), ("merge", gates.merge_gate_count),
+                            ("rollover", gates.rollover_gate_count)):
+            fixed, threshold, met = check(data)
+            if not met:
+                raise ValueError(f"{name} gate: {fixed}/{threshold}; run bcl merge-check for pending IDs")
+        if not manage_findings.release_check_payload(data)["clear"]:
+            raise ValueError("closeout has in-flight lanes; run bcl release-check")
+        if _local_install_revision() != sha:
+            raise ValueError("run closeout with the source CLI from the clean merged commit")
+        stage = (tracking.get("workflow") or {}).get("stage")
+        if stage not in ("report_rollover", "merged"):
+            workflow_definition.require_transition("report_rollover", tracking.get("stages_reached", []))
+        steps = ([] if stage in ("report_rollover", "merged") else ["report"])
+        if not merged:
+            steps += ["merged"]
+        steps += ["install-local", "release-check", "rollover", "start"]
+    if args.dry_run:
+        return {"dry_run": True, "merge_commit": sha, "successor_pr": label, "steps": steps}
+
+    entry = [sys.executable, str(Path(__file__).resolve())]
+    prefix = [*entry, "--data", str(live)]
+    options = {
+        "merged": ["--merge-commit", sha, "--merged-at", remote["merged_at"], "--base-branch", remote["branch"]],
+        "rollover": ["--new-pr", str(args.new_pr), "--worktree", str(worktree)],
+    }
+    successor_live = Path(successor["live"]) if successor else None
+    for step in steps:
+        if step == "start":
+            command = [*entry, "--data", str(successor_live), step]
+        else:
+            command = [*(entry if step == "install-local" else prefix), step, *options.get(step, [])]
+        try:
+            output = _resume_call(home, command)
+        except (ValueError, subprocess.SubprocessError) as error:
+            raise ValueError(f"{step} failed: {error}; after correcting it, rerun the same bcl closeout") from error
+        if step == "rollover":
+            successor_live = Path(json.loads(output)["successor_tracker"])
+    return {"merge_commit": sha, "successor_pr": label, "successor_tracker": str(successor_live), "steps": steps}
+
+
 def _manage_in_process(argv, stdin_text=None):
     """Run manage_findings in this process so allow_live_writes still applies."""
     import contextlib, io
@@ -1323,6 +1412,7 @@ KNOWN_STAGES = frozenset((
     "adopt",
     "archive-history",
     "cleanup",
+    "closeout",
     "correct-round",
     "fix",
     "fix-order",
@@ -1375,8 +1465,10 @@ def _main():
     parser.add_argument("--reason", help="why an override, fix order, verify rerun, cleanup failure, stopped run, or pause is recorded")
     parser.add_argument("--tool-fault", action="append", default=[], help="unblock: failure attempt ID recorded as a tool fault; repeat for each attempt")
     parser.add_argument("--repo", type=Path); parser.add_argument("--then", dest="then_command")
+    parser.add_argument("--install", metavar="COMMAND", help="verify: run an authorized install that records a new verification run")
     parser.add_argument("--dry-run", action="store_true"); parser.add_argument("--no-record", action="store_true")
     parser.add_argument("--shared", action="store_true")
+    parser.add_argument("--open", action="store_true", help="status: show open issues and recorded costs without starting a viewer")
     parser.add_argument("--new-pr", type=int); parser.add_argument("--new-url"); parser.add_argument("--worktree")
     parser.add_argument("--merge-commit"); parser.add_argument("--merged-at"); parser.add_argument("--base-branch")
     parser.add_argument("--force", action="store_true")
@@ -1394,6 +1486,14 @@ def _main():
     command_args = job_command if args.stage == "job" or (args.stage == "report-step" and job_command) else unknown
     if args.stage not in KNOWN_STAGES:
         parser.error("unknown stage")
+    if args.open and args.stage != "status":
+        parser.error("--open is only valid with status")
+    if args.install is not None and (args.stage != "verify" or not args.ids or args.shared or args.force or args.reason or args.dry_run):
+        parser.error("--install requires lane verify with explicit --ids and no shared check or override")
+    if args.stage == "closeout" and (not args.new_pr or args.new_pr < 1 or not args.worktree
+            or any((args.new_url, args.force, args.reason, args.merge_commit, args.merged_at,
+                    args.base_branch, args.pr_url, args.then_command, args.ids, args.scope, unknown, job_command))):
+        parser.error("closeout requires --new-pr N and --worktree NAME; use --dry-run to preview")
     if any((args.hotfix_spec, args.hotfix_proof, args.hotfix_authority, args.hotfix_resume)) and args.stage != "hotfix":
         parser.error("hotfix evidence options are only valid for hotfix")
     if args.hotfix_id and args.stage not in {"hotfix", "merged", "rollover"}:
@@ -1431,8 +1531,8 @@ def _main():
     drafting_introspect = args.stage == "introspect" and args.draft is not None
     resuming_hotfix = args.hotfix_resume or (args.stage == "rollover" and args.hotfix_id)
     if (record and record.get("home") and not record.get("rollover_pending")
-            and args.stage not in ("stop-viewer", "merged", "repair-merged", "snapshot", "release-check", "merge-check")
-            and not (drafting_introspect or resuming_hotfix)):
+            and args.stage not in ("closeout", "stop-viewer", "merged", "repair-merged", "snapshot", "release-check", "merge-check")
+            and not (args.open or drafting_introspect or resuming_hotfix)):
         _ensure_viewer(parser, key, record, live, plugin_version, args.stage)
     if args.stage == "adopt":
         if not record: parser.error("could not register tracker")
@@ -1445,9 +1545,24 @@ def _main():
             return
         parser.error("tracker is not adopted; run bcl adopt <tracker-in-repo>")
     if source != live and source.read_bytes() != live.read_bytes():
-        parser.error(f"in-repo tracker differs from live state; live file: {live}")
+        parser.error(f"in-repo tracker differs from live state; read the authority with "
+                     f"bcl --data {shlex.quote(str(live))} status --open")
     data = json.loads(live.read_text())
     tracking = data.get("tracking", {}); stages = tracking.get("stages_reached", [])
+    if args.stage == "closeout":
+        if not str(record["id"]).isdecimal() or args.new_pr == int(record["id"]) or record.get("rollover_pending"):
+            parser.error("closeout requires the original merged PR tracker and a different successor")
+        try:
+            if args.dry_run:
+                result = _closeout(args, record, live)
+            else:
+                lock = tracker_lock.tracker_lock_path(live).with_suffix(".closeout")
+                with tracker_lock.exclusive_lock(lock, blocking=False):
+                    result = _closeout(args, record, live)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            parser.error(str(error))
+        print(json.dumps(result))
+        return
     if args.scope and args.stage != "introspect":
         parser.error("--scope is only valid for introspect")
     if args.draft:
@@ -1523,6 +1638,14 @@ def _main():
             live_state.snapshot(record, live)
         return
     if args.stage == "status":
+        if args.open:
+            open_rows = [{key: row.get(key) for key in ("id", "status", "summary", "done_when")}
+                         for row in data["findings"] if row["status"] not in manage_findings.CLOSED_STATUSES]
+            print(json.dumps({"live": str(live), "pr": tracking.get("pull_request"),
+                              "stage": tracking.get("workflow", {}).get("stage"),
+                              "rollover_pending": bool(record.get("rollover_pending")), "open": open_rows,
+                              "costs": check_introspect.phase_costs(tracking)}, indent=2))
+            return
         recorded_stage = tracking.get("workflow", {}).get("stage")
         plan = tracking.get("plan")
         groups = lane_render.plan_groups_for_round(plan, lane_render.rollover_round(tracking))
@@ -1846,7 +1969,7 @@ def _main():
     expected_verify_plan = None
     expected_verify_plan_sha256 = None
     rerun_op = None
-    if stage == "start": operations = [{"action":"set-activity","stage":"collect" if record.get("rollover_pending") else "present" if "collect" in stages else "collect","ids":args.ids,"now":"Started collection"}]
+    if stage == "start": operations = [{"action":"set-activity","stage":"collect","ids":args.ids,"now":"Started collection"}]
     elif stage == "plan":
         plan = json.loads(args.plan.read_text()) if args.plan else tracking.get("plan")
         if not plan: parser.error("plan requires --plan or an existing tracking.plan")
@@ -1904,7 +2027,7 @@ def _main():
         ids = args.ids or [x["id"] for x in data.get("findings", []) if x.get("status") == "in_progress"]
         if stage == "verify":
             shared = tracking.get("verification_run", {}).get("shared_check")
-            if not args.shared and isinstance(shared, dict) and shared.get("state") != "passed":
+            if args.install is None and isinstance(shared, dict) and shared.get("state") != "passed":
                 parser.error("lane verify requires the shared check to pass first; run bcl verify --shared --then CMD")
             groups = [g for g in tracking.get("plan", {}).get("groups", []) if set(ids).intersection(g.get("finding_ids", []))]
             covered = {identifier for group in groups for identifier in group.get("finding_ids", [])}
@@ -1938,6 +2061,28 @@ def _main():
                 parser.error(f"stored verify command is invalid: {error}")
             if args.then_command != expected or command_args:
                 parser.error("verify requires --then with the exact stored command; review it before running")
+            if args.install is not None:
+                try:
+                    install_words = _plain_command(args.install)
+                except ValueError as error:
+                    parser.error(f"install command is invalid: {error}")
+                previous_run = (tracking.get("verification_run") or {}).get("id")
+                entry = [sys.executable, str(Path(__file__).resolve()), "--data", str(live)]
+                options = [word for identifier in ids for word in ("--ids", identifier)]
+                if args.model:
+                    options += ["--model", args.model]
+                installed = subprocess.run([*entry, "install", *options, "--then", shlex.join(install_words)])
+                if installed.returncode:
+                    raise SystemExit(installed.returncode if installed.returncode > 0 else 128 - installed.returncode)
+                run = json.loads(live.read_text()).get("tracking", {}).get("verification_run") or {}
+                if not run.get("id") or run["id"] == previous_run or run.get("status") != "active":
+                    parser.error("install did not record a new active verification run; record its receipt, then run bcl verify without --install")
+                if args.progress:
+                    options += ["--progress", str(args.progress)]
+                checked = subprocess.run([*entry, "verify", *options, "--run-id", run["id"], "--then", expected])
+                if checked.returncode:
+                    raise SystemExit(checked.returncode if checked.returncode > 0 else 128 - checked.returncode)
+                return
         if stage in ("install", "verify"):
             plan_groups = [g for g in tracking.get("plan", {}).get("groups", []) if set(ids).intersection(g.get("finding_ids", []))]
             for group in plan_groups:
@@ -1976,18 +2121,14 @@ def _main():
             parser.error("introspect file must contain exactly steps, none, and ordered sections")
         try:
             coverage_tracking = check_introspect.coverage_tracking(live, data.get("tracking", {}), args.scope)
-            workflow_definition.run_stage_check("introspect", payload["sections"], payload["steps"],
-                                                payload["none"], coverage_tracking)
+            workflow_definition.run_check("introspect", payload["sections"], payload["steps"],
+                                          payload["none"], coverage_tracking)
         except ValueError as error:
             parser.error(str(error))
         op = {"action":"introspect", "sections":payload["sections"], "steps":payload["steps"], "none":payload["none"]}
         if args.scope: op["scope"] = args.scope
         if args.result: op["result"] = args.result
-        ids = args.ids or [x["id"] for x in data.get("findings", []) if x.get("status") == "in_progress"]
-        if args.scope == "post_merge":
-            operations = [op]
-        else:
-            operations = [op,{"action":"set-activity","stage":"introspect","ids":ids,"now":"Introspection recorded"}]
+        operations = [op]
     elif stage == "report":
         operation = {"action":"set-stage","stage":"report_rollover"}
         if args.force:
@@ -2009,6 +2150,11 @@ def _main():
         except tracker_lock.LockBusyError:
             raise SystemExit("verification already in progress for this tracker")
         current_run = json.loads(live.read_text()).get("tracking", {}).get("verification_run", {})
+        if args.run_id and (not isinstance(current_run, dict) or current_run.get("id") != args.run_id
+                            or current_run.get("status") != "active"):
+            verification_claim.__exit__(None, None, None)
+            verification_claim = None
+            parser.error("installed verification run changed; inspect the current receipt before rerunning bcl verify")
         shared = current_run.get("shared_check") if isinstance(current_run, dict) else None
         if not args.shared and isinstance(shared, dict) and shared.get("state") != "passed":
             verification_claim.__exit__(None, None, None)
@@ -2054,11 +2200,10 @@ def _main():
             print("Shared checks passed once for this install")
             return
         if record.get("rollover_pending") and begins_collect:
+            _ensure_viewer(parser, key, record, live, plugin_version, stage)
             def clear_pending(records):
                 records[key].pop("rollover_pending", None)
-                return dict(records[key])
-            current = live_state.update_registry(clear_pending)
-            _ensure_viewer(parser, key, current, live, plugin_version, stage)
+            live_state.update_registry(clear_pending)
         if stage == "verify":
             plan_claim = tracker_lock.exclusive_lock(tracker_lock.plan_lock_path(live))
             plan_claim.__enter__()

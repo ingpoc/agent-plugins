@@ -4,7 +4,7 @@ Group related findings by root cause. Record the work groups and dependency edge
 
 After a counted code failure, the next fix is refused until `bcl job --ids ID --phase plan_review --result FILE -- COMMAND` passes (a plan review's CHANGES keeps the fix waiting and is not counted). A lane gets one plan review: after it, a review CHANGES reply with ROOT CAUSE and FAILING TEST sections opens the next fix instead, so post-fix review briefs ask for both. Only a post-fix review's CHANGES counts; a failed fix job is recorded uncounted and the lane stays in fix, and three failed jobs in a row block it. A second counted failure blocks the lane. `bcl unblock --ids ID --reason "why"` returns it; `--tool-fault ATTEMPT` uncounts a tool fault that was already recorded. Classify the fault before it is counted; see [Review](review.md).
 
-When the scope is agreed or already authorized, group related fixes into one coherent plan with affected files, acceptance checks, and dependencies. Use existing project gates and the smallest number of build/install cycles consistent with safe verification. Do not assume every issue will be fixed in one cycle.
+After the owner approves the exact finding IDs in [Collect](collect.md), group related fixes into one coherent plan with affected files, acceptance checks, and dependencies. Use existing project gates and the smallest number of build/install cycles consistent with safe verification. Do not assume every issue will be fixed in one cycle.
 
 When debugging, reproduce, trace the first wrong decision or mishandled legitimate state, fix its owner, and check for the same fault elsewhere. Tests assert behaviour that fails without the fix, not private helpers or call order. Order a batch so each step is checked before the next depends on it.
 
@@ -15,6 +15,8 @@ Fix briefs call `bcl report-step -- failed_first "TEST fails: ..."` before chang
 Before fixing a group, `bcl fix` (or `set-activity`) marks the affected findings `in_progress` and displays one timestamped `Now` line below the stage bar. If an affected finding is closed, include `"reopen":true` to reopen it explicitly. Move an item off `in_progress` only to `verified_fixed` with evidence, or back to `failing` or `blocked` with the reason.
 
 Regression against main: a finding whose details say `regression_against_main: yes` goes in a lane with `restores_main: true` that puts main's behaviour back first; file any redesign as its own finding (`bcl plan` refuses otherwise).
+
+After each fix, follow [Review](review.md) for one scoped independent review and the required pre-push suite before Install & verify.
 
 ## Fast cycle: batch, parallelize, test once
 

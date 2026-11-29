@@ -6,9 +6,9 @@ import sys
 from pathlib import Path
 
 DEFINITION = json.loads(Path(__file__).with_name("workflow_definition.json").read_text(encoding="utf-8"))
-ENTRY = DEFINITION["entry"]
-LOOP = DEFINITION["loop"]
-EXIT = DEFINITION["exit"]
+ENTRY = DEFINITION["runtime"]["entry"]
+LOOP = DEFINITION["runtime"]["loop"]
+EXIT = DEFINITION["runtime"]["exit"]
 STAGES = ENTRY + LOOP + EXIT
 STAGE_LABELS = {stage["id"]: stage["label"] for stage in STAGES}
 ROUND_IDS = [stage["id"] for stage in LOOP]

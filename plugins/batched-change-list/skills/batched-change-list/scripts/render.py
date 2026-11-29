@@ -18,6 +18,8 @@ STATUSES = {"verified_fixed", "failing", "untested", "in_progress", "awaiting_us
 SOURCES = {"User reported", "User requested", "Agent reported", "Telemetry lead", "Source hypothesis"}
 CHECK_STATES = {"pending", "checking", "fixed", "not_fixed", "blocked", "inconclusive"}
 WORKFLOW_STAGES = {**WF.STAGE_LABELS, "gate": WF.DEFINITION["gate"]["badge_label"]}
+# Trackers written before Present and mandatory Introspect were removed keep their recorded stage.
+LEGACY_WORKFLOW_STAGES = frozenset({"present", "introspect"})
 # Lane states, phases and groups come only from the lane table in workflow_definition.json.
 LANE = WF.LANE
 LANE_GROUPS = LANE["groups"]
@@ -695,13 +697,13 @@ def render_plan(data, tracking, plan, round_number, now, displays=None):
     header = (f'<span><strong>Round {round_number}</strong> · {lane_head}</span>'
               + (f'<span class="t">{" · ".join(tally)}</span>' if tally else ""))
     return (f'<div class="plan" aria-label="Fix plan, round {round_number}"><div class="plan-head">{header}</div>'
-            '<p class="close-line">Lane dots: Fix → Review → Install → Verify. Filled means completed; outlined means not completed (highlighted: current). Introspect is a round step.</p>'
+            '<p class="close-line">Lane dots: Fix → Review → Install → Verify. Filled means completed; outlined means not completed (highlighted: current). Install and Verify can run together.</p>'
             f'<div class="plan-rows">{"".join(rows)}</div>{parked}'
-            '<p class="close-line">Round closes when every lane is <b>verified, blocked or parked</b> → Introspect → gate.</p></div>')
+            '<p class="close-line">Round closes when every lane is <b>verified, blocked or parked</b> → gate.</p></div>')
 
 
 def render_workflow(active, groups, fixed, threshold, gate_met, in_progress, round_number, reached=None,
-                    cycle=1, introspect_record=None, report_exception=False):
+                    cycle=1, report_exception=False):
     active = current_workflow_stage(active, groups)
     order = [stage["id"] for stage in WF.STAGES]
     active_index = order.index(active) if active in order else -1
@@ -754,10 +756,6 @@ def render_workflow(active, groups, fixed, threshold, gate_met, in_progress, rou
         if key == "verify":
             past = past and any(position >= 2 or status in LANE_GROUPS["verify"]
                                 for _, status, position in lanes)
-        if key == "introspect":
-            past = (isinstance(introspect_record, dict)
-                    and introspect_record.get("cycle") == cycle
-                    and introspect_record.get("round") == round_number)
         running = any(status in STALE_LANE_STATUSES for _, status in step_lanes)
         if not lanes:
             past = key in reached and active_index > order.index(key)
@@ -867,8 +865,6 @@ def report_gate_state(findings, tracking):
     reached = tracking.get("stages_reached", [])
     if not isinstance(reached, list) or any(not isinstance(stage, str) for stage in reached):
         raise ValueError("tracking.stages_reached must be a list of stage names")
-    if "install" in reached and introspect_record_for_round(tracking) is None:
-        met = False
     return fixed, threshold, met
 
 
@@ -1142,7 +1138,7 @@ def render(data, base, inventory_override=None, now=None, viewer=None):
     if not isinstance(tracking_data, dict):
         raise ValueError("tracking must be an object")
     workflow = tracking_data.get("workflow")
-    if workflow is not None and (not isinstance(workflow, dict) or workflow.get("stage") not in (*WORKFLOW_STAGES, "install_verify", None) or not isinstance(workflow.get("updated_at"), str) or not workflow["updated_at"].strip()):
+    if workflow is not None and (not isinstance(workflow, dict) or workflow.get("stage") not in (*WORKFLOW_STAGES, *LEGACY_WORKFLOW_STAGES, "install_verify", None) or not isinstance(workflow.get("updated_at"), str) or not workflow["updated_at"].strip()):
         raise ValueError("tracking.workflow requires a valid stage and updated_at")
     active = workflow.get("stage") if workflow else None
     stale_after = workflow.get("stale_after_min", 10) if workflow else 10
@@ -1350,7 +1346,7 @@ def render(data, base, inventory_override=None, now=None, viewer=None):
                   if time_html else '<span class="fresh">No update recorded</span>')
     timeline_steps = render_workflow(active, groups, fixed_count, threshold, gate_met, in_progress, round_number,
                                     tracking_data.get("stages_reached") or [], rollover_cycle(tracking_data),
-                                    introspect_record_for_round(tracking_data), report_exception)
+                                    report_exception=report_exception)
     plan_view = render_plan(data, tracking_data, plan, round_number, render_now, displays)
     fix_order = tracking_data.get("fix_order") if isinstance(tracking_data.get("fix_order"), dict) else None
     if fix_order and fix_order.get("ids"):

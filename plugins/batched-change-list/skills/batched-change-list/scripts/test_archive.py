@@ -62,7 +62,7 @@ class ArchiveTests(unittest.TestCase):
             "cycle": 1,
             "round": 22,
             "workflow": {"stage": "verify", "updated_at": "2026-11-18T00:00:00Z"},
-            "stages_reached": ["install"],
+            "stages_reached": ["install", "verify"],
             "pull_request": {"label": "PR #115", "url": "https://example.test/repo/pull/115"},
             "rollover": {"excluded_ids": [item["id"] for item in closed + introspects]},
             "introspect": {"task": task, "result": task, "at": "2026-11-18T00:00:00Z",

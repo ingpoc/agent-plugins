@@ -81,7 +81,6 @@ class RenderTests(unittest.TestCase):
         too_small = [(value, unit) for value, unit in sizes
                      if float(value) < (16 if unit == 'px' else 1)]
         self.assertEqual(too_small, [], f'text sizes below 16px/1rem: {too_small}')
-        self.assertIn('<small> · Pre-push suite</small>', page)
         css = re.search(r'<style>(.*?)</style>', page, re.S).group(1)
         rules = re.findall(r'([^{}]+)\{([^{}]*)\}', css)
         for tag in ('small', 'sub', 'sup'):
@@ -170,12 +169,8 @@ class RenderTests(unittest.TestCase):
         workflow = renderer.render_workflow('install', groups, 0, 15, False, 0, 1)
         review = workflow.split('data-stage="review"', 1)[1].split('</li>', 1)[0]
         install = workflow.split('data-stage="install"', 1)[1].split('</li>', 1)[0]
-        introspect = workflow.split('data-stage="introspect"', 1)[1].split('</li>', 1)[0]
         self.assertIn('1 review', review)
         self.assertNotIn('review', install)
-        self.assertNotIn('verified', introspect)
-        self.assertNotIn('DONE', introspect)
-        self.assertNotIn('class="lc', introspect)
 
     def test_fix_and_review_lanes_keep_plan_fix_current(self):
         groups = [{'id': 'A', 'status': 'planned', 'phase': 'fix'},
@@ -352,10 +347,11 @@ if(bcl[2].cls!=='nav-group nav-done'||text(bcl[2].children[0].children[0])!=='Do
 """).replace('PAYLOAD', json.dumps(payload))
         subprocess.run(['node', '-e', program], check=True)
 
-    def test_review_sublabel_is_separated_in_rendered_text(self):
+    def test_review_is_one_step_in_the_workflow_strip(self):
         workflow = renderer.render_workflow('review', [], 0, 15, False, 0, 1)
         text = html.unescape(re.sub(r'<[^>]+>', ' ', workflow))
-        self.assertRegex(text, r'Review\s+· Pre-push suite')
+        self.assertEqual(text.count('Review'), 1)
+        self.assertNotIn('Pre-push suite', text)
 
     def test_workflow_strip_stays_one_row_and_renders_definition_order_once(self):
         workflow = renderer.render_workflow('plan_fix', [], 0, 15, False, 0, 1)
@@ -471,7 +467,7 @@ if(bcl[2].cls!=='nav-group nav-done'||text(bcl[2].children[0].children[0])!=='Do
         }
         page = renderer.render(data, self.base, now=renderer.parse_instant('2026-11-14T11:11:00Z'))
         band = page.split('class="wf-band-steps"', 1)[1].split('</ol>', 1)[0]
-        for label in ('Plan &amp; fix', 'Install', 'Verify', 'Introspect'):
+        for label in ('Plan &amp; fix', 'Install', 'Verify'):
             self.assertIn(f'class="wf-step upcoming"><span class="wf-dot"><i></i></span><span class="wf-label">{label}</span>', band)
         self.assertNotIn('class="wf-step done">', band)
         self.assertIn('data-stage="collect" class="wf-step current" aria-current="step"', page)
@@ -685,7 +681,7 @@ if(badge.hidden||clock>=Date.parse({json.dumps(updated)})+{stale_after}*60000)pr
         self.assertIn('Blocked · no mic · needs Guru', page)
         self.assertIn('CARRIED', page)
         self.assertIn('Fixes <b>0/16</b> verified<small>0/15 report gate</small><small>1 in progress</small>', page)
-        self.assertIn('Round closes when every lane is <b>verified, blocked or parked</b> → Introspect → gate.', page)
+        self.assertIn('Round closes when every lane is <b>verified, blocked or parked</b> → gate.', page)
         self.assertNotIn('Working on it', page)
         self.assertNotIn('workflow-now', page)
         self.assertIn('setInterval(formatPageTimes,60000)', page)
@@ -1209,18 +1205,18 @@ setImmediate(async()=>{
         self.assertIn('class="wf-band gate-pending"', page)
         timeline = page
         stages = ['>Collect<','>Plan &amp; fix<','>Install<','>Verify<',
-                  '>Introspect<','Fixes <b>7/16</b> verified','>Report &amp; roll over<','>Merge previous PR<']
+                  'Fixes <b>7/16</b> verified','>Report &amp; roll over<','>Merge previous PR<']
         positions = [timeline.index(stage) for stage in stages]
         self.assertEqual(positions, sorted(positions))
         self.assertNotIn('>Present<', timeline)
         self.assertEqual(page.count('aria-label="Workflow progress"'), 1)
         self.assertEqual(renderer.render(data, Path(__file__).parents[1]), page)
 
-    def test_rollover_entry_hides_present_until_current_cycle_reaches_it(self):
+    def test_rollover_entry_omits_present_even_for_a_legacy_tracker(self):
         hidden = renderer.render_workflow('plan_fix', [], 0, 15, False, 0, 1, ['collect'], cycle=2)
         self.assertNotIn('>Present<', hidden)
         shown = renderer.render_workflow('present', [], 0, 15, False, 0, 1, ['collect', 'present'], cycle=2)
-        self.assertIn('>Present<', shown)
+        self.assertNotIn('>Present<', shown)
 
     def test_install_tick_requires_review_and_a_completed_install_lane(self):
         failed = renderer.render_workflow('verify', [{
@@ -1353,13 +1349,13 @@ setImmediate(async()=>{
         self.assertEqual(len(history), 1)
         self.assertEqual([(r['state'], r['verdict']) for r in history[0]['history']], [('', 'notes without a state'), ('not_checked', 'Not checked')])
 
-    def test_introspect_stage_renders_between_verify_and_report(self):
+    def test_legacy_introspect_stage_is_accepted_but_omitted_from_the_workflow(self):
         data = json.loads((Path(__file__).parents[1] / 'examples/findings.json').read_text())
         data['tracking'] = {'workflow': {'stage':'introspect','updated_at':'2026-11-10T10:00:00Z'}}
         page = renderer.render(data, Path(__file__).parents[1])
         self.assertIn('Introspect', page)
-        self.assertLess(page.index('>Verify<'), page.index('>Introspect<'))
-        self.assertLess(page.index('>Introspect<'), page.index('>Report &amp; roll over<'))
+        self.assertNotIn('data-stage="introspect"', page)
+        self.assertLess(page.index('>Verify<'), page.index('>Report &amp; roll over<'))
 
     def test_legacy_combined_stage_is_preserved_without_guessing_current_step(self):
         self.data.setdefault('tracking', {})['workflow'] = {'stage':'install_verify','updated_at':'2026-11-08T00:00:00Z'}

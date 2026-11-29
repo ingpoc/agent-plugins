@@ -810,6 +810,108 @@ elif args[:2] != ['pr', 'edit']:
         group = written["tracking"]["plan"]["groups"][0]
         self.assertEqual(group["status"], "verified")
 
+    def test_open_status_does_not_start_viewer_or_write_tracker(self):
+        _, live = self._live_record()
+        original = live.read_bytes()
+        viewers = sorted((self.state / "viewers").glob("*.json"))
+        result = self.call("status", live, "--open")
+        self.assertEqual(sorted((self.state / "viewers").glob("*.json")), viewers)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertIn("ISSUE-01", [row["id"] for row in payload["open"]])
+        self.assertEqual(payload["costs"], {})
+        self.assertEqual(live.read_bytes(), original)
+
+    def test_verify_install_requires_a_new_receipt_before_running_the_check(self):
+        live, command = self._lane_ready()
+        install = f'"{sys.executable}" -c pass'
+        with patch.object(bcl_entrypoint.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as child:
+            failed = self.call_without_viewer("verify", live, "--ids", "ISSUE-01", "--install", install, "--then", command)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("did not record a new active verification run", failed.stderr)
+            self.assertEqual(child.call_count, 1)
+            self.assertIn("install", child.call_args.args[0])
+
+        def run(argv):
+            if "install" in argv:
+                doc = json.loads(live.read_text())
+                doc["tracking"]["verification_run"] = {"id": "new-install", "status": "active"}
+                live.write_text(json.dumps(doc))
+            return SimpleNamespace(returncode=0)
+
+        with patch.object(bcl_entrypoint.subprocess, "run", side_effect=run) as child:
+            passed = self.call_without_viewer("verify", live, "--ids", "ISSUE-01", "--install", install, "--then", command)
+            self.assertEqual(passed.returncode, 0, passed.stderr)
+            self.assertEqual([call.args[0][4] for call in child.call_args_list], ["install", "verify"])
+            self.assertEqual(child.call_args.args[0][-1], command)
+
+    def test_closeout_dry_run_and_repeat_do_not_call_mutators(self):
+        registry = json.loads((self.state / "registry.json").read_text())
+        record = registry["example/project/123"]
+        live = Path(record["live"])
+        sha = "a" * 40
+        stamp = "2026-11-29T00:00:00Z"
+        doc = json.loads(live.read_text())
+        doc["tracking"]["pull_request"] = {"label": "PR #123", "url": "https://github.com/example/project/pull/123"}
+        live.write_text(json.dumps(doc))
+        successor = self.root / "124.json"
+        successor.write_text(json.dumps({"tracking": {
+            "rollover": {"source_pr": 123, "source_merge": {"commit_sha": sha}},
+            "pull_request": {"label": "PR #124", "url": "https://github.com/example/project/pull/124"}}}))
+        worktree = self.root / "successor"
+        next_record = {"id": "124", "repo": record["repo"], "home": str(worktree), "live": str(successor),
+                       "rollover_pending": True}
+        registry["example/project/124"] = next_record
+        args = SimpleNamespace(new_pr=124, worktree=str(worktree), dry_run=True)
+        remote = {"state": "merged", "commit_sha": sha, "merged_at": stamp, "branch": "source"}
+        with patch.object(live_state, "registry", return_value=registry), \
+             patch.object(bcl_entrypoint, "_merge_check_remote", return_value=remote), \
+             patch.object(bcl_entrypoint, "_resume_call") as call:
+            self.assertEqual(bcl_entrypoint._closeout(args, record, live)["steps"], ["start"])
+            call.assert_not_called()
+            args.dry_run = False
+            self.assertEqual(bcl_entrypoint._closeout(args, record, live)["steps"], ["start"])
+            self.assertEqual(call.call_args.args[1][-2:], [str(successor), "start"])
+            next_record.pop("rollover_pending")
+            call.reset_mock()
+            self.assertEqual(bcl_entrypoint._closeout(args, record, live)["steps"], [])
+            call.assert_not_called()
+
+    def test_closeout_requires_all_gates_before_composing_the_existing_commands(self):
+        record = json.loads((self.state / "registry.json").read_text())["example/project/123"]
+        live = Path(record["live"])
+        doc = json.loads(live.read_text())
+        doc["tracking"]["pull_request"] = {"label": "PR #123", "url": "https://github.com/example/project/pull/123"}
+        live.write_text(json.dumps(doc))
+        sha = live_state.git(self.home, "rev-parse", "HEAD")
+        worktree = self.second
+        args = SimpleNamespace(new_pr=124, worktree=str(worktree), dry_run=True)
+        remote = {"state": "merged", "commit_sha": sha, "merged_at": "2026-11-29T00:00:00Z", "branch": "source"}
+        successor = str(self.root / "successor.json")
+
+        def remote_state(url, home, *, receipt=False):
+            return remote if receipt else {"state": "open", "head": sha}
+
+        with patch.object(live_state, "registry", return_value={}), \
+             patch.object(bcl_entrypoint, "_merge_check_remote", side_effect=remote_state), \
+             patch.object(bcl_entrypoint, "_local_install_revision", return_value=sha), \
+             patch.object(bcl_entrypoint, "_resume_call", return_value=json.dumps({"successor_tracker": successor})) as call:
+            with self.assertRaisesRegex(ValueError, "report gate:"):
+                bcl_entrypoint._closeout(args, record, live)
+            call.assert_not_called()
+            fixture = doc["findings"][0]
+            doc["findings"] = [{**fixture, "id": f"ISSUE-{n}", "status": "verified_fixed",
+                                "verification": "Checked the installed build", "verification_refs": ["receipt"]}
+                               for n in range(16)]
+            live.write_text(json.dumps(doc))
+            steps = ["report", "merged", "install-local", "release-check", "rollover", "start"]
+            self.assertEqual(bcl_entrypoint._closeout(args, record, live)["steps"], steps)
+            call.assert_not_called()
+            args.dry_run = False
+            self.assertEqual(bcl_entrypoint._closeout(args, record, live)["steps"], steps)
+            self.assertEqual(call.call_count, len(steps))
+            self.assertEqual(call.call_args.args[1][-2:], [successor, "start"])
+
     def test_verify_start_runs_driver_self_test(self):
         import inspect
         self.assertIn("verify_driver.self_test()", inspect.getsource(bcl_entrypoint._main))
@@ -1413,13 +1515,13 @@ elif args[:2] != ['pr', 'edit']:
         self.assertEqual(marker.read_text(), 'yes')
         self.assertEqual(status.returncode, 0, status.stderr)
         data = json.loads(self.data.read_text())
-        self.assertEqual(data["tracking"]["stages_reached"], ["collect", "plan_fix", "review", "install", "verify", "introspect"])
+        self.assertEqual(data["tracking"]["stages_reached"], ["collect", "plan_fix", "review", "install", "verify"])
         self.assertEqual(data["tracking"]["plan"]["groups"][0]["id"], "A")
-        self.assertEqual(data["tracking"]["plan"]["status"], "closed")
+        self.assertNotEqual(data["tracking"]["plan"].get("status"), "closed")
         self.assertEqual(json.loads(status.stdout)["plan"][0]["status"], "verified")
         closed = subprocess.run([sys.executable, str(BCL), "--data", str(self.data), "--ids", "ISSUE-01",
                                  "--phase", "fix", "job", "--", *job], env=self.env, capture_output=True, text=True)
-        self.assertNotEqual(closed.returncode, 0, "BCL-158: no fix job after the round's introspect, before the next plan")
+        self.assertNotEqual(closed.returncode, 0, "A verified lane cannot start another fix from its current plan")
         self.assertIn("record the next round's plan", closed.stderr)
 
     def test_introspect_draft_rejects_input_tracker_and_live_hard_link(self):
@@ -1439,7 +1541,7 @@ elif args[:2] != ['pr', 'edit']:
         self.assertTrue(live.samefile(hard_link))
         self.assertEqual(live.read_bytes(), live_before)
 
-    def test_verify_rejects_placeholder_and_mismatched_command(self):
+    def test_verify_rejects_mismatched_command_and_replanning_a_settled_round(self):
         self.assertEqual(self.call('start').returncode, 0)
         check = self.root / 'check.sh'; check.write_text('#!/bin/sh\nexit 0\n'); check.chmod(0o755)
         other = self.root / 'other.sh'; other.write_text('#!/bin/sh\nexit 0\n'); other.chmod(0o755)
@@ -1468,34 +1570,13 @@ elif args[:2] != ['pr', 'edit']:
         self.assertEqual(next(item for item in written['findings'] if item['id'] == 'ISSUE-01')['status'], 'in_progress')
         self.assertIn('exited 7', self.page.read_text())
 
-        masked = command + ' ; true'
-        plan['groups'][0]['verify']['command'] = masked
-        path.write_text(json.dumps(plan))
-        self.assertEqual(self.call('plan','--plan',str(path),'--ids','ISSUE-01').returncode, 0)
         before = live.read_bytes()
-        result = self.call('verify','--ids','ISSUE-01','--then',masked)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('verify cannot start a blocked, failed, or parked lane', result.stderr)
+        plan['groups'][0]['verify']['command'] = command + ' ; true'
+        path.write_text(json.dumps(plan))
+        replanned = self.call('plan', '--plan', str(path), '--ids', 'ISSUE-01')
+        self.assertNotEqual(replanned.returncode, 0)
+        self.assertIn('set-plan plan.round must be 2; got 1', replanned.stderr)
         self.assertEqual(live.read_bytes(), before)
-
-        plan['groups'][0]['verify']['command'] = "sh -c 'exit 7; true'"
-        path.write_text(json.dumps(plan))
-        self.assertEqual(self.call('plan','--plan',str(path),'--ids','ISSUE-01').returncode, 0)
-        result = self.call('verify','--ids','ISSUE-01','--then',plan['groups'][0]['verify']['command'])
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('verify cannot start a blocked, failed, or parked lane', result.stderr)
-
-        changed = self.root / 'changed.py'
-        changed.write_text(f"import json\nfrom pathlib import Path\np=Path({str(live)!r})\nd=json.loads(p.read_text())\nd['findings'][0]['status']='failing'\np.write_text(json.dumps(d))\nraise SystemExit(7)\n")
-        command = f'"{sys.executable}" "{changed}"'
-        plan['groups'][0]['verify']['command'] = command
-        path.write_text(json.dumps(plan))
-        self.assertEqual(self.call('plan','--plan',str(path),'--ids','ISSUE-01').returncode, 0)
-        result = self.call('verify','--ids','ISSUE-01','--then',command)
-        self.assertNotEqual(result.returncode, 0)
-        written = json.loads(live.read_text())
-        self.assertEqual(written['findings'][0]['status'], 'in_progress')
-        self.assertEqual(written['tracking']['plan']['groups'][0]['status'], 'failed')
 
     def test_failed_lane_verify_keeps_findings_in_progress(self):
         fail = self.root / 'fail.py'; fail.write_text('raise SystemExit(7)\n')
@@ -1617,6 +1698,37 @@ elif args[:2] != ['pr', 'edit']:
         self.assertEqual((kept["state"], kept["evidence"]), ("fixed", "kept"))
         self.assertNotIn("stopped", kept)
 
+    def test_quota_exit_with_null_token_info_finishes_the_job(self):
+        self.assertEqual(self.call_without_viewer("start").returncode, 0)
+        plan = self.root / "quota-plan.json"
+        plan.write_text(json.dumps({"round": 1, "groups": [
+            {"id": "A", "finding_ids": ["ISSUE-01"], "status": "planned"}]}))
+        planned = self.call_without_viewer("plan", "--plan", str(plan), "--ids", "ISSUE-01")
+        self.assertEqual(planned.returncode, 0, planned.stderr)
+        _, live = self._live_record()
+        codex_home = self.root / "fixture-codex"
+        sessions = codex_home / "sessions"
+        sessions.mkdir(parents=True)
+        child = (
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "p = Path(os.environ['CODEX_HOME']) / 'sessions/quota.jsonl'\n"
+            "p.write_text(json.dumps({'payload': {'type': 'token_count', 'info': None}, "
+            "'job_id': os.environ['BCL_JOB_ID']}) + '\\n')\n"
+            "print('usage limit reached', file=sys.stderr)\n"
+            "raise SystemExit(7)\n"
+        )
+        with patch.dict(self.env, {"CODEX_HOME": str(codex_home)}), \
+             patch.object(bcl_entrypoint, "_load_harness_usage_rows", return_value=[]):
+            result = self.call_job_without_viewer(live, "--ids", "ISSUE-01", "--phase", "fix", "job", "--",
+                                                  sys.executable, "-c", child)
+        self.assertEqual(result.returncode, 7, result.stderr)
+        group = json.loads(live.read_text())["tracking"]["plan"]["groups"][0]
+        job = group["codex"]["job"]
+        self.assertEqual(job["exit_code"], 7)
+        self.assertIsNone(job.get("tokens"))
+        self.assertTrue(group["failure_history"][-1]["tool_fault"])
+
     def test_failed_fix_job_retries_without_plan_review(self):
         self.assertEqual(self.call_without_viewer('start').returncode, 0)
         plan = self.root / 'retry-plan.json'
@@ -1643,7 +1755,7 @@ elif args[:2] != ['pr', 'edit']:
         self.assertEqual(tracking["plan"]["groups"][0]["status"], "failed")
         self.assertEqual(tracking["plan"]["groups"][0]["failure_history"], [])
 
-    def test_fix_job_does_not_run_command_without_current_introspect(self):
+    def test_fix_job_still_requires_plan_review_without_introspect(self):
         self.assertEqual(self.call('start').returncode, 0)
         live = Path(json.loads((self.state / 'registry.json').read_text())['example/project/123']['live'])
         document = json.loads(live.read_text())
@@ -3656,9 +3768,8 @@ elif args[:2] != ['pr', 'edit']:
         payload = json.dumps(document)
         live.write_text(payload)
         self.data.write_text(payload)
-        refused = self.call_without_viewer("start")
-        self.assertNotEqual(refused.returncode, 0, refused.stderr)
-        self.assertIn("post-merge Introspect", refused.stderr)
+        started = self.call_without_viewer("start")
+        self.assertEqual(started.returncode, 0, started.stderr)
         draft_path = self.root / "post-merge-draft.json"
         drafted = self.call_without_viewer("introspect", "--scope", "post_merge", "--draft", str(draft_path))
         self.assertEqual(drafted.returncode, 0, drafted.stderr)

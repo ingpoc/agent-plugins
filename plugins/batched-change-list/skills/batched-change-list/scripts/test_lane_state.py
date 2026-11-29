@@ -258,7 +258,7 @@ class LaneStateTests(unittest.TestCase):
         finally:
             stage["label"] = original
         self.assertIn("Peer review", strip)
-        self.assertIn("Pre-push suite", strip)
+        self.assertNotIn("Pre-push suite", strip)
         definition = statechart.definition()
         next(stage for stage in definition["loop"] if stage["id"] == "review")["label"] = "Peer review"
         with tempfile.TemporaryDirectory() as tmp:
@@ -268,11 +268,12 @@ class LaneStateTests(unittest.TestCase):
         self.assertIn("Peer review", chart)
         self.assertIn('data-id="review"', chart)
 
-    def test_router_has_review_row(self):
+    def test_router_routes_review_through_plan_and_fix(self):
         rows = statechart.router((ROOT / "SKILL.md").read_text())
-        row = next(row for row in rows if row["step"] == "Review")
-        self.assertEqual(row["path"], "review.md")
-        self.assertIn("bcl job --phase review", row["run"])
+        self.assertNotIn("Review", [row["step"] for row in rows])
+        row = next(row for row in rows if row["step"] == "Plan & fix")
+        self.assertIn("[Review](review.md)", (ROOT / "references" / row["path"]).read_text())
+        self.assertIn("bcl job --phase review", (ROOT / "references" / "review.md").read_text())
 
 
 

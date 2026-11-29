@@ -1,20 +1,62 @@
 {
   "entry": [
-    {"id": "collect", "label": "Collect"},
-    {"id": "present", "label": "Present", "hide_after_rollover_until_reached": true}
+    {"id": "collect", "label": "Collect", "badge": "1 entry", "ref": "collect.md", "commands": ["bcl start"]}
   ],
   "loop": [
-    {"id": "plan_fix", "label": "Plan & fix", "lane_phase": "fix"},
-    {"id": "review", "label": "Review", "lane_phase": "review", "check": "review", "activities": ["Terra work-done review", "Pre-push suite"]},
-    {"id": "install", "label": "Install", "lane_phase": "install"},
-    {"id": "verify", "label": "Verify", "lane_phase": "verify", "requires": ["install"]},
-    {"id": "introspect", "label": "Introspect", "lane_phase": "introspect", "requires": ["verify"], "check": "introspect"},
-    {"id": "gate", "label": "Gate", "check": "gate"}
+    {"id": "plan_fix", "label": "Plan & fix", "badge": "max 4 lanes", "ref": "plan-fix.md", "commands": ["bcl plan", "bcl job --phase fix", "1 scoped check + review"]},
+    {"id": "verify", "label": "Install & verify", "badge": "with install receipt", "ref": "verify.md", "commands": ["bcl verify --install"]}
   ],
   "exit": [
-    {"id": "report_rollover", "label": "Report & roll over", "requires": ["introspect"], "check": "gate"},
-    {"id": "merged", "label": "Merge previous PR", "completed_label": "Merged / Done", "requires": ["report_rollover"], "check": "merge_gate"}
+    {"id": "closeout", "label": "Ship & closeout", "badge": "after remote merge", "ref": "report-rollover.md", "commands": ["bcl report", "bcl closeout"]}
   ],
+  "refinement_record": "scripts/refine-record.json",
+  "runtime": {
+    "entry": [
+      {"id": "collect", "label": "Collect"}
+    ],
+    "loop": [
+      {"id": "plan_fix", "label": "Plan & fix", "lane_phase": "fix"},
+      {"id": "review", "label": "Review", "lane_phase": "review", "check": "review", "activities": ["One scoped work-done review"]},
+      {"id": "install", "label": "Install", "lane_phase": "install"},
+      {"id": "verify", "label": "Verify", "lane_phase": "verify", "requires": ["install"]},
+      {"id": "gate", "label": "Gate", "check": "gate"}
+    ],
+    "exit": [
+      {"id": "report_rollover", "label": "Report & roll over", "check": "gate"},
+      {"id": "merged", "label": "Merge previous PR", "completed_label": "Merged / Done", "requires": ["report_rollover"], "check": "merge_gate"}
+    ]
+  },
+  "baseline": {
+    "router": [
+      {"step": "Collect", "trigger": "New list or feedback", "path": "collect.md", "run": "bcl start"},
+      {"step": "Present", "trigger": "After collection", "path": "", "run": "bcl start"},
+      {"step": "Plan & fix", "trigger": "After Present or gate loop-back", "path": "plan-fix.md", "run": "`bcl plan`, `bcl job --phase fix`"},
+      {"step": "Review", "trigger": "After a group's fix", "path": "review.md", "run": "bcl job --phase review"},
+      {"step": "Install", "trigger": "After group review", "path": "install.md", "run": "`bcl install`, `bcl release-check`"},
+      {"step": "Verify", "trigger": "After its install", "path": "verify.md", "run": "bcl verify"},
+      {"step": "Introspect", "trigger": "After every round's Verify", "path": "introspect.md", "run": "`bcl introspect`, `check_introspect.py`"},
+      {"step": "Gate", "trigger": "After Introspect or checking rollover", "path": "gate.md", "run": "bcl merge-check"},
+      {"step": "Report & roll over", "trigger": "When gate is met", "path": "report-rollover.md", "run": "`bcl report`, `bcl rollover`"},
+      {"step": "Merge previous PR", "trigger": "When the PR merges", "path": "", "run": "`bcl merged`, `bcl install-local`"}
+    ],
+    "note": "Pre-change analysis flow rendered by statechart.py; the live runtime above keeps the internal transitions.",
+    "entry": [
+      {"id": "collect", "label": "Collect"},
+      {"id": "present", "label": "Present", "hide_after_rollover_until_reached": true}
+    ],
+    "loop": [
+      {"id": "plan_fix", "label": "Plan & fix", "lane_phase": "fix"},
+      {"id": "review", "label": "Review", "lane_phase": "review", "check": "review", "activities": ["Terra work-done review", "Pre-push suite"]},
+      {"id": "install", "label": "Install", "lane_phase": "install"},
+      {"id": "verify", "label": "Verify", "lane_phase": "verify", "requires": ["install"]},
+      {"id": "introspect", "label": "Introspect", "lane_phase": "introspect", "requires": ["verify"], "check": "introspect"},
+      {"id": "gate", "label": "Gate", "check": "gate"}
+    ],
+    "exit": [
+      {"id": "report_rollover", "label": "Report & roll over", "requires": ["introspect"], "check": "gate"},
+      {"id": "merged", "label": "Merge previous PR", "completed_label": "Merged / Done", "requires": ["report_rollover"], "check": "merge_gate"}
+    ]
+  },
   "hotfix_route": {
     "nodes": [
       {"id": "admit", "label": "Admit direct hotfix", "details": ["Spec + owner reference", "No finding or gate credit"]},
@@ -37,7 +79,113 @@
     "merge_label": "{threshold}+ verified for Merge previous PR",
     "note": "Report at {threshold}+ verified or when no counted findings remain open. Rollover requires at least {merge_threshold}+ verified and the rollover threshold. Merge previous PR requires {merge_threshold}+ verified. No-open exception applies only to report. Each round ships its verified fixes as a patch. The merge and rollover threshold does not hold a round from shipping."
   },
-  "suggested_verdicts": {},
+  "suggested_verdicts": {
+    "collect": "keep",
+    "present": "delete",
+    "plan_fix": "keep",
+    "review": "simplify",
+    "install": "automate",
+    "verify": "keep",
+    "introspect": "delete",
+    "gate": "automate",
+    "report_rollover": "simplify",
+    "merged": "automate"
+  },
+  "bloat_notes": {
+    "implementation_status": {
+      "Present in this worktree": "Collect includes exact-ID approval and the HTML handoff. Plan & fix uses one scoped Review with source-suite readiness; Introspect is optional. Verify runs verify --install and requires an install receipt; closeout is gated on confirmed merge.",
+      "Checks and acceptance": "151 scoped source checks passed for the viewer, gates, tracker, and both CLI compositions. The full-suite verdict and installed/live acceptance remain pending.",
+      "Less work to inspect": "Read-only status --open lists open findings and recorded job costs in one call. Global workflow checks run once per unchanged workflow scope. The PR #126 read-only audit retrieved nine findings in one 0.36s call. Collect and end-to-end cost measurement remain pending. Direct hotfix remains a separate path."
+    },
+    "summary": "Session 01a21b5d (2026-11-29): 91.8M tokens, ~129m active tool time across 362 calls (52.8m inspect/recover on fail-closed stops, 27.7m BCL CLI, 13.5m workflow CLI).",
+    "nodes": {
+      "collect": {
+        "commands": ["bcl start", "hygiene.py check --json"],
+        "why": "Core entry anchor (bcl start).",
+        "cost": "Low once Present is folded in.",
+        "fix": "Keep as single entry stage."
+      },
+      "present": {
+        "commands": ["bcl start (duplicate)"],
+        "why": "Duplicate entry node: runs the exact same bcl start command as Collect and already hides after rollover.",
+        "cost": "Extra stage transition + separate present.md doc load.",
+        "fix": "Fold summary output into Collect (bcl start) and remove Present as a stage."
+      },
+      "plan_fix": {
+        "commands": ["bcl plan", "bcl job --phase fix", "workflow quality-gate (x15)", "workflow lint (x17)"],
+        "why": "Core fix stage, but Global AGENTS.md triggers workflow quality-gate before edits and workflow lint after edits on every goal turn.",
+        "cost": "58 workflow CLI calls (~13.5m) across code/HTML edits where workflow lint does not apply.",
+        "fix": "Keep Plan & fix; scope workflow quality-gate/lint strictly to workflow/AGENTS doc edits."
+      },
+      "review": {
+        "commands": ["bcl job --phase review", "check_install_sessions.py", "scripts/check.py", "bcl-hook / prepush.py"],
+        "why": "Stacks two review gates (Terra work-done review + Pre-push suite) plus plan_review and check_install_sessions.py per lane.",
+        "cost": "Repeat review failures across 5 lanes in PR #125 (R2-DO1, R2-RACE, R2-PLANHEAD, R3-UNPARK, R3-PLANCAP) plus 5x 30s subagent test timeouts.",
+        "fix": "One scoped code/check review per round; drop mandatory multi-phase review stacking."
+      },
+      "install": {
+        "commands": ["bcl install", "bcl release-check", "rsync / codex plugin add"],
+        "why": "Manual stage split between Review and Verify, plus bcl release-check re-sorting; bcl install-local fails closed on unrelated dirty files in canonical main.",
+        "cost": "Triggered bin/bcl source grepping and manual rsync / codex plugin workarounds today (10:25-10:40).",
+        "fix": "Auto-refresh the local install during Verify / Closeout using the committed PR/main SHA."
+      },
+      "verify": {
+        "commands": ["bcl verify", "unittest discover (855 tests)"],
+        "why": "Core live/installed proof stage (bcl verify).",
+        "cost": "Subagent 30s timeout loops forced a full 855-test rerun on parent.",
+        "fix": "Keep as core proof step; run verification in one non-chunked pass."
+      },
+      "introspect": {
+        "commands": ["bcl introspect --draft", "check_introspect.py", "bcl introspect --sections", "--scope post_merge"],
+        "why": "Hard-wired inside every round (report_rollover requires introspect) with a 3-step draft/check/save JSON gate. Also blocks viewer switch after merge.",
+        "cost": "Today's post_merge draft at 10:43 produced \"none\" across all 4 sections yet blocked viewer handoff until stopped manually.",
+        "fix": "Remove from the hot loop and post-merge critical path; run only on demand when a round retries or fails."
+      },
+      "gate": {
+        "commands": ["bcl merge-check", "check_gate_count.py", "15 report vs 16 merge"],
+        "why": "Standalone read-only stage (bcl merge-check) plus split 15 (report) vs 16 (merge) gate thresholds.",
+        "cost": "Extra round-trips checking gate counts, exclusions, and overrides before Report.",
+        "fix": "Check each existing report, merge and rollover threshold during closeout."
+      },
+      "report_rollover": {
+        "commands": ["bcl report", "bcl rollover --force"],
+        "why": "Split from Merge previous PR, blocked by Introspect, and gated by 0/16 vs 15 dual thresholds.",
+        "cost": "Forced dry-run checks, schema inspection (125.json vs 126.json), and --force override recovery.",
+        "fix": "Merge Report, Rollover, and Merge-closeout into one command."
+      },
+      "merged": {
+        "commands": ["bcl merged", "bcl install-local", "bcl release-check", "bcl rollover", "bcl start", "post_merge introspect"],
+        "why": "6-command post-merge chain (merged -> install-local -> release-check -> rollover -> start -> post_merge introspect).",
+        "cost": "21 minutes (10:21-10:42) and heavy jq/rg state debugging just to close out PR #125 after it was already merged.",
+        "fix": "Replace with one resumable bcl closeout that records merge, installs, rolls over, and starts the next list."
+      }
+    },
+    "outside_chart": [
+      {
+        "title": "Global AGENTS.md loop tax (58 workflow CLI calls / 13.5m)",
+        "commands": ["workflow quality-gate build (x15)", "workflow lint (x17)", "workflow summary/read agent-plugin-routing-sync (x21)"],
+        "detail": "~/.codex/AGENTS.md triggers workflow quality-gate before edits (~3.2k tokens each) and workflow lint after edits on every Codex goal turn, plus repeated re-reads of routing docs."
+      },
+      {
+        "title": "Fail-closed error wandering (144 inspect calls / 52.8m)",
+        "commands": ["rg/sed bin/bcl (118 KB)", "rg/sed references/*.md (12 files)", "jq 125.json / 126.json"],
+        "detail": "When install-local, rollover, or hidden manifest version checks fail without printing the next runnable command, the agent abandons the rail to read BCL internals."
+      },
+      {
+        "title": "Hotfix 6-step ceremony (Hotfix tab)",
+        "commands": ["--hotfix-spec", "--hotfix-proof", "--hotfix-authority", "--hotfix-resume", "rollover", "verify"],
+        "detail": "Direct hotfixes mirror the main loop with 6 stages and 3 separate JSON files even when the owner is live in-thread."
+      }
+    ]
+  },
+  "after_flow": {
+    "optional": {"id": "introspect", "label": "Introspect (optional)", "badge": "on demand", "ref": "introspect.md", "commands": ["bcl introspect"]},
+    "deltas": [
+      {"metric": "Main loop stages", "before": "10 stages + 12 refs", "after": "4 stages + 1 optional"},
+      {"metric": "Post-merge commands", "before": "6 commands (~21m in the recorded run)", "after": "1 idempotent bcl closeout"},
+      {"metric": "Introspect", "before": "Mandatory inside loop + post_merge blocker", "after": "On demand after Verify or merge"}
+    ]
+  },
   "lane": {
     "statuses": [
       {"id": "planned", "label": "Planned", "phase": "fix", "copy": "Planned", "kind": "run"},
@@ -142,7 +290,7 @@
     "install": ["review"],
     "verify": ["install"],
     "introspect": ["verify"],
-    "report_rollover": {"requires": ["introspect"], "when_reached": "install"},
+    "report_rollover": {"when_reached": "install", "requires": ["verify"]},
     "merged": ["report_rollover"]
   }
 }

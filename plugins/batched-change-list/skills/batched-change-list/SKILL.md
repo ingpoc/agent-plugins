@@ -11,25 +11,20 @@ description: Use when collecting findings one at a time, managing build-install-
 - Every “already present” item needs its own named test.
 - Show one fix total with no product/process split, so the gate count is the number the owner sees.
 - A repo's viewer keeps its first port, so one bookmark shows the newest list; a taken port fails, never moves.
-- Run Introspect after every Verify: delete, simplify, optimize, automate, before the gate.
 
 | Step | When | Load | Run |
 |---|---|---|---|
 | Collect | New list or feedback | `references/collect.md` | `bcl start` |
-| Present | After collection | `references/present.md` | `bcl start` |
-| Plan & fix | After Present or gate loop-back | `references/plan-fix.md` | `bcl plan`, `bcl job --phase fix` |
-| Review | After a group's fix | `references/review.md` | `bcl job --phase review` |
-| Install | After group review | `references/install.md` | `bcl install`, `bcl release-check` |
-| Verify | After its install | `references/verify.md` | `bcl verify` |
-| Introspect | After every round's Verify | `references/introspect.md` | `bcl introspect`, `check_introspect.py` |
-| Gate | After Introspect or checking rollover | `references/gate.md` | `bcl merge-check` |
-| Report & roll over | When gate is met | `references/report-rollover.md` | `bcl report`, `bcl rollover` |
-| Merge previous PR | When the PR merges |  | `bcl merged`, `bcl install-local` |
+| Plan & fix | After owner approval or gate loop-back | `references/plan-fix.md` | `bcl plan`, `bcl job --phase fix` |
+| Install & verify | After review and the pre-push suite | `references/verify.md` | `bcl verify --install` |
+| Ship & closeout | When the gate is met | `references/report-rollover.md` | `bcl report`, `bcl closeout` |
 
 | When | Load |
 |---|---|
 | Before a release or after shipping | `references/release.md` |
+| Optional workflow review after Verify or merge | `references/introspect.md` |
 | Recovery | `references/tracker.md` |
+| Required proof before install or ship | `references/review.md`, `references/install.md`, `references/gate.md` |
 | Viewer use | `references/viewer.md` |
 
 Self-validate: `python3 scripts/statechart.py`, then `python3 -m unittest discover -s scripts -p 'test_*.py'`.

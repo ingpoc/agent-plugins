@@ -4,8 +4,7 @@ import statechart
 import workflow_definition
 
 SKILL=Path(__file__).resolve().parents[1]/'SKILL.md'; ROOT=SKILL.parent; REFS=ROOT/'references'
-EXPECTED={'collect.md':'New list or feedback','present.md':'After collection','plan-fix.md':'After Present or gate loop-back','review.md':"After a group's fix",'install.md':'After group review','verify.md':'After its install','introspect.md':"After every round's Verify",'gate.md':'After Introspect or checking rollover','report-rollover.md':'When gate is met','tracker.md':'Recovery','viewer.md':'Viewer use','release.md':'Before a release or after shipping'}
-STEPS=[stage["label"] for stage in workflow_definition.STAGES]
+STEPS = ["Collect", "Plan & fix", "Install & verify", "Ship & closeout"]
 
 class SkillLayoutTests(unittest.TestCase):
     def test_skill_body_contains_only_always_rules_router_and_validation(self):
@@ -13,26 +12,31 @@ class SkillLayoutTests(unittest.TestCase):
         self.assertNotRegex(body,r'(?m)^Workflow:|^\d+\. '); self.assertNotRegex(body,r'\b(?:15|16)\b')
         self.assertEqual(sum(line=='| Step | When | Load | Run |' for line in body.splitlines()),1); self.assertEqual(sum(line=='| When | Load |' for line in body.splitlines()),1)
         self.assertIn('\n\nSelf-validate:',body)
-        for phrase in ('so the fix and its review stay separate','so model and effort stay in one place','so the list and its history have one writer','Editing this skill? Read [principles.md](principles.md) first','Every “already present” item needs its own named test','so the gate count is the number the owner sees','Run Introspect after every Verify','keeps its first port','python3 scripts/statechart.py','python3 -m unittest discover'):
+        for phrase in ('so the fix and its review stay separate','so model and effort stay in one place','so the list and its history have one writer','Editing this skill? Read [principles.md](principles.md) first','Every “already present” item needs its own named test','so the gate count is the number the owner sees','keeps its first port','python3 scripts/statechart.py','python3 -m unittest discover'):
             self.assertIn(phrase,body)
 
     def test_router_names_each_step_and_side_reference_once_and_all_references(self):
         text=SKILL.read_text(); rows=statechart.router(text); side=statechart.side_references(text)
         self.assertEqual([r['step'] for r in rows],STEPS)
-        self.assertEqual([r['path'] for r in rows],list(EXPECTED)[:9]+[''])
-        self.assertEqual({r['path']:r['trigger'] for r in rows+side if r['path']},EXPECTED)
-        self.assertEqual(rows[2]['run'],'`bcl plan`, `bcl job --phase fix`')
-        for p in REFS.glob('*.md'): self.assertEqual(sum(r['path']==p.name for r in rows+side),1,p.name)
+        self.assertEqual([r['path'] for r in rows], ['collect.md', 'plan-fix.md', 'verify.md', 'report-rollover.md'])
+        self.assertEqual(rows[1]['run'], '`bcl plan`, `bcl job --phase fix`')
+        self.assertIn('bcl verify --install', rows[2]['run'])
+        self.assertIn('bcl closeout', rows[3]['run'])
+        self.assertTrue(all((REFS / row['path']).is_file() for row in rows + side))
+        self.assertFalse((REFS / 'present.md').exists())
+        self.assertIn('approve the exact finding IDs', (REFS / 'collect.md').read_text())
 
     def test_description_covers_every_use_case(self):
         desc=SKILL.read_text().split('description:',1)[1].splitlines()[0].lower()
         for term in ('one at a time','build-install-test','rollover','merging','view the change-list page'): self.assertIn(term,desc)
 
-    def test_after_chart_uses_suggested_verdict_and_defaults_to_keep(self):
+    def test_current_chart_uses_suggested_verdict_and_defaults_to_keep(self):
         chart=statechart.render(suggested_verdicts={'collect':'delete'})
-        self.assertEqual(chart.count('data-id="collect"'),2)
-        self.assertEqual(chart.count('>delete</text>'),2)
-        self.assertEqual(chart.count('>keep</text>'),18)
+        current_view=re.search(r'<section class="view current"[^>]*>(.*?)</section>',chart).group(1)
+        current, baseline = current_view.split('<details>', 1)
+        self.assertEqual(current.count('data-id="collect"'),1)
+        self.assertEqual(baseline.count('>delete</text>'),1)
+        self.assertEqual(baseline.count('>keep</text>'),9)
 
     def test_merge_chart_uses_merge_run_and_report_reference(self):
         chart=statechart.render()

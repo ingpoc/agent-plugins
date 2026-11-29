@@ -112,12 +112,17 @@ class StatechartTests(unittest.TestCase):
         self.assertTrue(any(g.attrib.get('data-owner') == 'plan_fix' and g.attrib.get('data-id') == 'plan-fix.md' for g in controls))
         self.assertIn("e.key==='Enter'||e.key===' '", statechart.render())
 
-    def test_current_and_after_both_have_verdict_badges(self):
+    def test_current_has_verdict_badges_and_after_shows_lean_flow(self):
         chart = statechart.render()
-        views = re.findall(r'<section class="view (?:current|after)"[^>]*>(.*?)</section>', chart)
-        self.assertEqual(len(views), 2)
-        for view in views:
-            self.assertEqual(view.count('class="badge verdict"'), 10)
+        current_view = re.search(r'<section class="view current"[^>]*>(.*?)</section>', chart).group(1)
+        after_view = re.search(r'<section class="view after"[^>]*>(.*?)</section>', chart).group(1)
+        self.assertEqual(current_view.count('class="badge verdict"'), 10)
+        for verdict in ("delete", "simplify", "automate", "keep"):
+            self.assertIn(f'data-verdict="{verdict}"', current_view)
+        self.assertIn('class="chart after-chart"', after_view)
+        for label in ("Collect", "Plan &amp; fix", "Install &amp; verify", "Ship &amp; closeout"):
+            self.assertIn(label, current_view.split('<details>', 1)[0])
+            self.assertIn(label, after_view)
 
     def test_chart_reads_labels_from_definition(self):
         source = statechart.ROOT / 'scripts/workflow_definition.json'
