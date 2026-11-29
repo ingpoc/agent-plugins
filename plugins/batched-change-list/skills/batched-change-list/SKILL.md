@@ -1,6 +1,6 @@
 ---
 name: batched-change-list
-description: Use when collecting findings one at a time, managing build-install-test fix cycles, handling PR rollover or merging, or view the change-list page.
+description: Use when handling findings one at a time, build-install-test cycles, PR rollover or merging, or a request to view the change-list page.
 ---
 # Batched change list
 
@@ -14,7 +14,7 @@ description: Use when collecting findings one at a time, managing build-install-
 
 | Step | When | Load | Run |
 |---|---|---|---|
-| Collect | New list or feedback | `references/collect.md` | `bcl start` |
+| Collect | New list or feedback | `references/collect.md` | `bcl status --open` |
 | Plan & fix | After owner approval or gate loop-back | `references/plan-fix.md` | `bcl plan`, `bcl job --phase fix` |
 | Install & verify | After review and the pre-push suite | `references/verify.md` | `bcl verify --install` |
 | Ship & closeout | When the gate is met | `references/report-rollover.md` | `bcl report`, `bcl closeout` |
