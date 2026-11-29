@@ -15,6 +15,17 @@
     {"id": "report_rollover", "label": "Report & roll over", "requires": ["introspect"], "check": "gate"},
     {"id": "merged", "label": "Merge previous PR", "completed_label": "Merged / Done", "requires": ["report_rollover"], "check": "merge_gate"}
   ],
+  "hotfix_route": {
+    "nodes": [
+      {"id": "admit", "label": "Admit direct hotfix", "details": ["Spec + owner reference", "No finding or gate credit"]},
+      {"id": "proof", "label": "Verify candidate", "details": ["Passing candidate checks", "Bind proof to exact PR SHA", "New head clears authority"]},
+      {"id": "authority", "label": "Record owner authority", "details": ["Separate merge and rollover", "Override binds decision_ref"]},
+      {"id": "merge", "label": "Resume on Origin", "details": ["CI green; merge verified SHA", "Capture receipt; retry safely"]},
+      {"id": "rollover", "label": "Roll over successor", "details": ["Deterministic branch", "No duplicate tracker", "Carry pending + parked"]},
+      {"id": "complete", "label": "Verify & complete", "details": ["Verify successor tracker", "Viewer matches tracker", "Complete after comparison"]}
+    ],
+    "note": "Optional gate override requires matching decision_ref; merge and rollover authority are separate. Scope changes return to normal Plan & fix. Retry transient failures with the same resume command; stop on head drift, failed CI, or conflicting successor lineage."
+  },
   "gate": {
     "default_threshold": 15,
     "merge_previous_pr_threshold": 16,

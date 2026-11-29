@@ -3469,6 +3469,19 @@ elif args[:2] != ['pr', 'edit']:
             merge_call.assert_not_called()
             remote["ci_passing"] = True
 
+            def timeout_before_merge(_home, command):
+                raise subprocess.TimeoutExpired(command[0], 45)
+
+            merge_call.side_effect = timeout_before_merge
+            interrupted_before_merge = self.call_without_viewer("hotfix", live, *resume)
+            self.assertIn("timed out", interrupted_before_merge.stderr)
+            self.assertEqual(remote["state"], "open")
+            authorized = json.loads(live.read_text())["tracking"]["hotfix_history"][-1]
+            self.assertEqual(authorized["phase"], "authorized")
+            self.assertNotIn("merge", authorized)
+            merge_call.assert_called_once()
+            merge_call.reset_mock()
+
             def lose_merge_reply(_home, command):
                 self.assertEqual(command[-2:], ["--match-head-commit", candidate])
                 self.git(self.second, "merge", "--no-ff", candidate, "-m", "merge exactly the verified hotfix")
@@ -3540,6 +3553,31 @@ elif args[:2] != ['pr', 'edit']:
         self.assertEqual([(r["id"], r["status"]) for r in next_doc["findings"]], [("ISSUE-01", "untested")])
         self.assertEqual(parked.read_bytes(), parked_before)
         self.assertEqual(live.read_bytes(), merged_source)
+
+        def local_call(_home, command):
+            self.assertEqual(command[2], "--data")
+            result = self.call_without_viewer(command[4], Path(command[3]), *command[5:])
+            if result.returncode:
+                raise ValueError(result.stderr)
+            return result.stdout
+
+        def fail_viewer_start(_home, command):
+            if command[-1] == "start":
+                raise OSError("viewer publication unavailable")
+            return local_call(_home, command)
+
+        with patch.object(bcl_entrypoint, "_merge_check_remote", return_value=remote), \
+                patch.object(bcl_entrypoint, "_resume_call", side_effect=fail_viewer_start), \
+                patch.object(bcl_entrypoint, "_hotfix_origin_successor") as create:
+            interrupted_publish = self.call_without_viewer("hotfix", live, *resume)
+            self.assertIn("viewer publication unavailable", interrupted_publish.stderr)
+            current = json.loads(successor_live.read_text())["tracking"]["hotfix_history"][-1]
+            self.assertEqual(current["phase"], "rollover_registered")
+            registry = json.loads(registry_path.read_text())
+            self.assertTrue(registry["example/project/124"].get("rollover_pending"))
+            self.assertNotIn("example/project/125", registry)
+            create.assert_not_called()
+
         started = self.call("start", successor_live)
         self.assertEqual(started.returncode, 0, started.stderr)
         viewer = json.loads(self.viewer_state_path(successor_live).read_text())
@@ -3549,13 +3587,6 @@ elif args[:2] != ['pr', 'edit']:
         self.assertIn('aria-label="Hotfix progress"', page)
         self.assertIn("Restore check · Successor registered", page)
         self.assertIn('href="https://cursor.com/codebase/example/project/pull/124">Successor PR', page)
-
-        def local_call(_home, command):
-            self.assertEqual(command[2], "--data")
-            result = self.call_without_viewer(command[4], Path(command[3]), *command[5:])
-            if result.returncode:
-                raise ValueError(result.stderr)
-            return result.stdout
 
         with patch.object(bcl_entrypoint, "_merge_check_remote", return_value=remote), \
                 patch.object(bcl_entrypoint, "_resume_call", side_effect=local_call), \

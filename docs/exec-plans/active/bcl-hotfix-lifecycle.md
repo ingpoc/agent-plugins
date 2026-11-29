@@ -43,13 +43,13 @@ existing backend. It never writes trackers or originates merge or release action
   hotfix history with a stable ID, phase, revision, and evidence references.
   A direct record creates no finding and contributes zero to report, merge,
   and rollover counts. Use one state writer and existing tracker locks.
-- [ ] Separate the authorized actions from the reported approver. Record the
+- [x] Separate the authorized actions from the reported approver. Record the
   actual owner decision for merge, rollover, and any threshold override.
   An approver name supplied to the CLI is attribution, not independent proof of
   consent. A changed candidate head requires verification and renewed merge
   authorization for that head. Installation or publication uses the applicable
   repository authorization and release rules.
-- [ ] Test legacy and direct modes, missing authorization evidence, refusal on
+- [x] Test legacy and direct modes, missing authorization evidence, refusal on
   out-of-scope changes, and unchanged finding counts. Use a synthetic tracker
   and assert that the source PR and original worktree are unaffected.
 
@@ -68,7 +68,7 @@ existing backend. It never writes trackers or originates merge or release action
   the first incomplete step, reconcile conflicts without mutating the wrong
   object, and only complete after independently reading back the tracker and
   viewer. Keep local locks short and avoid holding them across network calls.
-- [ ] Inject remote timeouts before and after merge, failure after successor
+- [x] Inject remote timeouts before and after merge, failure after successor
   creation, archive failure, and a viewer publication failure. Check head drift,
   failed CI, absent or mismatched overrides, wrong successor lineage, concurrent
   calls, unchanged prior verdicts, no duplicate successor or findings, and
@@ -106,7 +106,7 @@ existing backend. It never writes trackers or originates merge or release action
 | Installed and live | Run the supported authorized release preflight, including hygiene, then refresh each in-scope plugin. Record package identity and commit. From a fresh Codex client, verify the skill, text MCP summary, and rendered MCP App. On a controlled hotfix, compare the UI, Origin merge receipt, successor tracker, and viewer. Verify that expanding details loads only the chosen facet. |
 | Efficiency | Before claiming savings, compare matched old/new tasks with the same starting snapshot, model, and acceptance criteria. Measure wall time, tool output bytes, actual main-agent plus child and verifier tokens where complete, retry count, and independent success. Retain failed pairs and report missing telemetry as unknown. See [evaluation workflow](../../triage/experiments/evaluation-workflow.md). |
 
-- [ ] Capture a compact evidence receipt per layer, with revision and result.
+- [x] Capture a compact evidence receipt per layer, with revision and result.
   Stop at the first failed release prerequisite and record the exact blocker.
   Source or fixture checks cannot substitute for installed or live proof.
 
@@ -168,3 +168,31 @@ The rebuilt dashboard and its summary and selected verification facet passed
 an isolated loopback HTTP walkthrough. The Developer Observability source
 suite ran 282 tests with two skipped, including MCP stdio discovery and
 summary/facet calls. Two BCL rollover fixtures passed with the updated report.
+
+## Verification receipt · 2026-11-29
+
+- Baseline `8bf804f9b01f2891a4e330d05dcdf0158cb5a271`: BCL package suite passed
+  855 tests in 571.079s; Developer Observability build and suite passed, 282
+  tests with two skipped; repository `scripts/check.py` passed 177 test
+  processes. The BCL suite emitted subprocess cleanup and mocked-stream thread
+  warnings; the DevObs suite emitted one unclosed-socket warning.
+- At the same pushed baseline, Origin PR #125 showed 1/1 checks passing, no
+  conflicts, and up-to-date head. The current candidate adds package versions
+  BCL 0.1.81 and DevObs 0.1.39, the BCL hotfix statechart route, and two
+  recovery assertions. Focused checks pass: BCL statechart 12 tests, hotfix
+  resume 2 tests, DevObs manifest alignment 3 tests, and `git diff --check`.
+  Exact-head Origin CI remains pending until this candidate is pushed.
+- Live installed-client acceptance remains pending. The BCL Comet integration
+  was skipped because `BCL_COMET_RUNTIME` was unavailable; the browser access
+  host also prevented opening the plugin HTML in Comet. The observed installed
+  versions were BCL 0.1.80 and DevObs 0.1.38, so they do not prove this
+  candidate. Install follows merge to Origin main and its GitHub mirror.
+- Release hygiene reports two machine-wide failures: one worktree outside the
+  approved root (`/Users/gurusharan/code/.wt/workflow-skills-main`) and 84
+  local-only refs awaiting disposition. The current task branch is tracked;
+  unrelated work was left untouched.
+- The BCL tracker snapshot still shows 0/16 verified, eight untested findings,
+  and one blocked item. A merge-gate override and rollover require separate
+  owner authority. No merge or install has been performed. Matched accepted
+  tasks for an efficiency comparison are not available, so no savings are
+  claimed.

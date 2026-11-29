@@ -26,6 +26,10 @@ Portable [Agent Plugin](https://agent-plugins.org/specification). Install: [`AGE
 
 **License.** MIT (repository root [`LICENSE`](../../LICENSE)).
 
+## 0.1.81
+
+- Adds direct hotfix admission with scoped evidence and exact-head authorization, resumable merge and rollover, and a bounded hotfix status card.
+
 ## 0.1.80
 
 - Current-install checks no longer inherit historical verification; guarded recovery restores affected lane history (BCL-202).
