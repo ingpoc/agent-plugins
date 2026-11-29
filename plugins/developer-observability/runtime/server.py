@@ -27,7 +27,7 @@ class AppsExtension(Extension):
         return {'mimeTypes': ['text/html;profile=mcp-app']}
 
 
-server = MCPServer('developer-observability', extensions=[AppsExtension()], version='0.1.38', instructions=(
+server = MCPServer('developer-observability', extensions=[AppsExtension()], version='0.1.39', instructions=(
     'Start with observability_tasks or observability_task for what happened in a task; '
     'start with observability_diagnose for triage and selected issue evidence. '
     'If findings are missing or stale, call observability_collect once, then repeat diagnosis. '
@@ -266,6 +266,19 @@ def observability_recommendation(project_id: str, operation: str = 'read') -> Ca
 def observability_decide(project_id: str, snapshot_id: str, state: str, question: dict) -> CallToolResult:
     """Ask local Mac Decider one typed choice using a fresh snapshot ID, bounded nonsensitive state, question {type:'choice',instructions:'...',criteria:{label:description}} with 2–6 options. Returns confidence/probabilities/uncertainty; no repair executed or fallback."""
     return invoke('decide', project_id, state, question, snapshot_id)
+
+
+@server.tool(annotations=READ)
+def observability_hotfix(project_id: str, pr: str = "current", hotfix_id: str | None = None,
+                         facet: str | None = None) -> CallToolResult:
+    """Read one BCL hotfix summary for a PR, or one verification, authority, or rollover facet by ID."""
+    from backend.hotfix_view import build_hotfix
+    try:
+        payload = build_hotfix(project_id, pr, hotfix_id, facet)
+    except (OSError, ValueError):
+        return CallToolResult(isError=True, content=[TextContent(type='text', text="Invalid or unavailable hotfix view")])
+    return CallToolResult(content=[TextContent(type='text', text=json.dumps(payload, separators=(',', ':')))],
+                          structuredContent=payload)
 
 
 @server.tool(annotations=READ, meta={'ui': {'resourceUri': UI_URI}})

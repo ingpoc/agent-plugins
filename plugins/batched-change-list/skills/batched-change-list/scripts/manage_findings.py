@@ -2060,6 +2060,12 @@ def collect_requires_post_merge_introspect(tracking):
     rollover = tracking.get("rollover") if isinstance(tracking.get("rollover"), dict) else {}
     if not (tracking.get("merged") or rollover.get("source_merge")):
         return False
+    source = rollover.get("source_introspect")
+    merge = rollover.get("source_merge")
+    if (isinstance(source, dict) and isinstance(merge, dict)
+            and source.get("pr") is not None and source["pr"] == rollover.get("source_pr")
+            and merge.get("commit_sha") and source.get("merge_commit") == merge["commit_sha"]):
+        return False
     return not isinstance(tracking.get("post_merge_introspect"), dict)
 
 
@@ -2226,8 +2232,53 @@ def require_restore_lane(group, findings):
         raise ValueError(f"plan group {group.get('id')}: {', '.join(regressed)} regress against main; this lane must restore "
                          "main's behaviour first (set restores_main true) and any redesign must be filed as its own finding")
 
+def direct_hotfix_record(tracking, operation):
+    spec = operation.get("direct")
+    fields = ("title", "base_head", "paths", "reproduction", "acceptance", "recovery", "authorization_ref")
+    if not isinstance(spec, dict) or set(spec) != set(fields):
+        raise ValueError("direct hotfix requires exactly: " + ", ".join(fields))
+    text = {}
+    for name in (*[field for field in fields if field != "paths"], "reason", "by"):
+        value = (operation if name in ("reason", "by") else spec).get(name)
+        if not isinstance(value, str) or not value.strip() or len(value) > 400 or not value.isprintable():
+            raise ValueError(f"direct hotfix {name} must be a short single line")
+        text[name] = value.strip()
+    paths = spec["paths"]
+    if (not isinstance(paths, list) or not 1 <= len(paths) <= 12
+            or any(not isinstance(path, str) or not path.isprintable() or len(path) > 240
+                   or any(part in ("", ".", "..", ".git") for part in path.split("/"))
+                   or any(char in path for char in "\\*?[]") for path in paths)):
+        raise ValueError("direct hotfix paths must be explicit repository-relative files or directories")
+    pr_url = (tracking.get("pull_request") or {}).get("url")
+    if not isinstance(pr_url, str) or not re.search(r"/pull/\d+$", pr_url) or pr_url != operation.get("pr_url"):
+        raise ValueError("direct hotfix requires the current tracker PR")
+    if not re.fullmatch(r"[0-9a-f]{40}", text["base_head"]):
+        raise ValueError("direct hotfix base_head must be the full PR commit SHA")
+    approver = text.pop("by")
+    record = {**text, "approver": approver, "paths": sorted(set(paths)), "pr_url": pr_url,
+              "cycle": RENDERER.rollover_cycle(tracking), "round": RENDERER.rollover_round(tracking)}
+    digest = hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
+    return {**record, "id": f"HF-{digest[:24]}", "mode": "direct", "phase": "planned"}
+
+
 def record_hotfix(document, operation):
     ids = operation.get("ids")
+    if "direct" in operation:
+        if ids:
+            raise ValueError("direct hotfix cannot name finding IDs")
+        tracking = document["tracking"]
+        record = direct_hotfix_record(tracking, operation)
+        if operation.get("hotfix_id") != record["id"]:
+            raise ValueError("direct hotfix admission changed; refresh the tracker and retry")
+        history = tracking.setdefault("hotfix_history", [])
+        if not isinstance(history, list) or any(not isinstance(row, dict) for row in history):
+            raise ValueError("hotfix_history must be an array of records")
+        existing = next((row for row in history if row.get("id") == record["id"]), None)
+        if existing is not None:
+            return existing
+        record["at"] = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        history.append(record)
+        return record
     if not isinstance(ids, list) or not ids or any(not isinstance(item, str) or not item.strip() for item in ids):
         raise ValueError("hotfix requires finding ids")
     ids = [item.strip() for item in ids]
@@ -2284,6 +2335,68 @@ def record_hotfix(document, operation):
         raise ValueError("hotfix_history must be an array")
     history.append(copy.deepcopy(record))
     return record
+
+
+def find_direct_hotfix(tracking, identifier, *, phases=("planned", "verified", "authorized")):
+    record = next((row for row in tracking.get("hotfix_history", [])
+                   if row.get("mode") == "direct" and row.get("id") == identifier), None)
+    if record is None or record["pr_url"] != (tracking.get("pull_request") or {}).get("url"):
+        raise ValueError("direct hotfix ID is not on this tracker")
+    if record.get("phase") not in phases:
+        raise ValueError("direct hotfix is not in a phase that permits this operation")
+    return record
+
+
+def check_hotfix_merge_authority(record, head, force, reason):
+    authority = record.get("authority") or {}
+    if not head or (record.get("verification") or {}).get("head") != head or authority.get("head") != head:
+        raise ValueError("hotfix merge requires authority for the verified remote head")
+    if "merge" not in authority.get("actions", []):
+        raise ValueError("hotfix has no merge authority")
+    if force and ("override_gate" not in authority["actions"] or not isinstance(reason, str)
+                  or reason.strip() != authority.get("decision_ref")):
+        raise ValueError("hotfix gate override requires the recorded owner decision")
+
+
+def hotfix_evidence(kind, value):
+    fields = ({"head", "verifier", "focused_ref", "suite_ref"} if kind == "verification"
+              else {"head", "owner", "decision_ref", "actions"})
+    if not isinstance(value, dict) or set(value) != fields:
+        raise ValueError(f"hotfix {kind} requires exactly: " + ", ".join(sorted(fields)))
+    result = {}
+    for field in fields - {"actions"}:
+        text = value[field]
+        if not isinstance(text, str) or not text.strip() or len(text) > 400 or not text.isprintable():
+            raise ValueError(f"hotfix {field} must be a short single line")
+        result[field] = text.strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", result["head"]):
+        raise ValueError("hotfix evidence requires the full candidate SHA")
+    if kind == "authority":
+        actions = value["actions"]
+        if (not isinstance(actions, list) or any(action not in ("merge", "rollover", "override_gate") for action in actions)
+                or not {"merge", "rollover"}.issubset(actions) or len(set(actions)) != len(actions)):
+            raise ValueError("hotfix authority requires merge and rollover actions; override_gate is optional")
+        result["actions"] = sorted(actions)
+    return result
+
+
+def record_hotfix_evidence(tracking, operation):
+    record = find_direct_hotfix(tracking, operation.get("hotfix_id"))
+    kind = operation.get("kind")
+    if kind not in {"verification", "authority"}:
+        raise ValueError("unknown hotfix evidence kind")
+    evidence = hotfix_evidence(kind, operation.get("evidence"))
+    if kind == "verification" and evidence["head"] == record["base_head"]:
+        raise ValueError("hotfix verification requires a candidate different from the starting head")
+    if kind == "authority" and record.get("verification", {}).get("head") != evidence["head"]:
+        raise ValueError("hotfix authority must match the verified head")
+    if record.get(kind) != evidence:
+        record[kind] = evidence
+        record[f"{kind}_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        if kind == "verification":
+            record.pop("authority", None)
+            record.pop("authority_at", None)
+        record["phase"] = "verified" if kind == "verification" else "authorized"
 
 
 MAX_ROUND_LANES = 4
@@ -2852,6 +2965,9 @@ def prepare_rollover(document, operation, force=False):
     pr, worktree = operation.get("pull_request"), operation.get("worktree")
     if not isinstance(pr, dict) or not pr.get("label") or not pr.get("url") or not isinstance(worktree, str) or not worktree.strip():
         raise ValueError("rollover requires pull_request {label,url} and worktree")
+    hotfix = None
+    if operation.get("hotfix_id"):
+        hotfix = hotfix_rollover_authority(tracking, operation["hotfix_id"], force, operation.get("override_reason"))
     if "install" in tracking.get("stages_reached", []):
         require_current_round_introspect(tracking, "rollover")
     require_rollover_gate(findings, tracking, force, "rollover", operation.get("override_reason"))
@@ -2871,12 +2987,27 @@ def prepare_rollover(document, operation, force=False):
     rollover["source_pr"] = source_pr
     excluded = set(excluded) | {item["id"] for item in findings if item.get("status") in CLOSED_STATUSES}
     rollover["unresolved_ids"] = [item["id"] for item in findings if item.get("status") not in CLOSED_STATUSES]
+    rollover.pop("source_introspect", None)
+    rollover.pop("source_merge", None)
+    rollover.pop("source_hotfix_id", None)
+    tracking.pop("post_merge_introspect", None)
     if tracking.get("merged"):
-        rollover["source_merge"] = tracking.pop("merged")
+        merged = tracking.pop("merged")
+        rollover["source_merge"] = merged
+        review = RENDERER.introspect_record_for_round(tracking)
+        if review is not None and review.get("scope") != "post_merge":
+            rollover["source_introspect"] = {
+                "pr": source_pr, "merge_commit": merged["commit_sha"],
+                "cycle": review["cycle"], "round": review["round"], "at": review["at"],
+            }
     worktree_name = Path(worktree.strip().rstrip("/\\")).name
     if not worktree_name:
         raise ValueError("rollover worktree must include a worktree name")
     tracking["pull_request"], tracking["worktree"] = {"label": pr["label"], "url": pr["url"]}, worktree_name
+    if hotfix is not None:
+        rollover["source_hotfix_id"] = hotfix["id"]
+        hotfix["phase"] = "rollover_registered"
+        hotfix["successor"] = dict(tracking["pull_request"])
     timestamp = operation.get("now") or datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     validate_record({"check":"rollover", "outcome":"started", "build":"unknown", "session":"rollover",
                      "timestamp":timestamp, "reference":"rollover"})
@@ -2927,6 +3058,38 @@ def validate_rollover_target(record, live, document):
     json.dumps(document, ensure_ascii=False)
 
 
+def hotfix_rollover_authority(tracking, identifier, force, reason):
+    hotfix = find_direct_hotfix(tracking, identifier, phases={"merged"})
+    head = (hotfix.get("verification") or {}).get("head")
+    check_hotfix_merge_authority(hotfix, head, force, reason)
+    merged = (tracking.get("merged") or {}).get("commit_sha")
+    if "rollover" not in hotfix["authority"]["actions"] or not merged or merged != hotfix["merge"]["commit_sha"]:
+        raise ValueError("hotfix rollover requires owner authority and a matching recorded merge")
+    return hotfix
+
+
+def hotfix_successor(record, hotfix, destination, worktree):
+    merge_sha = hotfix["merge"]["commit_sha"]
+    source = str(record["id"])
+    for candidate in live_state.registry().values():
+        if candidate.get("repo") != record["repo"] or str(candidate.get("id")) == source:
+            continue
+        path = Path(candidate["live"])
+        if not path.is_file():
+            continue
+        tracking = json.loads(path.read_text(encoding="utf-8")).get("tracking", {})
+        rollover = tracking.get("rollover") or {}
+        if (str(rollover.get("source_pr")) != source
+                or (rollover.get("source_merge") or {}).get("commit_sha") != merge_sha):
+            continue
+        if (rollover.get("source_hotfix_id") != hotfix["id"]
+                or (tracking.get("pull_request") or {}).get("url") != destination["url"]
+                or Path(candidate["home"]).resolve() != live_state.rollover_home(record, worktree).resolve()):
+            raise ValueError("the recorded merge already has a different rollover successor")
+        return path
+    return None
+
+
 def rollover_live(path, operation, force=False):
     path = Path(path).resolve()
     if not path.is_relative_to(live_state.STATE.resolve()):
@@ -2938,7 +3101,14 @@ def rollover_live(path, operation, force=False):
     live = path
     if path != live and path.read_bytes() != live.read_bytes():
         raise ValueError(f"in-repo tracker differs from live state; live file: {live}")
-    document, archive_additions = prepare_rollover(json.loads(live.read_text(encoding="utf-8")), operation, force)
+    original = json.loads(live.read_text(encoding="utf-8"))
+    if operation.get("hotfix_id"):
+        hotfix = hotfix_rollover_authority(original["tracking"], operation["hotfix_id"], force,
+                                          operation.get("override_reason"))
+        existing = hotfix_successor(record, hotfix, operation["pull_request"], operation["worktree"])
+        if existing is not None:
+            return existing
+    document, archive_additions = prepare_rollover(original, operation, force)
     tracking = document.setdefault("tracking", {})
     archive_additions.extend(archive_cycle_history(tracking, RENDERER.rollover_cycle(tracking) - 1))
     archive_file, parked_file = live_state.archive_path(live), live_state.parked_path(live)
@@ -3185,7 +3355,10 @@ def run(args, parser):
                     raise ValueError("rollover must be the only batch operation")
                 operations[0].setdefault("override_reason", args.reason)
                 new_live = rollover_live(path, operations[0], args.force)
-                print(f"Created new live list {new_live}; the current viewer stays on the old list until bcl start begins Collect")
+                if operations[0].get("hotfix_id"):
+                    print(json.dumps({"successor_tracker": str(new_live)}))
+                else:
+                    print(f"Created new live list {new_live}; the current viewer stays on the old list until bcl start begins Collect")
                 return 0
             if any(isinstance(op, dict) and op.get("action") in ("pause", "resume") for op in operations) and (
                     len(operations) != 1 or not isinstance(operations[0], dict)):
@@ -3718,6 +3891,12 @@ def run(args, parser):
                         raise ValueError("stale_after_min must be a positive integer")
                     if stage == "merged":
                         merged = validate_merged_record(operation.get("merged"))
+                        if "hotfix_id" in operation:
+                            hotfix = find_direct_hotfix(tracking, operation["hotfix_id"], phases={"authorized"})
+                            check_hotfix_merge_authority(hotfix, operation.get("hotfix_head"), args.force,
+                                                         operation.get("override_reason"))
+                            hotfix["merge"] = {key: merged[key] for key in ("commit_sha", "merged_at")}
+                            hotfix["phase"] = "merged"
                         tracking["merged"] = copy.deepcopy(merged)
                         updated_at = merged["merged_at"]
                         clear_finished_running_state(store["document"], updated_at, merged=True)
@@ -3837,6 +4016,26 @@ def run(args, parser):
                 if action == "hotfix":
                     record_hotfix(store["document"], operation)
                     findings = store["document"]["findings"]
+                    continue
+                if action == "hotfix-evidence":
+                    record_hotfix_evidence(store["document"]["tracking"], operation)
+                    continue
+                if action == "hotfix-complete":
+                    target_tracking = store["document"]["tracking"]
+                    rollover = target_tracking.get("rollover") or {}
+                    identifier = operation.get("hotfix_id")
+                    merged = (rollover.get("source_merge") or {}).get("commit_sha")
+                    hotfix = next((row for row in target_tracking.get("hotfix_history", [])
+                                   if row.get("mode") == "direct" and row.get("id") == identifier), None)
+                    viewer = operation.get("viewer")
+                    if (not isinstance(viewer, str) or not re.fullmatch(r"http://127\.0\.0\.1:\d{1,5}/", viewer)
+                            or not identifier or rollover.get("source_hotfix_id") != identifier or not hotfix
+                            or hotfix.get("phase") not in {"rollover_registered", "complete"}
+                            or not merged or (hotfix.get("merge") or {}).get("commit_sha") != merged
+                            or (hotfix.get("successor") or {}).get("url")
+                               != (target_tracking.get("pull_request") or {}).get("url")):
+                        raise ValueError("hotfix completion requires the bound successor and verified viewer")
+                    hotfix.update(phase="complete", viewer=viewer)
                     continue
                 index = find_index(findings, operation.get("id"))
                 if action == "update":

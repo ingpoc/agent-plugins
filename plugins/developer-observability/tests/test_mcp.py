@@ -47,8 +47,17 @@ class MCPTests(unittest.TestCase):
                                           'collector': {'out': str(base/'collected')},
                                           'retention': {'cache_dirs': [str(base/'cache')], 'trash_dir': str(base/'trash')},
                                           'projects': {'a': {'owners': ['owner:a']}}}))
+            bcl = base / 'bcl' / 'agent-plugins'
+            bcl.mkdir(parents=True)
+            hotfix_id = 'HF-' + 'a'*24
+            (bcl/'123.json').write_text(json.dumps({'findings': [], 'tracking': {
+                'repo': 'agent-plugins', 'pull_request': {'number': 123},
+                'hotfix_history': [{'id': hotfix_id, 'mode': 'direct', 'phase': 'verified',
+                                    'title': 'Restore Collect', 'verification': {'head': 'b'*40,
+                                    'focused_ref': 'fixture check passed'}}]}}))
             params = StdioServerParameters(command=sys.executable, args=[str(ROOT/'runtime/server.py')],
-                                           env={**os.environ, 'OBSERVABILITY_CONFIG':str(config), 'OBSERVABILITY_HOME': str(base)})
+                                           env={**os.environ, 'OBSERVABILITY_CONFIG':str(config), 'OBSERVABILITY_HOME': str(base),
+                                                'BCL_STATE_DIR': str(bcl.parent)})
             async with stdio_client(params) as (read, write):
                 async with ClientSession(read, write, extensions={'io.modelcontextprotocol/ui': {'mimeTypes':['text/html;profile=mcp-app']}}) as client:
                     if modern:
@@ -59,8 +68,17 @@ class MCPTests(unittest.TestCase):
                         await client.initialize()
                         self.assertEqual(client.protocol_version, '2025-11-25')
                     tools = (await client.list_tools()).tools
-                    self.assertEqual(len(tools), 17)
+                    self.assertEqual(len(tools), 18)
                     self.assertIn('observability_round', [t.name for t in tools])
+                    self.assertIn('observability_hotfix', [t.name for t in tools])
+                    hotfix = await client.call_tool('observability_hotfix', {'project_id': 'agent-plugins'})
+                    self.assertFalse(hotfix.is_error)
+                    self.assertEqual(hotfix.structured_content['hotfix']['id'], hotfix_id)
+                    self.assertNotIn('focused_ref', hotfix.structured_content['hotfix'])
+                    detail = await client.call_tool('observability_hotfix',
+                        {'project_id': 'agent-plugins', 'hotfix_id': hotfix_id, 'facet': 'verification'})
+                    self.assertFalse(detail.is_error)
+                    self.assertEqual(detail.structured_content['detail'], {'focused_ref': 'fixture check passed'})
                     self.assertIn('observability_cursor_runs', [t.name for t in tools])
                     usage = await client.call_tool('observability_task_usage', {})
                     self.assertFalse(usage.is_error)

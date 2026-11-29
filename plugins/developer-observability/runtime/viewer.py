@@ -20,6 +20,7 @@ ALLOWED_TOOLS = {
     "observability_dashboard",
     "observability_projects",
     "observability_issues",
+    "observability_hotfix",
     "observability_inspect_issue",
     "observability_version_scopes",
     "observability_recommendation",

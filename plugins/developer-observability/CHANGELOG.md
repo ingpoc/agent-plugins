@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.39
+
+- Adds a project-scoped hotfix summary and dashboard card, with one verification, authorization, or rollover evidence facet loaded on demand.
 
 - Repeated collects no longer copy every detail sidecar: sidecars carry no snapshot_id (the path names the snapshot) and an unchanged one is hardlinked from the previous snapshot, so a superseded snapshot staged in `collected/.trash` costs only the files that changed, and storage size counts a shared file once (DO-21).
 - A passing test line (node/mocha tick, TAP `ok N`, jest `PASS`, go `--- PASS:`, pytest `PASSED`, unittest `... ok`, XCTest `passed`) is never a `log_error`, even when the test name says error (DO-18).

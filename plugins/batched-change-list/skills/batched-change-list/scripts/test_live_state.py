@@ -684,6 +684,14 @@ class SnapshotTests(unittest.TestCase):
 
 
 class LiveStateGuardTests(unittest.TestCase):
+    def test_cli_releases_live_write_grant_when_command_raises(self):
+        from test_bcl import bcl_entrypoint
+        with patch.object(live_state, "_LIVE_WRITES_ALLOWED", False), \
+                patch.object(bcl_entrypoint, "_main", side_effect=RuntimeError("command failed")):
+            with self.assertRaisesRegex(RuntimeError, "command failed"):
+                bcl_entrypoint.main()
+            self.assertFalse(live_state._LIVE_WRITES_ALLOWED)
+
     def test_save_registry_refuses_the_real_state_dir_from_a_test(self):
         live_root = live_state.default_live_root()
         registry = live_root / "registry.json"

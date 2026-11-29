@@ -1396,6 +1396,7 @@ def build_issues(project, pr="current", scope="now", from_time=None, to_time=Non
         return {"schema_version": 1, "project": project, "pr": display_pr, "issue_id": str(issue_id),
                 "include": includes, "issues": selected}
     return {"schema_version": 1, "project": project, "pr": display_pr, "cycle": current_tracking.get("cycle"),
+            **_hotfix_summary(current_tracking),
             "round": display_round, "round_started_at": current_tracking.get("round_started_at"),
             "pull_request": ({**pull, "opened_at": pull.get("opened_at")} if pull else None),
             "lists": lists,
@@ -1415,6 +1416,12 @@ def build_issues(project, pr="current", scope="now", from_time=None, to_time=Non
             "include": includes,
             **({"rollup": rollup_rows} if rollup_rows is not None else {}),
             "issues": selected}
+
+
+def _hotfix_summary(tracking):
+    from .hotfix_view import latest_hotfix
+    hotfix = latest_hotfix(tracking)
+    return {"hotfix": hotfix} if hotfix else {}
 
 
 def _light_run(run):

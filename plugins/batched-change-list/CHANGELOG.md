@@ -1,3 +1,8 @@
+## 0.1.81
+
+- Adds direct hotfix admission without finding or verified-fix credit, binds proof and owner authority to the exact candidate head, and resumes merge and rollover without duplicate successors.
+- Shows bounded hotfix progress in the BCL viewer.
+
 ## 0.1.80
 
 - Current-install checks no longer inherit historical verification; guarded recovery restores affected lane history (BCL-202).

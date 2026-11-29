@@ -129,6 +129,24 @@ class StatechartTests(unittest.TestCase):
             chart = statechart.render(definition_path=path)
         self.assertIn('changed 15 label', chart)
 
+    def test_hotfix_route_shows_separate_proof_authority_and_safe_rollover(self):
+        page = statechart.render()
+        self.assertIn('data-view="hotfix">Hotfix</button>', page)
+        svg = re.search(r'<svg class="chart hotfix-chart".*?</svg>', page).group()
+        root = ET.fromstring(svg)
+        labels = ["".join(node.itertext()) for node in root.iter("text") if node.attrib.get("class") == "node-label"]
+        self.assertEqual(labels, [
+            "Admit direct hotfix", "Verify candidate", "Record owner authority",
+            "Resume on Origin", "Roll over successor", "Verify & complete",
+        ])
+        self.assertEqual(sum(1 for node in root.iter("path") if node.attrib.get("class") == "edge"), 5)
+        for detail in ("No finding or gate credit", "Separate merge and rollover",
+                       "Override binds decision_ref", "Carry pending + parked",
+                       "Viewer matches tracker"):
+            self.assertIn(detail, page)
+        self.assertIn("Retry transient failures with the same resume command", page)
+        self.assertIn("Optional gate override requires matching decision_ref", page)
+
 
 
     def test_chart_lists_lane_states_and_moves_from_the_lane_table(self):

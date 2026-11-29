@@ -812,7 +812,7 @@ elif args[:2] != ['pr', 'edit']:
 
     def test_verify_start_runs_driver_self_test(self):
         import inspect
-        self.assertIn("verify_driver.self_test()", inspect.getsource(bcl_entrypoint.main))
+        self.assertIn("verify_driver.self_test()", inspect.getsource(bcl_entrypoint._main))
 
     def test_verify_records_fixed_result_from_a_verifying_lane(self):
         live, command = self._lane_ready()
@@ -2204,6 +2204,12 @@ elif args[:2] != ['pr', 'edit']:
         doc["findings"][0]["status"] = "in_progress"
         doc["findings"][1]["status"] = "failing"
         doc["findings"].append({**doc["findings"][1], "id":"BLOCKED-01", "status":"blocked"})
+        stamp = "2026-11-24T12:00:00Z"
+        doc["tracking"].update(round=1, cycle=1, merged={"commit_sha": "a" * 40, "merged_at": stamp},
+                               introspect={"result": "Reviewed", "at": stamp, "steps": [], "none": [],
+                                           "round": 1, "cycle": 1, "sections": {
+                                               name: {"none": "Reviewed"} for name in
+                                               ("delete", "simplify", "optimize", "automate")}})
         contents = (json.dumps(doc, indent=2) + "\n").encode()
         self.data.write_bytes(contents); old_live.write_bytes(contents)
         before = old_live.read_bytes()
@@ -2217,6 +2223,15 @@ elif args[:2] != ['pr', 'edit']:
         new_record = registry["example/project/124"]
         self.assertTrue(new_record["rollover_pending"])
         new_live = Path(new_record["live"])
+        tracking = json.loads(new_live.read_text())["tracking"]
+        self.assertEqual(tracking["rollover"]["source_introspect"], {
+            "pr": 123, "merge_commit": "a" * 40, "round": 1, "cycle": 1, "at": stamp})
+        self.assertNotIn("post_merge_introspect", tracking)
+        with patch.object(bcl_entrypoint, "_merge_check_remote", return_value={"state": "merged"}):
+            preflight = self.call_without_viewer("merge-check", old_live)
+        self.assertEqual(preflight.returncode, 0, preflight.stderr)
+        self.assertEqual(json.loads(preflight.stdout)["next_action"], "use_successor")
+        self.assertEqual(json.loads(preflight.stdout)["successor_pr"], "PR #124")
         carried = {item["id"]: item["status"] for item in json.loads(new_live.read_text())["findings"]}
         self.assertEqual(carried["ISSUE-01"], "untested")
         self.assertEqual(carried["ISSUE-02"], "failing")
@@ -3222,6 +3237,44 @@ elif args[:2] != ['pr', 'edit']:
         self.assertNotEqual(exit_result.exception.code, 0)
         self.assertIn("plugin checkout has local changes", stderr.getvalue())
 
+    def test_merge_check_reports_exact_remote_head_and_gate_exclusions_read_only(self):
+        live = Path(json.loads((self.state / "registry.json").read_text())["example/project/123"]["live"])
+        doc = json.loads(live.read_text())
+        for finding in doc["findings"]:
+            finding["status"] = "untested"
+        doc["findings"][0]["status"] = "verified_fixed"
+        retained_id = doc["findings"][1]["id"]
+        doc["findings"][1]["status"] = "verified_fixed"
+        issue_id = doc["findings"][0]["id"]
+        doc["tracking"]["rollover"] = {"excluded_ids": [issue_id]}
+        doc["tracking"]["verification_run"] = {"checks": {retained_id: {
+            "state": "inconclusive", "evidence": "This issue was not in the current verify wave."}}}
+        live.write_text(json.dumps(doc))
+        before = live.read_bytes()
+        remote = {"provider": "origin", "state": "open", "head": "a" * 40,
+                  "ci_passing": True, "mergeable": True}
+        with patch.object(bcl_entrypoint, "_merge_check_remote", return_value=remote):
+            result = self.call_without_viewer("merge-check", live)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        summary = json.loads(result.stdout)
+        self.assertEqual(summary["remote"]["head"], "a" * 40)
+        self.assertEqual(summary["verified_exclusions"][issue_id], "excluded_by_rollover")
+        self.assertNotIn(issue_id, summary["pending_ids"])
+        self.assertNotIn(retained_id, summary["verified_exclusions"])
+        self.assertEqual(summary["gates"]["merge"]["fixed"], 1)
+        self.assertEqual(summary["next_action"], "resolve_bcl_gates")
+        self.assertEqual(live.read_bytes(), before)
+        self.assertNotIn("plan", summary)
+
+    def test_merge_check_remote_drops_origin_check_output(self):
+        response = {"status": "open", "headSha": "a" * 40,
+                    "mergeability": {"mergeable": True, "ciPassing": True, "ciState": {"log": "x" * 100_000}}}
+        with patch.object(live_state, "repo_id", return_value="example/project"), \
+                patch.object(bcl_entrypoint.subprocess, "run", return_value=SimpleNamespace(stdout=json.dumps(response))):
+            result = bcl_entrypoint._merge_check_remote("https://cursor.com/codebase/example/project/pull/123", self.home)
+        self.assertEqual(result, {"provider": "origin", "state": "open", "head": "a" * 40,
+                                  "ci_passing": True, "mergeable": True})
+
     def test_release_check_does_not_rewrite_the_live_tracker(self):
         live = Path(json.loads((self.state / "registry.json").read_text())["example/project/123"]["live"])
         before = live.read_bytes()
@@ -3249,8 +3302,343 @@ elif args[:2] != ['pr', 'edit']:
         missing = self.call_without_viewer("hotfix", "--ids", "ISSUE-01", "--reason", "tool bug")
         self.assertNotEqual(missing.returncode, 0)
 
+    def test_direct_hotfix_admission_pins_head_and_preserves_findings(self):
+        started = self.call_without_viewer("start")
+        self.assertEqual(started.returncode, 0, started.stderr)
+        self.git(self.home, "add", ".")
+        self.git(self.home, "commit", "--allow-empty", "-qm", "freeze adopted tracker")
+        tracker = json.loads((self.state / "registry.json").read_text())["example/project/123"]
+        live = Path(tracker["live"])
+        before = json.loads(live.read_text())
+        head = live_state.git(self.home, "rev-parse", "HEAD")
+        spec_file = self.root / "hotfix.json"
+        spec = {"title": "Restore rollover", "base_head": head, "paths": ["plugins/batched-change-list"],
+                "reproduction": "fixture: post-merge Collect fails",
+                "acceptance": "Run the rollover and Collect fixture",
+                "recovery": "Revert the bounded patch",
+                "authorization_ref": "owner decision: local fix and validation only"}
+        args = ("--hotfix-spec", spec_file, "--reason", "Restore Collect", "--by", "Owner")
+        remote = {"state": "open", "head": head}
+        with patch.object(bcl_entrypoint, "_merge_check_remote", return_value=remote):
+            spec_file.write_text(json.dumps({key: value for key, value in spec.items() if key != "authorization_ref"}))
+            self.assertIn("authorization_ref", self.call_without_viewer("hotfix", live, *args).stderr)
+            spec_file.write_text(json.dumps(spec))
+            outside = self.home / "unrelated.txt"
+            outside.write_text("outside scope")
+            self.assertIn("outside its declared paths", self.call_without_viewer("hotfix", live, *args).stderr)
+            outside.unlink()
+            remote["head"] = "a" * 40 if head != "a" * 40 else "b" * 40
+            self.assertIn("matching tracker, worktree, and open PR heads",
+                          self.call_without_viewer("hotfix", live, *args).stderr)
+            self.assertEqual(json.loads(live.read_text()), before)
+            remote["head"] = head
+            admitted = self.call_without_viewer("hotfix", live, *args)
+            self.assertEqual(admitted.returncode, 0, admitted.stderr)
+            replay = self.call_without_viewer("hotfix", live, *args)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+        receipt = json.loads(admitted.stdout)
+        self.assertEqual(json.loads(replay.stdout), receipt)
+        after = json.loads(live.read_text())
+        self.assertEqual(after["tracking"]["hotfix_history"], [receipt])
+        self.assertEqual(receipt["base_head"], head)
+        self.assertEqual(receipt["phase"], "planned")
+        self.assertEqual(after["findings"], before["findings"])
+        self.assertEqual(after["tracking"].get("plan"), before["tracking"].get("plan"))
+        self.assertEqual(bcl_entrypoint.manage_findings.check_gate_count.merge_gate_count(after),
+                         bcl_entrypoint.manage_findings.check_gate_count.merge_gate_count(before))
+
+        proof = self.root / "proof.json"
+        authority = self.root / "authority.json"
+        identity = ("--hotfix-id", receipt["id"])
+        self.git(self.home, "add", tracker["snapshot"], tracker["html"])
+        self.git(self.home, "commit", "-qm", "snapshot admission")
+        snapshots_only = live_state.git(self.home, "rev-parse", "HEAD")
+        proof_data = {"head": snapshots_only, "verifier": "Reviewer",
+                      "focused_ref": "disposable check receipt", "suite_ref": "package suite receipt"}
+        proof.write_text(json.dumps(proof_data))
+        self.assertIn("requires a committed patch in scope",
+                      self.call_without_viewer("hotfix", live, *identity, "--hotfix-proof", proof).stderr)
+        changed = self.home / "plugins" / "batched-change-list" / "fix.py"
+        changed.parent.mkdir(parents=True)
+        for revision in ("first", "second"):
+            changed.write_text(f"# {revision}\n")
+            self.git(self.home, "add", str(changed))
+            self.git(self.home, "commit", "-qm", revision)
+            candidate = live_state.git(self.home, "rev-parse", "HEAD")
+            proof_data["head"] = candidate
+            proof.write_text(json.dumps(proof_data))
+            result = self.call_without_viewer("hotfix", live, *identity, "--hotfix-proof", proof)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            current = json.loads(result.stdout)
+            self.assertEqual(current["verification"]["head"], candidate)
+            self.assertEqual(current["phase"], "verified")
+            self.assertNotIn("authority", current)
+            if revision == "first":
+                authority.write_text(json.dumps({"head": candidate, "owner": "Owner",
+                                                 "decision_ref": "owner approved this exact head",
+                                                 "actions": ["merge", "rollover"]}))
+                with patch.object(bcl_entrypoint, "_merge_check_remote", return_value={"state": "open", "head": head}):
+                    refused = self.call_without_viewer("hotfix", live, *identity, "--hotfix-authority", authority)
+                self.assertIn("current remote PR head", refused.stderr)
+                with patch.object(bcl_entrypoint, "_merge_check_remote", return_value={"state": "open", "head": candidate}):
+                    authorized = self.call_without_viewer("hotfix", live, *identity, "--hotfix-authority", authority)
+                self.assertEqual(authorized.returncode, 0, authorized.stderr)
+                self.assertEqual(json.loads(authorized.stdout)["phase"], "authorized")
+        refused = self.call_without_viewer("hotfix", live, *identity, "--hotfix-authority", authority)
+        self.assertIn("match the verified head", refused.stderr)
+        outside.write_text("unrelated committed change")
+        self.git(self.home, "add", str(outside))
+        self.git(self.home, "commit", "-qm", "outside admitted scope")
+        proof_data["head"] = live_state.git(self.home, "rev-parse", "HEAD")
+        proof.write_text(json.dumps(proof_data))
+        refused = self.call_without_viewer("hotfix", live, *identity, "--hotfix-proof", proof)
+        self.assertIn("outside its declared paths", refused.stderr)
+        self.assertEqual(json.loads(live.read_text())["findings"], before["findings"])
+
+    def test_direct_hotfix_manual_merge_and_rollover_rehearsal(self):
+        registry_path = self.state / "registry.json"
+        source = json.loads(registry_path.read_text())["example/project/123"]
+        live = Path(source["live"])
+        doc = json.loads(live.read_text())
+        stamp = "2026-11-24T12:00:00Z"
+        doc["tracking"]["pull_request"]["url"] = "https://cursor.com/codebase/example/project/pull/123"
+        doc["findings"][0]["status"] = "in_progress"
+        doc["findings"][1]["status"] = "verified_fixed"
+        doc["tracking"].update(round=1, cycle=1, stages_reached=["collect", "introspect"],
+                               workflow={"stage": "gate", "updated_at": stamp}, introspect={
+                                   "result": "Source run reviewed", "at": stamp, "steps": [], "none": [],
+                                   "round": 1, "cycle": 1, "sections": {
+                                       name: {"none": "Reviewed"} for name in
+                                       ("delete", "simplify", "optimize", "automate")}})
+        live.write_text(json.dumps(doc))
+        self.data.write_text(json.dumps(doc))
+        parked = live.parent / "parked.json"
+        blocked = {**doc["findings"][0], "id": "PARKED-01", "status": "blocked", "needs": "external device"}
+        parked.write_text(json.dumps([blocked]))
+        parked_before = parked.read_bytes()
+
+        product = self.home / "check.py"
+        product.write_text("assert False\n")
+        self.git(self.home, "add", ".")
+        self.git(self.home, "commit", "-qm", "reproducible baseline")
+        base = self.git(self.home, "rev-parse", "HEAD").stdout.strip()
+        self.git(self.second, "merge", "--ff-only", base)
+        self.assertNotEqual(subprocess.run([sys.executable, str(product)], capture_output=True).returncode, 0)
+        spec = self.root / "admission.json"
+        spec.write_text(json.dumps({"title": "Restore check", "base_head": base, "paths": ["check.py"],
+                                    "reproduction": "check.py exits 1 on the baseline",
+                                    "acceptance": "check.py exits 0", "recovery": "Revert check.py",
+                                    "authorization_ref": "disposable fixture owner decision"}))
+        remote = {"provider": "gh", "state": "open", "head": base, "ci_passing": True, "mergeable": True}
+        reason = "fixture owner authorized the threshold override"
+        with patch.object(bcl_entrypoint, "_merge_check_remote", return_value=remote):
+            admit = self.call_without_viewer("hotfix", live, "--hotfix-spec", spec, "--by", "Owner", "--reason", reason)
+        self.assertEqual(admit.returncode, 0, admit.stderr)
+        hotfix_id = json.loads(admit.stdout)["id"]
+        product.write_text("assert True\n")
+        self.git(self.home, "add", "check.py")
+        self.git(self.home, "commit", "-qm", "restore check")
+        candidate = self.git(self.home, "rev-parse", "HEAD").stdout.strip()
+        self.assertEqual(subprocess.run([sys.executable, str(product)], capture_output=True).returncode, 0)
+        proof = self.root / "manual-proof.json"
+        proof.write_text(json.dumps({"head": candidate, "verifier": "fixture reviewer",
+                                     "focused_ref": "check.py subprocess exit 0",
+                                     "suite_ref": "disposable fixture package has one check"}))
+        result = self.call_without_viewer("hotfix", live, "--hotfix-id", hotfix_id, "--hotfix-proof", proof)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        authority = self.root / "manual-authority.json"
+        authority.write_text(json.dumps({"head": candidate, "owner": "Owner", "decision_ref": reason,
+                                         "actions": ["merge", "rollover", "override_gate"]}))
+        remote["head"] = candidate
+        with patch.object(bcl_entrypoint, "_merge_check_remote", return_value=remote):
+            result = self.call_without_viewer("hotfix", live, "--hotfix-id", hotfix_id, "--hotfix-authority", authority)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            preflight = self.call_without_viewer("merge-check", live)
+        self.assertEqual(preflight.returncode, 0, preflight.stderr)
+        self.assertEqual(json.loads(preflight.stdout)["remote"]["head"], candidate)
+        self.assertEqual(json.loads(preflight.stdout)["gates"]["merge"]["fixed"], 1)
+        result = self.call_without_viewer("report", live, "--force", "--reason", reason)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        resume = ("--hotfix-id", hotfix_id, "--hotfix-resume")
+        with patch.object(bcl_entrypoint, "_merge_check_remote", return_value=remote), \
+                patch.object(bcl_entrypoint, "_resume_call") as merge_call:
+            remote["ci_passing"] = False
+            refused = self.call_without_viewer("hotfix", live, *resume)
+            self.assertIn("passing CI on the authorized head", refused.stderr)
+            merge_call.assert_not_called()
+            remote["ci_passing"] = True
+
+            def timeout_before_merge(_home, command):
+                raise subprocess.TimeoutExpired(command[0], 45)
+
+            merge_call.side_effect = timeout_before_merge
+            interrupted_before_merge = self.call_without_viewer("hotfix", live, *resume)
+            self.assertIn("timed out", interrupted_before_merge.stderr)
+            self.assertEqual(remote["state"], "open")
+            authorized = json.loads(live.read_text())["tracking"]["hotfix_history"][-1]
+            self.assertEqual(authorized["phase"], "authorized")
+            self.assertNotIn("merge", authorized)
+            merge_call.assert_called_once()
+            merge_call.reset_mock()
+
+            def lose_merge_reply(_home, command):
+                self.assertEqual(command[-2:], ["--match-head-commit", candidate])
+                self.git(self.second, "merge", "--no-ff", candidate, "-m", "merge exactly the verified hotfix")
+                raise subprocess.TimeoutExpired(command[0], 45)
+
+            merge_call.side_effect = lose_merge_reply
+            interrupted_merge = self.call_without_viewer("hotfix", live, *resume)
+            self.assertIn("timed out", interrupted_merge.stderr)
+            self.assertNotIn("merged", json.loads(live.read_text())["tracking"])
+            merge_call.assert_called_once()
+        merge_sha = self.git(self.second, "rev-parse", "HEAD").stdout.strip()
+        self.assertEqual(self.git(self.second, "rev-parse", "HEAD^2").stdout.strip(), candidate)
+        remote.update(state="merged", head=base, commit_sha=merge_sha, merged_at=stamp, branch="feature-123")
+        merge_args = ("--hotfix-id", hotfix_id, "--force")
+        with patch.object(bcl_entrypoint, "_merge_check_remote", return_value=remote):
+            stale = self.call_without_viewer("merged", live, *merge_args, "--reason", reason)
+            self.assertIn("authority for the verified remote head", stale.stderr)
+            remote["head"] = candidate
+            unapproved = self.call_without_viewer("merged", live, *merge_args, "--reason", "different reason")
+            self.assertIn("requires the recorded owner decision", unapproved.stderr)
+            result = self.call_without_viewer("merged", live, *merge_args, "--reason", reason)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            replay = self.call_without_viewer("merged", live, *merge_args, "--reason", reason)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+        saved = json.loads(live.read_text())["tracking"]["hotfix_history"][-1]
+        self.assertEqual(saved["phase"], "merged")
+        self.assertEqual(saved["merge"]["commit_sha"], merge_sha)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("example/project/124", json.loads(registry_path.read_text()))
+        merged_source = live.read_bytes()
+
+        successor_home = self.root / "feature-124"
+        self.git(self.second, "worktree", "add", "-qb", "feature-124", str(successor_home), merge_sha)
+        rollover = ("--new-pr", "124", "--worktree", "feature-124", "--force", "--reason", reason,
+                    "--hotfix-id", hotfix_id)
+        destination = {"state": "draft", "head": base}
+        with patch.object(bcl_entrypoint, "_merge_check_remote", return_value=destination) as lookup:
+            drift = self.call_without_viewer("rollover", live, *rollover)
+            self.assertIn("must match its remote PR head", drift.stderr)
+            self.assertFalse((live.parent / "124.json").exists())
+            destination["head"] = merge_sha
+            atomic_write = bcl_entrypoint.manage_findings.atomic_write
+
+            def fail_archive(path, *values, **kwargs):
+                if Path(path).name == "archive.json":
+                    raise OSError("archive unavailable")
+                return atomic_write(path, *values, **kwargs)
+
+            with patch.object(bcl_entrypoint.manage_findings, "atomic_write", side_effect=fail_archive):
+                interrupted_archive = self.call_without_viewer("rollover", live, *rollover)
+            self.assertIn("archive unavailable", interrupted_archive.stderr)
+            self.assertFalse((live.parent / "124.json").exists())
+            result = self.call_without_viewer("rollover", live, *rollover)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            lookup.reset_mock()
+            duplicate = self.call_without_viewer("rollover", live, *rollover)
+            self.assertEqual(duplicate.returncode, 0, duplicate.stderr)
+            self.assertEqual(json.loads(duplicate.stdout), json.loads(result.stdout))
+            conflict = self.call_without_viewer("rollover", live, "--new-pr", "125", *rollover[2:])
+            self.assertIn("already has a different rollover successor", conflict.stderr)
+            lookup.assert_not_called()
+        registry = json.loads(registry_path.read_text())
+        successor = registry["example/project/124"]
+        successor_live = Path(successor["live"])
+        next_doc = json.loads(successor_live.read_text())
+        self.assertEqual(next_doc["tracking"]["rollover"]["source_merge"]["commit_sha"], merge_sha)
+        self.assertEqual(next_doc["tracking"]["rollover"]["source_hotfix_id"], hotfix_id)
+        self.assertEqual(next_doc["tracking"]["hotfix_history"][-1]["phase"], "rollover_registered")
+        self.assertEqual([(r["id"], r["status"]) for r in next_doc["findings"]], [("ISSUE-01", "untested")])
+        self.assertEqual(parked.read_bytes(), parked_before)
+        self.assertEqual(live.read_bytes(), merged_source)
+
+        def local_call(_home, command):
+            self.assertEqual(command[2], "--data")
+            result = self.call_without_viewer(command[4], Path(command[3]), *command[5:])
+            if result.returncode:
+                raise ValueError(result.stderr)
+            return result.stdout
+
+        def fail_viewer_start(_home, command):
+            if command[-1] == "start":
+                raise OSError("viewer publication unavailable")
+            return local_call(_home, command)
+
+        with patch.object(bcl_entrypoint, "_merge_check_remote", return_value=remote), \
+                patch.object(bcl_entrypoint, "_resume_call", side_effect=fail_viewer_start), \
+                patch.object(bcl_entrypoint, "_hotfix_origin_successor") as create:
+            interrupted_publish = self.call_without_viewer("hotfix", live, *resume)
+            self.assertIn("viewer publication unavailable", interrupted_publish.stderr)
+            current = json.loads(successor_live.read_text())["tracking"]["hotfix_history"][-1]
+            self.assertEqual(current["phase"], "rollover_registered")
+            registry = json.loads(registry_path.read_text())
+            self.assertTrue(registry["example/project/124"].get("rollover_pending"))
+            self.assertNotIn("example/project/125", registry)
+            create.assert_not_called()
+
+        started = self.call("start", successor_live)
+        self.assertEqual(started.returncode, 0, started.stderr)
+        viewer = json.loads(self.viewer_state_path(successor_live).read_text())
+        self.assertEqual(Path(viewer["data"]), successor_live)
+        page = (successor_home / successor["html"]).read_text()
+        self.assertIn("ISSUE-01", page)
+        self.assertIn('aria-label="Hotfix progress"', page)
+        self.assertIn("Restore check · Successor registered", page)
+        self.assertIn('href="https://cursor.com/codebase/example/project/pull/124">Successor PR', page)
+
+        with patch.object(bcl_entrypoint, "_merge_check_remote", return_value=remote), \
+                patch.object(bcl_entrypoint, "_resume_call", side_effect=local_call), \
+                patch.object(bcl_entrypoint, "_hotfix_origin_successor") as create:
+            with bcl_entrypoint.tracker_lock.exclusive_lock(live.with_suffix(".hotfix-resume.lock")):
+                busy = self.call_without_viewer("hotfix", live, *resume)
+                self.assertNotEqual(busy.returncode, 0)
+            with patch.object(bcl_entrypoint, "urlopen", side_effect=OSError("viewer temporarily unavailable")):
+                interrupted = self.call_without_viewer("hotfix", live, *resume)
+            self.assertIn("viewer temporarily unavailable", interrupted.stderr)
+            current = json.loads(successor_live.read_text())["tracking"]["hotfix_history"][-1]
+            self.assertEqual(current["phase"], "rollover_registered")
+            completed = self.call_without_viewer("hotfix", live, *resume)
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertEqual(json.loads(completed.stdout)["phase"], "complete")
+            replay = self.call_without_viewer("hotfix", live, *resume)
+            self.assertEqual(json.loads(replay.stdout), json.loads(completed.stdout))
+            create.assert_not_called()
+        self.assertEqual(json.loads(successor_live.read_text())["tracking"]["hotfix_history"][-1]["phase"], "complete")
+        self.assertEqual(parked.read_bytes(), parked_before)
+
+    def test_hotfix_successor_reconciles_lost_create_reply(self):
+        candidate = "b" * 40
+        branch = f"hotfix-after-123-{candidate[:12]}"
+        rows = [{"number": 124, "headRef": branch, "baseRef": "main", "status": "draft", "headSha": candidate}]
+        commands = []
+        remote_rows = []
+
+        def forge(_home, command):
+            commands.append(command)
+            if command[:3] == ["origin", "pr", "create"]:
+                remote_rows.extend(rows)
+                raise subprocess.TimeoutExpired(command[0], 45)
+            return json.dumps(remote_rows) if command[:3] == ["origin", "pr", "list"] else ""
+
+        with patch.object(live_state, "rollover_home", return_value=self.home), \
+                patch.object(live_state, "repo_id", return_value="example/project"), \
+                patch.object(live_state, "git", side_effect=lambda _home, *args:
+                             branch if args[0] == "branch" else candidate), \
+                patch.object(bcl_entrypoint, "_resume_call", side_effect=forge):
+            record = {"home": str(self.home), "id": "123"}
+            with self.assertRaises(subprocess.TimeoutExpired):
+                bcl_entrypoint._hotfix_origin_successor(record, candidate)
+            self.assertEqual(bcl_entrypoint._hotfix_origin_successor(record, candidate), (124, self.home))
+        self.assertEqual(sum(c[:3] == ["origin", "pr", "create"] for c in commands), 1)
+
     def test_post_merge_introspect_command_records_on_a_fresh_list(self):
-        live = Path(json.loads((self.state / "registry.json").read_text())["example/project/123"]["live"])
+        registry_path = self.state / "registry.json"
+        registry = json.loads(registry_path.read_text())
+        registry["example/project/123"]["rollover_pending"] = True
+        registry_path.write_text(json.dumps(registry))
+        live = Path(registry["example/project/123"]["live"])
         source_tracking = {
             "round": 1, "cycle": 1, "stages_reached": ["collect", "plan_fix", "review", "install", "verify"],
             "plan": {"round": 1, "cycle": 1, "groups": [
