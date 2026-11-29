@@ -2227,6 +2227,11 @@ elif args[:2] != ['pr', 'edit']:
         self.assertEqual(tracking["rollover"]["source_introspect"], {
             "pr": 123, "merge_commit": "a" * 40, "round": 1, "cycle": 1, "at": stamp})
         self.assertNotIn("post_merge_introspect", tracking)
+        with patch.object(bcl_entrypoint, "_merge_check_remote", return_value={"state": "merged"}):
+            preflight = self.call_without_viewer("merge-check", old_live)
+        self.assertEqual(preflight.returncode, 0, preflight.stderr)
+        self.assertEqual(json.loads(preflight.stdout)["next_action"], "use_successor")
+        self.assertEqual(json.loads(preflight.stdout)["successor_pr"], "PR #124")
         carried = {item["id"]: item["status"] for item in json.loads(new_live.read_text())["findings"]}
         self.assertEqual(carried["ISSUE-01"], "untested")
         self.assertEqual(carried["ISSUE-02"], "failing")
@@ -3231,6 +3236,44 @@ elif args[:2] != ['pr', 'edit']:
             bcl_entrypoint.main()
         self.assertNotEqual(exit_result.exception.code, 0)
         self.assertIn("plugin checkout has local changes", stderr.getvalue())
+
+    def test_merge_check_reports_exact_remote_head_and_gate_exclusions_read_only(self):
+        live = Path(json.loads((self.state / "registry.json").read_text())["example/project/123"]["live"])
+        doc = json.loads(live.read_text())
+        for finding in doc["findings"]:
+            finding["status"] = "untested"
+        doc["findings"][0]["status"] = "verified_fixed"
+        retained_id = doc["findings"][1]["id"]
+        doc["findings"][1]["status"] = "verified_fixed"
+        issue_id = doc["findings"][0]["id"]
+        doc["tracking"]["rollover"] = {"excluded_ids": [issue_id]}
+        doc["tracking"]["verification_run"] = {"checks": {retained_id: {
+            "state": "inconclusive", "evidence": "This issue was not in the current verify wave."}}}
+        live.write_text(json.dumps(doc))
+        before = live.read_bytes()
+        remote = {"provider": "origin", "state": "open", "head": "a" * 40,
+                  "ci_passing": True, "mergeable": True}
+        with patch.object(bcl_entrypoint, "_merge_check_remote", return_value=remote):
+            result = self.call_without_viewer("merge-check", live)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        summary = json.loads(result.stdout)
+        self.assertEqual(summary["remote"]["head"], "a" * 40)
+        self.assertEqual(summary["verified_exclusions"][issue_id], "excluded_by_rollover")
+        self.assertNotIn(issue_id, summary["pending_ids"])
+        self.assertNotIn(retained_id, summary["verified_exclusions"])
+        self.assertEqual(summary["gates"]["merge"]["fixed"], 1)
+        self.assertEqual(summary["next_action"], "resolve_bcl_gates")
+        self.assertEqual(live.read_bytes(), before)
+        self.assertNotIn("plan", summary)
+
+    def test_merge_check_remote_drops_origin_check_output(self):
+        response = {"status": "open", "headSha": "a" * 40,
+                    "mergeability": {"mergeable": True, "ciPassing": True, "ciState": {"log": "x" * 100_000}}}
+        with patch.object(live_state, "repo_id", return_value="example/project"), \
+                patch.object(bcl_entrypoint.subprocess, "run", return_value=SimpleNamespace(stdout=json.dumps(response))):
+            result = bcl_entrypoint._merge_check_remote("https://cursor.com/codebase/example/project/pull/123", self.home)
+        self.assertEqual(result, {"provider": "origin", "state": "open", "head": "a" * 40,
+                                  "ci_passing": True, "mergeable": True})
 
     def test_release_check_does_not_rewrite_the_live_tracker(self):
         live = Path(json.loads((self.state / "registry.json").read_text())["example/project/123"]["live"])

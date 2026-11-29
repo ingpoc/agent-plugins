@@ -819,14 +819,24 @@ def render_workflow(active, groups, fixed, threshold, gate_met, in_progress, rou
 
 
 def check_keeps_verified(check):
-    """A verified issue stays counted unless its latest check reopened it; a check left unfinished by a stopped run does not (BCL-99)."""
+    """Stopped checks and checks outside the verify wave retain prior proof."""
     if not isinstance(check, dict):
         return False
     state = check.get("state")
-    if state == "inconclusive" and check.get("stopped") is True:
+    if state == "inconclusive" and (check.get("stopped") is True
+                                    or check.get("evidence") == "This issue was not in the current verify wave."):
         return True
     # A check still in progress is collecting evidence, not a reopen.
     return state not in {"blocked", "inconclusive", "not_fixed"}
+
+
+def gate_exclusion(item, excluded):
+    if item.get("id") in excluded:
+        return "excluded_by_rollover"
+    if (re.fullmatch(r"WF-\d+", item.get("id", "")) and item.get("status") == "verified_fixed"
+            and isinstance(item.get("details"), dict) and item["details"].get("fixed_in") == "Introspect"):
+        return "introspect_record"
+    return None
 
 
 def rollover_gate(findings, tracking):
@@ -840,9 +850,7 @@ def rollover_gate(findings, tracking):
     if not isinstance(excluded, list) or any(not isinstance(item_id, str) for item_id in excluded):
         raise ValueError("tracking.rollover.excluded_ids must be a list of finding IDs")
     excluded = set(excluded)
-    counted = [item for item in findings if isinstance(item.get("id"), str) and item["id"] not in excluded
-               and not (re.fullmatch(r"WF-\d+", item["id"]) and item.get("status") == "verified_fixed"
-                        and isinstance(item.get("details"), dict) and item["details"].get("fixed_in") == "Introspect")]
+    counted = [item for item in findings if isinstance(item.get("id"), str) and not gate_exclusion(item, excluded)]
     run = tracking.get("verification_run") or {}
     checks = run.get("checks", {}) if isinstance(run, dict) else {}
     def currently_fixed(item):

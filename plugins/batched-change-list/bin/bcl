@@ -390,6 +390,112 @@ def _pull_request_data(provider, url, repo):
             continue
     return None, f"{provider} could not return merge metadata"
 
+def _merge_check_remote(url, home):
+    number = re.search(r"/pull/(\d+)$", urlsplit(url).path)
+    if not number:
+        return {"state": "unlinked"}
+    provider = _provider(url)
+    fields = ("state,headRefOid,isDraft,mergeStateStatus,statusCheckRollup" if provider == "gh"
+              else "status,headSha,mergeability")
+    try:
+        repo = live_state.repo_id(home, provider)
+        result = subprocess.run(
+            [provider, "pr", "view", number[1], "--repo", repo, "--json", fields],
+            cwd=home, capture_output=True, text=True, timeout=15, check=True)
+        data = json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {"state": "unknown", "provider": provider}
+    if not isinstance(data, dict):
+        return {"state": "unknown", "provider": provider}
+    if provider == "origin":
+        merge = data.get("mergeability") or {}
+        return {"provider": provider, "state": data.get("status", "unknown"), "head": data.get("headSha"),
+                "ci_passing": merge.get("ciPassing"), "mergeable": merge.get("mergeable")}
+    checks = data.get("statusCheckRollup") or []
+    ci_passing = all((row.get("status") == "COMPLETED"
+                      and row.get("conclusion") in {"SUCCESS", "SKIPPED", "NEUTRAL"})
+                     or row.get("state") == "SUCCESS" for row in checks) if checks else None
+    return {"provider": provider, "state": "draft" if data.get("isDraft") else data.get("state", "unknown").lower(),
+            "head": data.get("headRefOid"), "ci_passing": ci_passing,
+            "mergeable": data.get("mergeStateStatus") == "CLEAN"}
+
+
+def _rollover_successor(record, merge_commit):
+    source = str(record.get("id", ""))
+    if not source.isdecimal() or not merge_commit:
+        return None
+    for candidate in live_state.registry().values():
+        if candidate.get("repo") != record.get("repo") or candidate.get("id") == source:
+            continue
+        try:
+            tracking = json.loads(Path(candidate["live"]).read_text()).get("tracking", {})
+        except (KeyError, OSError, ValueError):
+            continue
+        rollover = tracking.get("rollover") or {}
+        if (str(rollover.get("source_pr")) == source
+                and (rollover.get("source_merge") or {}).get("commit_sha") == merge_commit):
+            return (tracking.get("pull_request") or {}).get("label")
+    return None
+
+
+def _merge_check(data, record, version):
+    tracking = data["tracking"]
+    findings = data["findings"]
+    pr = tracking.get("pull_request") or {}
+    rollover = tracking.get("rollover") or {}
+    checks = (tracking.get("verification_run") or {}).get("checks") or {}
+    gate_checks = manage_findings.check_gate_count
+    gates = {}
+    for name, counter in (("report", gate_checks.gate_count), ("merge", gate_checks.merge_gate_count),
+                          ("rollover", gate_checks.rollover_gate_count)):
+        fixed, threshold, met = counter(data)
+        gates[name] = {"fixed": fixed, "threshold": threshold, "met": met}
+    excluded = set(rollover.get("excluded_ids", []))
+    omitted = {}
+    pending = []
+    for issue in findings:
+        issue_id = issue["id"]
+        if issue["status"] == "verified_fixed":
+            reason = lane_render.gate_exclusion(issue, excluded)
+            if not reason and not lane_render.check_keeps_verified(checks.get(issue_id, {})):
+                reason = "current_check_does_not_preserve_verification"
+            if reason:
+                omitted[issue_id] = reason
+        elif issue["status"] not in manage_findings.CLOSED_STATUSES:
+            pending.append(issue_id)
+    remote = _merge_check_remote(pr.get("url") or "", record["home"])
+    stage = (tracking.get("workflow") or {}).get("stage")
+    successor = _rollover_successor(record, (tracking.get("merged") or {}).get("commit_sha"))
+    if remote["state"] == "merged":
+        if successor:
+            next_action = "use_successor"
+        elif stage != "merged":
+            next_action = "record_merge"
+        else:
+            next_action = "roll_over_pending" if gates["rollover"]["met"] else "resolve_rollover_gate"
+    elif remote["state"] in {"unknown", "unlinked"} or not remote.get("head"):
+        next_action = "verify_remote_pr"
+    elif not gates["report"]["met"] or not gates["merge"]["met"] or not gates["rollover"]["met"]:
+        next_action = "resolve_bcl_gates"
+    elif stage != "report_rollover":
+        next_action = "record_report"
+    elif remote["state"] != "open" or remote.get("ci_passing") is not True or remote.get("mergeable") is not True:
+        next_action = "resolve_remote_readiness"
+    else:
+        next_action = "review_head_for_merge_authorization"
+    rules_digest = hashlib.sha256()
+    for name in ("render.py", "check_gate_count.py", "workflow_definition.json"):
+        rules_digest.update((SCRIPTS / name).read_bytes())
+    return {
+        "plugin_version": version, "gate_rules": rules_digest.hexdigest()[:12],
+        "pr": pr.get("label"), "remote": remote, "stage": stage,
+        "successor_pr": successor,
+        "gates": gates, "verified_exclusions": omitted, "pending_ids": pending,
+        "recorded_overrides": sorted({x["action"] for x in rollover.get("forced_gate_overrides", [])
+                                      if x.get("cycle") == tracking.get("cycle")}),
+        "next_action": next_action,
+    }
+
 def _value(data, *keys):
     for key in keys:
         value = data.get(key)
@@ -1079,6 +1185,7 @@ KNOWN_STAGES = frozenset((
     "plan",
     "refresh-worktrees",
     "release-check",
+    "merge-check",
     "report",
     "resume",
     "report-step",
@@ -1160,7 +1267,7 @@ def _main():
         report.write_text(render.render(json.loads(live.read_text()), base))
     drafting_introspect = args.stage == "introspect" and args.draft is not None
     if (record and record.get("home") and not record.get("rollover_pending")
-            and args.stage not in ("stop-viewer", "merged", "repair-merged", "snapshot", "release-check") and not drafting_introspect):
+            and args.stage not in ("stop-viewer", "merged", "repair-merged", "snapshot", "release-check", "merge-check") and not drafting_introspect):
         _ensure_viewer(parser, key, record, live, plugin_version, args.stage)
     if args.stage == "adopt":
         if not record: parser.error("could not register tracker")
@@ -1259,6 +1366,9 @@ def _main():
         verified_fixed, verified_threshold, verified_met = manage_findings.check_gate_count.verified_gate_count(data)
         _, rollover_threshold, rollover_met = manage_findings.check_gate_count.rollover_gate_count(data)
         print(json.dumps({"adopted": True, "live": str(live), "stage": current_stage, "recorded_stage": recorded_stage, "cycle": tracking.get("cycle", 1), "report_gate": {"fixed": fixed, "threshold": threshold, "met": report_met}, "verified_gate": {"fixed": verified_fixed, "threshold": verified_threshold, "met": verified_met}, "rollover_gate": {"fixed": fixed, "threshold": rollover_threshold, "met": rollover_met}, "plan": [{"id": g.get("id"), "status": g.get("status"), "message": lane_render.lane_issue_status(g, lane_render.rollover_round(tracking), (tracking.get("workflow") or {}).get("paused")).get("copy")} for g in tracking.get("plan", {}).get("groups", [])]}, indent=2)); return
+    if args.stage == "merge-check":
+        print(json.dumps(_merge_check(data, record, plugin_version), separators=(",", ":")))
+        return
     if args.stage == "release-check":
         payload = manage_findings.release_check_payload(data, args.ids)
         print(json.dumps(payload, indent=2))
