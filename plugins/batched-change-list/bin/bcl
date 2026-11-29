@@ -1206,6 +1206,7 @@ def _main():
     parser.add_argument("--data", type=Path); parser.add_argument("--render", type=Path)
     parser.add_argument("--progress", type=Path); parser.add_argument("--now")
     parser.add_argument("--ids", action="append", default=[]); parser.add_argument("--plan", type=Path)
+    parser.add_argument("--hotfix-spec", type=Path, help="hotfix: admit direct work from a JSON scope and evidence record")
     parser.add_argument("--into", help="merge: the finding that absorbs the others")
     parser.add_argument("--result"); parser.add_argument("--issues", type=Path); parser.add_argument("--sections", type=Path); parser.add_argument("--draft", type=Path)
     parser.add_argument("--scope", choices=("post_merge",), help="introspect: record a post-merge Introspect")
@@ -1235,6 +1236,8 @@ def _main():
     command_args = job_command if args.stage == "job" or (args.stage == "report-step" and job_command) else unknown
     if args.stage not in KNOWN_STAGES:
         parser.error("unknown stage")
+    if args.hotfix_spec and args.stage != "hotfix":
+        parser.error("--hotfix-spec is only valid for hotfix")
     if args.stage == "install-local":
         try: install_local()
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
@@ -1380,17 +1383,44 @@ def _main():
         parser.error("round paused; run bcl resume")
     load_override = _require_machine_load(parser, args) if args.stage in ("job", "verify") else None
     if args.stage == "hotfix":
-        if not args.ids or not (args.reason or "").strip() or not (args.by or "").strip():
-            parser.error("hotfix requires --ids ID, --by APPROVER, and --reason")
         operation = {"action": "hotfix", "ids": list(args.ids), "by": args.by, "reason": args.reason}
         report, base = live_state.report_paths(record, live)
         try:
+            direct_id = None
+            if args.hotfix_spec:
+                if args.ids:
+                    raise ValueError("use --hotfix-spec or --ids")
+                operation.update(direct=json.loads(args.hotfix_spec.read_text()),
+                                 pr_url=(tracking.get("pull_request") or {}).get("url"))
+                admission = manage_findings.direct_hotfix_record(tracking, operation)
+                direct_id = admission["id"]
+                operation["hotfix_id"] = direct_id
+                existing = next((row for row in tracking.get("hotfix_history", [])
+                                 if row.get("id") == direct_id), None)
+                if existing is not None:
+                    live_state.snapshot(record, live)
+                    print(json.dumps(existing, indent=2))
+                    return
+                home = record["home"]
+                remote = _merge_check_remote(admission["pr_url"], home)
+                head = live_state.git(home, "rev-parse", "HEAD")
+                if remote.get("state") not in {"open", "draft"} or remote.get("head") != head or head != admission["base_head"]:
+                    raise ValueError("direct hotfix requires matching tracker, worktree, and open PR heads")
+                changed = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z", "HEAD"], cwd=home)
+                untracked = subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=home)
+                paths = [os.fsdecode(path) for path in (changed + untracked).split(b"\0") if path]
+                if any(not any(path == allowed or path.startswith(allowed + "/") for allowed in admission["paths"])
+                       for path in paths):
+                    raise ValueError("direct hotfix found changes outside its declared paths")
+            elif not args.ids or not (args.reason or "").strip() or not (args.by or "").strip():
+                raise ValueError("hotfix requires --ids ID, --by APPROVER, and --reason")
             _job_write(record, live, report, base, [operation])
-        except (OSError, RuntimeError, ValueError) as error:
+        except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
             parser.error(str(error))
         data = json.loads(live.read_text())
         history = (data.get("tracking") or {}).get("hotfix_history") or []
-        print(json.dumps(history[-1] if history else {}, indent=2))
+        receipt = next((row for row in history if row.get("id") == direct_id), {}) if direct_id else history[-1]
+        print(json.dumps(receipt, indent=2))
         return
     if args.stage == "merge":
         if not args.into or not args.ids or not args.plan:

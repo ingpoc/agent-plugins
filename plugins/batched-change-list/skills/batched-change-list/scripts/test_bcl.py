@@ -3302,6 +3302,50 @@ elif args[:2] != ['pr', 'edit']:
         missing = self.call_without_viewer("hotfix", "--ids", "ISSUE-01", "--reason", "tool bug")
         self.assertNotEqual(missing.returncode, 0)
 
+    def test_direct_hotfix_admission_pins_head_and_preserves_findings(self):
+        started = self.call_without_viewer("start")
+        self.assertEqual(started.returncode, 0, started.stderr)
+        self.git(self.home, "add", ".")
+        self.git(self.home, "commit", "--allow-empty", "-qm", "freeze adopted tracker")
+        live = Path(json.loads((self.state / "registry.json").read_text())["example/project/123"]["live"])
+        before = json.loads(live.read_text())
+        head = live_state.git(self.home, "rev-parse", "HEAD")
+        spec_file = self.root / "hotfix.json"
+        spec = {"title": "Restore rollover", "base_head": head, "paths": ["plugins/batched-change-list"],
+                "reproduction": "fixture: post-merge Collect fails",
+                "acceptance": "Run the rollover and Collect fixture",
+                "recovery": "Revert the bounded patch",
+                "authorization_ref": "owner decision: local fix and validation only"}
+        args = ("--hotfix-spec", spec_file, "--reason", "Restore Collect", "--by", "Owner")
+        remote = {"state": "open", "head": head}
+        with patch.object(bcl_entrypoint, "_merge_check_remote", return_value=remote):
+            spec_file.write_text(json.dumps({key: value for key, value in spec.items() if key != "authorization_ref"}))
+            self.assertIn("authorization_ref", self.call_without_viewer("hotfix", live, *args).stderr)
+            spec_file.write_text(json.dumps(spec))
+            outside = self.home / "unrelated.txt"
+            outside.write_text("outside scope")
+            self.assertIn("outside its declared paths", self.call_without_viewer("hotfix", live, *args).stderr)
+            outside.unlink()
+            remote["head"] = "a" * 40 if head != "a" * 40 else "b" * 40
+            self.assertIn("matching tracker, worktree, and open PR heads",
+                          self.call_without_viewer("hotfix", live, *args).stderr)
+            self.assertEqual(json.loads(live.read_text()), before)
+            remote["head"] = head
+            admitted = self.call_without_viewer("hotfix", live, *args)
+            self.assertEqual(admitted.returncode, 0, admitted.stderr)
+            replay = self.call_without_viewer("hotfix", live, *args)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+        receipt = json.loads(admitted.stdout)
+        self.assertEqual(json.loads(replay.stdout), receipt)
+        after = json.loads(live.read_text())
+        self.assertEqual(after["tracking"]["hotfix_history"], [receipt])
+        self.assertEqual(receipt["base_head"], head)
+        self.assertEqual(receipt["phase"], "planned")
+        self.assertEqual(after["findings"], before["findings"])
+        self.assertEqual(after["tracking"].get("plan"), before["tracking"].get("plan"))
+        self.assertEqual(bcl_entrypoint.manage_findings.check_gate_count.merge_gate_count(after),
+                         bcl_entrypoint.manage_findings.check_gate_count.merge_gate_count(before))
+
     def test_post_merge_introspect_command_records_on_a_fresh_list(self):
         registry_path = self.state / "registry.json"
         registry = json.loads(registry_path.read_text())

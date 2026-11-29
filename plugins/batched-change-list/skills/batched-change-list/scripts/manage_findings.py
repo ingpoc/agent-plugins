@@ -2232,8 +2232,53 @@ def require_restore_lane(group, findings):
         raise ValueError(f"plan group {group.get('id')}: {', '.join(regressed)} regress against main; this lane must restore "
                          "main's behaviour first (set restores_main true) and any redesign must be filed as its own finding")
 
+def direct_hotfix_record(tracking, operation):
+    spec = operation.get("direct")
+    fields = ("title", "base_head", "paths", "reproduction", "acceptance", "recovery", "authorization_ref")
+    if not isinstance(spec, dict) or set(spec) != set(fields):
+        raise ValueError("direct hotfix requires exactly: " + ", ".join(fields))
+    text = {}
+    for name in (*[field for field in fields if field != "paths"], "reason", "by"):
+        value = (operation if name in ("reason", "by") else spec).get(name)
+        if not isinstance(value, str) or not value.strip() or len(value) > 400 or not value.isprintable():
+            raise ValueError(f"direct hotfix {name} must be a short single line")
+        text[name] = value.strip()
+    paths = spec["paths"]
+    if (not isinstance(paths, list) or not 1 <= len(paths) <= 12
+            or any(not isinstance(path, str) or not path.isprintable() or len(path) > 240
+                   or any(part in ("", ".", "..", ".git") for part in path.split("/"))
+                   or any(char in path for char in "\\*?[]") for path in paths)):
+        raise ValueError("direct hotfix paths must be explicit repository-relative files or directories")
+    pr_url = (tracking.get("pull_request") or {}).get("url")
+    if not isinstance(pr_url, str) or not re.search(r"/pull/\d+$", pr_url) or pr_url != operation.get("pr_url"):
+        raise ValueError("direct hotfix requires the current tracker PR")
+    if not re.fullmatch(r"[0-9a-f]{40}", text["base_head"]):
+        raise ValueError("direct hotfix base_head must be the full PR commit SHA")
+    approver = text.pop("by")
+    record = {**text, "approver": approver, "paths": sorted(set(paths)), "pr_url": pr_url,
+              "cycle": RENDERER.rollover_cycle(tracking), "round": RENDERER.rollover_round(tracking)}
+    digest = hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
+    return {**record, "id": f"HF-{digest[:24]}", "mode": "direct", "phase": "planned"}
+
+
 def record_hotfix(document, operation):
     ids = operation.get("ids")
+    if "direct" in operation:
+        if ids:
+            raise ValueError("direct hotfix cannot name finding IDs")
+        tracking = document["tracking"]
+        record = direct_hotfix_record(tracking, operation)
+        if operation.get("hotfix_id") != record["id"]:
+            raise ValueError("direct hotfix admission changed; refresh the tracker and retry")
+        history = tracking.setdefault("hotfix_history", [])
+        if not isinstance(history, list) or any(not isinstance(row, dict) for row in history):
+            raise ValueError("hotfix_history must be an array of records")
+        existing = next((row for row in history if row.get("id") == record["id"]), None)
+        if existing is not None:
+            return existing
+        record["at"] = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        history.append(record)
+        return record
     if not isinstance(ids, list) or not ids or any(not isinstance(item, str) or not item.strip() for item in ids):
         raise ValueError("hotfix requires finding ids")
     ids = [item.strip() for item in ids]
