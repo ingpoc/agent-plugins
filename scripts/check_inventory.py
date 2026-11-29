@@ -58,22 +58,99 @@ def _base_name(node: ast.expr) -> str:
     return ""
 
 
+def _module_path(path: Path, module: str | None, level: int) -> Path | None:
+    parts = module.split(".") if module else []
+    bases = [path.parent]
+    if level:
+        base = path.parent
+        for _ in range(level - 1):
+            base = base.parent
+        bases = [base]
+    else:
+        bases.extend(path.parents)
+    for base in bases:
+        candidate = base.joinpath(*parts)
+        for source in (candidate.with_suffix(".py"), candidate / "__init__.py"):
+            if source.is_file():
+                return source
+    return None
+
+
+def _defines_testcase(path: Path, class_name: str | None, seen: set[tuple[Path, str | None]]) -> bool:
+    key = (path, class_name)
+    if key in seen:
+        return False
+    seen.add(key)
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except SyntaxError:
+        return True
+
+    classes: dict[str, ast.ClassDef] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef):
+            if (class_name is None or node.name == class_name) and any(
+                _base_name(base) == "TestCase" for base in node.bases
+            ):
+                return True
+            classes[node.name] = node
+    if class_name is None and not any(cls.bases for cls in classes.values()):
+        return False
+
+    imported: dict[str, tuple[str | None, int, str | None]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name != "*":
+                    imported[alias.asname or alias.name] = (node.module, node.level, alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                imported[alias.asname or alias.name.split(".")[0]] = (alias.name, 0, None)
+
+    def inherits(base: ast.expr, trail: set[str]) -> bool:
+        if _base_name(base) == "TestCase":
+            return True
+        if isinstance(base, ast.Name):
+            return is_testcase(base.id, trail)
+        if isinstance(base, ast.Attribute) and isinstance(base.value, ast.Name):
+            return imported_testcase(base.value.id, base.attr)
+        return False
+
+    def imported_testcase(name: str, attribute: str | None = None) -> bool:
+        origin = imported.get(name)
+        if origin is None:
+            return False
+        module, level, symbol = origin
+        if attribute is not None and symbol is not None:
+            return False
+        name = attribute or symbol
+        if name is None:
+            return False
+        if level == 0 and module == "unittest" and name == "TestCase":
+            return True
+        source = _module_path(path, module, level)
+        return source is not None and _defines_testcase(source, name, seen)
+
+    def is_testcase(name: str, trail: set[str]) -> bool:
+        if name in trail:
+            return False
+        cls = classes.get(name)
+        if cls is None:
+            return imported_testcase(name)
+        return any(inherits(base, trail | {name}) for base in cls.bases)
+
+    if class_name is not None:
+        return is_testcase(class_name, set())
+    return any(is_testcase(name, set()) for name in classes)
+
+
 def defines_testcase(path: Path) -> bool:
     """True when the file defines a unittest.TestCase, or cannot be parsed.
 
     Live scripts named test_*.py that only provide main() are not unit tests.
     A syntax error stays in the run set so the runner fails closed.
     """
-    try:
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-    except SyntaxError:
-        return True
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.ClassDef):
-            continue
-        if any(_base_name(base) == "TestCase" for base in node.bases):
-            return True
-    return False
+    return _defines_testcase(path, None, set())
 
 
 def _candidate_test_files(root: Path) -> list[Path]:
