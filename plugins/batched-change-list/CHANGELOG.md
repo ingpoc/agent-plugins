@@ -1,3 +1,9 @@
+## 0.1.82
+
+- Routes the skill through four steps, keeps Introspect optional, and adds install-and-verify and resumable post-merge closeout commands behind the existing gates.
+- Adds read-only open issue and recorded job cost reporting.
+- Finalizes jobs that exit at a usage limit even when a Codex token-count record has null info (BCL-195).
+
 ## 0.1.81
 
 - Adds direct hotfix admission without finding or verified-fix credit, binds proof and owner authority to the exact candidate head, and resumes merge and rollover without duplicate successors.

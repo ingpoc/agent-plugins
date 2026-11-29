@@ -1,4 +1,6 @@
-# Verify
+# Install & verify
+
+When both actions are authorized, use `bcl verify --ids ID --install INSTALL_CMD --then CHECK_CMD`. Supply the approved install executable and the exact stored verify command. The install must establish the installed identity and record its new verification run before the check starts. If it succeeds but Verify stops, inspect the receipt and resume with `bcl verify` without reinstalling. When an installation requires human steps or a shared check first, use the separate [Install](install.md) and Verify commands.
 
 Start a verification run with its known installed build, revision, install time and receipt. Each finished check records its outcome and supporting observation in that run; rechecks retain earlier results. Do not invent a build or reason when the evidence is missing.
 

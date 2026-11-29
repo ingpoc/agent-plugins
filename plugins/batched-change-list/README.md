@@ -10,7 +10,7 @@ Portable [Agent Plugin](https://agent-plugins.org/specification). Install: [`AGE
 
 **Requirements.** `python3` only, standard library. No MCP server, runtime dependency or credentials. The live tracker defaults to `~/.agents/state/batched-change-list`; set `BCL_STATE_DIR` to change it. `bcl` starts a per-list viewer on an available loopback port and records its port, pid, package version, live data path and start time in that state directory.
 
-**Workflow command.** Adopt the in-repo tracker once with `bcl --data FINDINGS.json adopt`, then use `bcl --data FINDINGS.json <stage>` for `start`, `plan --plan PLAN.json`, `fix`, `install`, `verify`, `introspect --sections SECTIONS.json`, `report` and `status`. Successful stages write the live tracker, snapshot JSON and HTML, and commit the snapshot only in the adopting home worktree. Install requires a plan for the current cycle; Verify requires Install. Run `bcl install-hooks` in a repository to add idempotent pre-commit and pre-push freshness checks. Existing hooks are chained.
+**Workflow command.** Adopt the tracker with `bcl --data FINDINGS.json adopt`, then use Collect, Plan & fix, Install & verify, and Ship & closeout as described in the [skill](skills/batched-change-list/SKILL.md). Introspect is optional. `bcl verify --install INSTALL_CMD --then CHECK_CMD` runs an authorized install and checks its new receipt before Verify. After an authorized merge, preview closeout with `--dry-run` and pass the successor PR and linked worktree explicitly. Successful stages snapshot the live tracker and report in the adopting home worktree. `bcl install-hooks` chains the repository's existing hooks and adds freshness checks.
 
 **Install.**
 
@@ -25,6 +25,10 @@ Portable [Agent Plugin](https://agent-plugins.org/specification). Install: [`AGE
 **Testing.** From `skills/batched-change-list`: `python3 -m unittest discover -s scripts -p 'test_*.py'` (stdlib tests cover live tracker adoption, snapshots, viewer lifecycle, compact plan rendering and tracker mutations).
 
 **License.** MIT (repository root [`LICENSE`](../../LICENSE)).
+
+## 0.1.82
+
+- See [the package changelog](CHANGELOG.md#0182) for the lean flow and BCL-195 fix.
 
 ## 0.1.81
 

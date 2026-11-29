@@ -97,6 +97,33 @@ def job_receipts(tracking):
     return receipts
 
 
+def phase_costs(tracking):
+    """Summarize recorded job costs, counting shared jobs once per phase."""
+    from job_usage import TOKEN_PARTS
+
+    by_phase = {}
+    seen = set()
+    for job in job_receipts(tracking):
+        phase, job_id = job["phase"] or "unknown", job["job_id"]
+        key = (phase, job_id)
+        if job_id and key in seen:
+            continue
+        if job_id:
+            seen.add(key)
+        by_phase.setdefault(phase, []).append(job)
+
+    def observed(samples):
+        known = [value for value in samples if type(value) is int and value >= 0]
+        return {"sum": sum(known) if known else None, "jobs_measured": len(known)}
+
+    return {phase: {
+        "finished_jobs": len(jobs),
+        "job_wall_seconds": observed(job["wall_time_s"] for job in jobs),
+        "tokens": {part: observed((job["tokens"] or {}).get(part) for job in jobs)
+                   for part in TOKEN_PARTS},
+    } for phase, jobs in by_phase.items()}
+
+
 def rank_costliest_jobs(tracking, limit=3):
     """Rank finished jobs by wall time and tokens, and propose a cut for the top ones."""
     receipts = job_receipts(tracking)

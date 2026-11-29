@@ -100,6 +100,18 @@ class IntrospectCheckTests(unittest.TestCase):
         self.assertEqual(len(result.stderr.strip().splitlines()), 1)
 
 
+    def test_phase_costs_count_shared_jobs_once_and_leave_unknown_costs_null(self):
+        tracking = self.tracking()
+        job = {"id": "shared", "phase": "review", "exit_code": 0,
+               "wall_time_s": 31, "tokens": {"uncached_input": 90, "output": 17}}
+        for group in tracking["plan"]["groups"]:
+            group["codex"]["job"] = job
+        phase = check.phase_costs(tracking)["review"]
+        self.assertEqual(phase["finished_jobs"], 1)
+        self.assertEqual(phase["job_wall_seconds"], {"sum": 31, "jobs_measured": 1})
+        self.assertEqual(phase["tokens"]["uncached_input"]["sum"], 90)
+        self.assertEqual(phase["tokens"]["cache_read"], {"sum": None, "jobs_measured": 0})
+
     def test_draft_ranks_costliest_jobs_and_proposes_a_cut(self):
         tracking = self.tracking()
         tracking["plan"]["groups"][0]["codex"]["job"] = {

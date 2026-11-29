@@ -1160,9 +1160,6 @@ def job_transition(document, operation):
     if action == "start-job":
         if pause_record(tracking) is not None:
             raise ValueError("round paused; run bcl resume")
-        if phase in LANE["groups"]["work_phases"] and introspect_covers_current_round(tracking):
-            raise ValueError(f"round {round_number} is closed (introspect recorded); "
-                             "record the next round's plan (bcl plan) before plan or fix jobs")
         job = operation.get("job")
         if not isinstance(job, dict) or not isinstance(job.get("id"), str) or not job["id"].strip():
             raise ValueError("job reservation requires an id")
@@ -1195,6 +1192,8 @@ def job_transition(document, operation):
                 if all(not isinstance(row, dict) or row.get("id") != active_job.get("id") for row in history):
                     history.append(dict(active_job))
             group_job = {**job, "lane_sha256": lane_candidate_sha256(group, cycle, round_number)}
+            if phase in LANE["groups"]["work_phases"] and RENDERER.plan_status(group) == "verified":
+                raise ValueError(f"lane {group['id']} is already verified; record the next round's plan with bcl plan")
             if group.get("status") in LANE["groups"]["fix_refused"] or (
                     group.get("status") == "failed" and phase not in LANE["groups"]["work_phases"]):
                 recovery = "; run bcl unblock --reason" if group.get("status") == "blocked" else ""
@@ -2054,21 +2053,6 @@ def merge_findings(document, operation, timestamp=None):
 
 
 
-def collect_requires_post_merge_introspect(tracking):
-    if not isinstance(tracking, dict):
-        return False
-    rollover = tracking.get("rollover") if isinstance(tracking.get("rollover"), dict) else {}
-    if not (tracking.get("merged") or rollover.get("source_merge")):
-        return False
-    source = rollover.get("source_introspect")
-    merge = rollover.get("source_merge")
-    if (isinstance(source, dict) and isinstance(merge, dict)
-            and source.get("pr") is not None and source["pr"] == rollover.get("source_pr")
-            and merge.get("commit_sha") and source.get("merge_commit") == merge["commit_sha"]):
-        return False
-    return not isinstance(tracking.get("post_merge_introspect"), dict)
-
-
 def parked_finding(entry):
     return {key: copy.deepcopy(value) for key, value in entry.items()
             if key not in ("needs", "parked_at", "parked_from_pr")}
@@ -2912,17 +2896,8 @@ def validate_merged_record(merged):
 
 
 
-def introspect_covers_current_round(tracking):
-    return RENDERER.introspect_record_for_round(tracking) is not None
-
-
-def require_current_round_introspect(tracking, action):
-    if not introspect_covers_current_round(tracking):
-        raise ValueError(f"record this round's introspect with --sections before {action}")
-
-
 def should_advance_plan_round(tracking, previous_stage):
-    if previous_stage not in ("verify", "introspect", "gate") or not introspect_covers_current_round(tracking):
+    if previous_stage not in ("verify", "introspect", "gate"):
         return False
     groups = RENDERER.plan_groups_for_round(
         tracking.get("plan"), RENDERER.rollover_round(tracking))
@@ -2968,8 +2943,7 @@ def prepare_rollover(document, operation, force=False):
     hotfix = None
     if operation.get("hotfix_id"):
         hotfix = hotfix_rollover_authority(tracking, operation["hotfix_id"], force, operation.get("override_reason"))
-    if "install" in tracking.get("stages_reached", []):
-        require_current_round_introspect(tracking, "rollover")
+    workflow_definition.require_transition("report_rollover", tracking.get("stages_reached", []))
     require_rollover_gate(findings, tracking, force, "rollover", operation.get("override_reason"))
     rollover = tracking.setdefault("rollover", {})
     if not isinstance(rollover, dict):
@@ -3580,12 +3554,9 @@ def run(args, parser):
                             and requested_plan["round"] == current_round
                         )
                         starting_new_round = should_advance_plan_round(tracking, previous_stage)
-                        if previous_stage in ("verify", "introspect", "gate") and not same_current_plan:
-                            require_current_round_introspect(tracking, "returning to plan_fix")
                         expected_round = current_round + 1 if starting_new_round else current_round
                         if requested_plan["round"] != expected_round:
                             if requested_plan["round"] == current_round + 1:
-                                require_current_round_introspect(tracking, f"starting round {requested_plan['round']}")
                                 groups = RENDERER.plan_groups_for_round(current_plan, current_round)
                                 open_lanes = [f"{group['id']} ({RENDERER.plan_status(group)})" for group in groups
                                               if RENDERER.plan_status(group) not in SETTLED_LANE_STATES]
@@ -3745,8 +3716,6 @@ def run(args, parser):
                     target = operation.get("stage")
                     tracking = store["document"].setdefault("tracking", {})
                     cycle = RENDERER.rollover_cycle(tracking)
-                    if target == "report_rollover" and "install" in tracking.get("stages_reached", []):
-                        require_current_round_introspect(tracking, "report_rollover")
                     if target == "install" and (not isinstance(tracking.get("plan"), dict) or tracking["plan"].get("cycle", cycle) != cycle or not tracking["plan"].get("groups")):
                         raise ValueError("install requires a recorded plan with at least one group for the current cycle")
                     if target == "install" and action == "set-stage":
@@ -3782,7 +3751,7 @@ def run(args, parser):
                     if scope != "post_merge":
                         workflow_definition.require_transition("introspect", tracking.get("stages_reached", []))
                     coverage_tracking = check_introspect.coverage_tracking(path, tracking, scope)
-                    coverage = workflow_definition.run_stage_check("introspect",
+                    coverage = workflow_definition.run_check("introspect",
                         operation.get("sections"), operation.get("steps"), operation.get("none"), coverage_tracking)
                     sections = validate_introspect_sections(operation.get("sections"))
                     issues = operation.get("issues") or []
@@ -3819,12 +3788,6 @@ def run(args, parser):
                         continue
                     tracking["introspect"] = record
                     history.append(copy.deepcopy(record))
-                    reached = tracking.setdefault("stages_reached", [])
-                    if "introspect" not in reached:
-                        reached.append("introspect")
-                    plan = store["document"].setdefault("tracking", {}).get("plan")
-                    if isinstance(plan, dict):
-                        plan["status"] = "closed"
                     continue
                 if action == "link-pull-request":
                     # BCL-184: record the PR link of a list that was started before its PR existed.
@@ -3869,10 +3832,6 @@ def run(args, parser):
                     previous_stage = tracking.get("workflow", {}).get("stage")
                     if previous_stage == "merged" and target != "merged":
                         raise ValueError("merged is terminal; start a new list with bcl rollover")
-                    if target == "plan_fix" and previous_stage in ("verify", "introspect", "gate"):
-                        require_current_round_introspect(tracking, "returning to plan_fix")
-                    if target == "report_rollover" and "install" in tracking.get("stages_reached", []):
-                        require_current_round_introspect(tracking, "rollover" if action == "rollover" else "report_rollover")
                     if target == "report_rollover" and action != "set-activity":
                         require_rollover_gate(findings, tracking, args.force, action,
                                               operation.get("override_reason", args.reason))
@@ -3916,8 +3875,6 @@ def run(args, parser):
                         actual = hashlib.sha256(json.dumps(original_plan, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode('utf-8')).hexdigest()
                         if operation['expected_plan_sha256'] != actual:
                             raise ValueError('plan changed; refusing activity update')
-                    if stage == "collect" and collect_requires_post_merge_introspect(tracking):
-                        raise ValueError("Collect is refused until the post-merge Introspect is recorded")
                     if stage not in RENDERER.WORKFLOW_STAGES:
                         raise ValueError("set-activity requires a valid stage")
                     current_workflow = tracking.get("workflow") if isinstance(tracking.get("workflow"), dict) else {}

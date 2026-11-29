@@ -165,10 +165,10 @@ class GateCountTests(unittest.TestCase):
         self.assertEqual(check.gate_count(data), (0, 15, True))
         self.assertEqual(check.verified_gate_count(data), (0, 15, False))
 
-    def test_gate_waits_for_current_round_introspect_history_after_install(self):
+    def test_report_count_is_independent_of_introspect_after_install(self):
         data = {"findings": [], "tracking": {"cycle": 2, "round": 3,
             "stages_reached": ["install"]}}
-        self.assertEqual(check.gate_count(data), (0, 15, False))
+        self.assertEqual(check.gate_count(data), (0, 15, True))
         data["tracking"]["introspect_history"] = [{"cycle": 2, "round": 3,
             "result": "reviewed", "at": "2026-11-18T00:00:00Z", "steps": ["Verify"],
             "none": ["Verify"], "sections": {name: {"none": "Reviewed."}
