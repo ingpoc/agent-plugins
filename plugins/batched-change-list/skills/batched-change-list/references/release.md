@@ -49,3 +49,11 @@ BCL checks the worktree's remote PR head and that it descends from the recorded
 merge. The same request returns the registered tracker on retry. A different
 successor for the same merge is refused. Start Collect on the returned tracker
 to publish its viewer.
+
+On Origin, `bcl --data TRACKER hotfix --hotfix-id ID --hotfix-resume` uses the
+recorded decision to merge the exact verified head with passing CI. It rechecks
+Origin before trying again after an ambiguous response. It records the merge,
+finds or creates the draft successor using a deterministic branch name, and
+publishes the successor viewer. It records completion only after checking the
+viewer against the successor tracker. Rerun the same command after a transient
+failure. Head drift, failed CI, or conflicting successor lineage requires review.

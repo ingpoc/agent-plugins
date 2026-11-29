@@ -61,7 +61,7 @@ existing backend. It never writes trackers or originates merge or release action
   successor PR, carry unresolved IDs, retain parked items, and verify the
   successor report. Reuse the source retrospective. Demonstrate the complete
   sequence once and replay an interruption before writing orchestration logic.
-- [ ] Add a resumable BCL continuation using existing merge and rollover
+- [x] Add a resumable BCL continuation using existing merge and rollover
   primitives. Persist the merge receipt before creating a successor. Use a
   deterministic successor identity tied to the source PR and merge SHA. Before
   retrying an ambiguous remote result, query Origin and the registry. Resume at
@@ -146,12 +146,18 @@ receipt. Forge responses were simulated. The new bound merge receipt refuses
 head drift and a mismatched override and can be replayed. Resumable
 continuation, MCP, and installed acceptance remain pending.
 
-The BCL rollover command now binds an existing successor PR and linked worktree
+The BCL rollover command binds an existing successor PR and linked worktree
 to the authorized hotfix and recorded merge. Its rehearsal verifies remote
 head mismatch refusal, a same-destination retry that returns the existing
-tracker, and refusal to fork a second successor. It does not yet create a
-remote successor, publish the successor viewer automatically, or show the
-hotfix in either installed dashboard.
+tracker, and refusal to fork a second successor.
+
+The Origin continuation now pins the merge to the verified head, recovers
+creation by deterministic branch lookup, resumes rollover, and checks the
+  live successor viewer before recording completion. Controlled fixtures cover
+failed CI, a lost merge reply, a lost successor creation reply, an archive
+write failure, a busy resume lease, and a failed viewer read before successful
+retry. The external forge calls are simulated.
+Real Origin CI and installed-client acceptance are still pending.
 
 Source cards are now present beside Workflow in BCL and above Issues in the
 Developer Observability dashboard. The scoped `observability_hotfix` tool

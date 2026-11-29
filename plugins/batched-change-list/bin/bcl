@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Stage-oriented entrypoint for batched-change-list."""
 import argparse, hashlib, json, os, re, shlex, shutil, subprocess, sys, threading, time, uuid, selectors
+from urllib.request import urlopen
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -451,6 +452,113 @@ def _hotfix_paths(raw):
 def _check_hotfix_paths(paths, scopes):
     if any(not any(path == scope or path.startswith(scope + "/") for scope in scopes) for path in paths):
         raise ValueError("direct hotfix found changes outside its declared paths")
+
+
+def _resume_call(home, command):
+    result = subprocess.run(command, cwd=home, capture_output=True, text=True, timeout=45)
+    if result.returncode:
+        raise ValueError((result.stderr or result.stdout).strip()[-600:] or f"{command[0]} failed")
+    return result.stdout
+
+
+def _hotfix_origin_successor(record, merge_sha):
+    home = Path(record["home"])
+    repo = live_state.repo_id(home, "origin")
+    branch = f"hotfix-after-{record['id']}-{merge_sha[:12]}"
+    worktree = live_state.rollover_home(record, branch)
+    if not worktree.is_dir():
+        common = Path(live_state.git(home, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        _resume_call(home, ["git", "fetch", "origin", "main"])
+        _resume_call(home, ["new-worktree", str(common.parent), branch, merge_sha])
+        worktree = live_state.rollover_home(record, branch)
+    if live_state.git(worktree, "branch", "--show-current") != branch:
+        raise ValueError("hotfix successor worktree has an unexpected branch")
+    query = ["origin", "pr", "list", "--repo", repo, "--head", branch, "--state", "all",
+             "--json", "number,headRef,baseRef,status,headSha"]
+    rows = json.loads(_resume_call(home, query))
+    if not rows:
+        if live_state.git(worktree, "rev-parse", "HEAD") != merge_sha:
+            raise ValueError("a new hotfix successor must start at the recorded merge")
+        remote_ref = _resume_call(worktree, ["git", "ls-remote", "origin", f"refs/heads/{branch}"])
+        if remote_ref.strip() and remote_ref.split()[0] != merge_sha:
+            raise ValueError("deterministic remote successor branch has an unexpected head")
+        _resume_call(worktree, ["origin", "pr", "create", "--repo", repo, "--head", branch, "--base", "main",
+                               "--push", "--draft", "--title", f"Roll over hotfix PR #{record['id']}"])
+        rows = json.loads(_resume_call(home, query))
+    if (not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict)
+            or rows[0].get("headRef") != branch or rows[0].get("baseRef") != "main"
+            or rows[0].get("status") not in {"open", "draft"} or type(rows[0].get("number")) is not int):
+        raise ValueError("could not verify one open successor PR for the hotfix branch")
+    return rows[0]["number"], worktree
+
+
+def _hotfix_resume(record, live, hotfix_id, version):
+    home = Path(record["home"])
+    prefix = [sys.executable, str(HERE / "bin/bcl"), "--data"]
+    data = json.loads(live.read_text())
+    tracking = data["tracking"]
+    hotfix = manage_findings.find_direct_hotfix(tracking, hotfix_id, phases={"authorized", "merged"})
+    if _provider(hotfix["pr_url"]) != "origin":
+        raise ValueError("automatic hotfix resume uses Origin; use the explicit receipt and rollover steps for other forges")
+    head = hotfix["verification"]["head"]
+    gates = manage_findings.check_gate_count
+    force = not all(check(data)[2] for check in (gates.gate_count, gates.merge_gate_count, gates.rollover_gate_count))
+    reason = hotfix["authority"]["decision_ref"]
+    manage_findings.check_hotfix_merge_authority(hotfix, head, force, reason)
+    override = ["--force", "--reason", reason] if force else []
+    remote = _merge_check_remote(hotfix["pr_url"], home, receipt=True)
+    if remote.get("head") != head:
+        raise ValueError("remote head differs from the verified and authorized hotfix")
+    if remote["state"] != "merged" and (remote["state"] != "open" or remote.get("ci_passing") is not True
+                                       or remote.get("mergeable") is not True or hotfix["phase"] != "authorized"):
+        raise ValueError("hotfix merge requires an open mergeable PR with passing CI on the authorized head")
+    if hotfix["phase"] == "authorized" and (tracking.get("workflow") or {}).get("stage") != "report_rollover":
+        _resume_call(home, [*prefix, str(live), "report", *override])
+    if remote["state"] != "merged":
+        repo = live_state.repo_id(home, "origin")
+        _resume_call(home, ["origin", "pr", "merge", str(record["id"]), "--repo", repo, "--match-head-commit", head])
+    if hotfix["phase"] != "merged":
+        _resume_call(home, [*prefix, str(live), "merged", "--hotfix-id", hotfix_id, *override])
+        tracking = json.loads(live.read_text())["tracking"]
+        hotfix = manage_findings.find_direct_hotfix(tracking, hotfix_id, phases={"merged"})
+    elif remote.get("commit_sha") != hotfix["merge"]["commit_sha"]:
+        raise ValueError("recorded hotfix merge no longer matches Origin")
+    merge_sha = hotfix["merge"]["commit_sha"]
+    successor_label = _rollover_successor(record, merge_sha)
+    if successor_label:
+        found = re.fullmatch(r"PR #(\d+)", successor_label)
+        if not found:
+            raise ValueError("registered successor has no PR number")
+        number = int(found[1])
+        successor = live_state.registry()[f"{record['repo']}/{number}"]
+        worktree = Path(successor["home"])
+    else:
+        number, worktree = _hotfix_origin_successor(record, merge_sha)
+    args = [*prefix, str(live), "rollover", "--hotfix-id", hotfix_id, "--new-pr", str(number),
+            "--worktree", str(worktree), *override]
+    successor_live = Path(json.loads(_resume_call(home, args))["successor_tracker"])
+    key = f"{record['repo']}/{number}"
+    successor = live_state.registry()[key]
+    if successor.get("rollover_pending"):
+        _resume_call(worktree, [*prefix, str(successor_live), "start"])
+        successor = live_state.registry()[key]
+    viewer = live_state.ensure_viewer(key, successor, successor_live, version)
+    viewer_url = f"http://127.0.0.1:{int(viewer['port'])}/"
+    with urlopen(viewer_url, timeout=5) as response:
+        page = response.read().decode()
+    rendered = re.search(r'<script[^>]*id="findings-data"[^>]*>(.*?)</script>', page, re.S)
+    actual = json.loads(successor_live.read_text())
+    if (f'data-hotfix-id="{hotfix_id}"' not in page or not rendered
+            or {r["id"]: r["status"] for r in json.loads(rendered[1])} != {
+                r["id"]: r["status"] for r in actual["findings"]}):
+        raise ValueError("successor viewer does not match its tracker")
+    row = next(r for r in actual["tracking"]["hotfix_history"] if r.get("id") == hotfix_id)
+    if row.get("phase") != "complete":
+        report, base = live_state.report_paths(successor, successor_live)
+        _job_write(successor, successor_live, report, base,
+                   [{"action": "hotfix-complete", "hotfix_id": hotfix_id, "viewer": viewer_url}])
+    return {"hotfix_id": hotfix_id, "merge_commit": merge_sha, "successor_pr": number,
+            "viewer": viewer_url, "phase": "complete"}
 
 
 def _hotfix_evidence_operation(args, tracking, tracker):
@@ -1256,6 +1364,7 @@ def _main():
     parser.add_argument("--hotfix-id", help="hotfix: stable ID for a direct hotfix")
     parser.add_argument("--hotfix-proof", type=Path, help="hotfix: record candidate verification from JSON")
     parser.add_argument("--hotfix-authority", type=Path, help="hotfix: record the owner's decision from JSON")
+    parser.add_argument("--hotfix-resume", action="store_true", help="hotfix: resume authorized merge and rollover")
     parser.add_argument("--into", help="merge: the finding that absorbs the others")
     parser.add_argument("--result"); parser.add_argument("--issues", type=Path); parser.add_argument("--sections", type=Path); parser.add_argument("--draft", type=Path)
     parser.add_argument("--scope", choices=("post_merge",), help="introspect: record a post-merge Introspect")
@@ -1285,7 +1394,7 @@ def _main():
     command_args = job_command if args.stage == "job" or (args.stage == "report-step" and job_command) else unknown
     if args.stage not in KNOWN_STAGES:
         parser.error("unknown stage")
-    if any((args.hotfix_spec, args.hotfix_proof, args.hotfix_authority)) and args.stage != "hotfix":
+    if any((args.hotfix_spec, args.hotfix_proof, args.hotfix_authority, args.hotfix_resume)) and args.stage != "hotfix":
         parser.error("hotfix evidence options are only valid for hotfix")
     if args.hotfix_id and args.stage not in {"hotfix", "merged", "rollover"}:
         parser.error("--hotfix-id requires hotfix, merged or rollover")
@@ -1320,8 +1429,10 @@ def _main():
         report, base = live_state.report_paths(record, live)
         report.write_text(render.render(json.loads(live.read_text()), base))
     drafting_introspect = args.stage == "introspect" and args.draft is not None
+    resuming_hotfix = args.hotfix_resume or (args.stage == "rollover" and args.hotfix_id)
     if (record and record.get("home") and not record.get("rollover_pending")
-            and args.stage not in ("stop-viewer", "merged", "repair-merged", "snapshot", "release-check", "merge-check") and not drafting_introspect):
+            and args.stage not in ("stop-viewer", "merged", "repair-merged", "snapshot", "release-check", "merge-check")
+            and not (drafting_introspect or resuming_hotfix)):
         _ensure_viewer(parser, key, record, live, plugin_version, args.stage)
     if args.stage == "adopt":
         if not record: parser.error("could not register tracker")
@@ -1434,6 +1545,17 @@ def _main():
         parser.error("round paused; run bcl resume")
     load_override = _require_machine_load(parser, args) if args.stage in ("job", "verify") else None
     if args.stage == "hotfix":
+        if args.hotfix_resume:
+            if not args.hotfix_id or any((args.ids, args.hotfix_spec, args.hotfix_proof, args.hotfix_authority,
+                                         args.force, args.reason, args.by, args.new_pr, args.new_url, args.worktree)):
+                parser.error("hotfix resume requires --hotfix-id and uses its recorded authority and successor")
+            # A separate lease serializes forge writes. Tracker locks are held by the individual local steps.
+            try:
+                with tracker_lock.exclusive_lock(live.with_suffix(".hotfix-resume.lock"), blocking=False):
+                    print(json.dumps(_hotfix_resume(record, live, args.hotfix_id, plugin_version)))
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+                parser.error(str(error))
+            return
         operation = {"action": "hotfix", "ids": list(args.ids), "by": args.by, "reason": args.reason}
         report, base = live_state.report_paths(record, live)
         try:

@@ -1129,7 +1129,8 @@ def render_hotfix(tracking):
     if isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", head):
         links.append(f"<code>{head[:12]}</code>")
     context = f'<p>{" · ".join(links)}</p>' if links else ""
-    return (f'<section class="workflow" aria-label="Hotfix progress"><div class="workflow-heading">'
+    identifier = html.escape(str(row.get("id") or ""), quote=True)
+    return (f'<section class="workflow" aria-label="Hotfix progress" data-hotfix-id="{identifier}"><div class="workflow-heading">'
             f'<strong>Hotfix</strong></div><p>{title} · {phase}</p>{context}</section>')
 
 

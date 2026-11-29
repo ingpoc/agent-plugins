@@ -3401,6 +3401,7 @@ elif args[:2] != ['pr', 'edit']:
         live = Path(source["live"])
         doc = json.loads(live.read_text())
         stamp = "2026-11-24T12:00:00Z"
+        doc["tracking"]["pull_request"]["url"] = "https://cursor.com/codebase/example/project/pull/123"
         doc["findings"][0]["status"] = "in_progress"
         doc["findings"][1]["status"] = "verified_fixed"
         doc["tracking"].update(round=1, cycle=1, stages_reached=["collect", "introspect"],
@@ -3459,7 +3460,25 @@ elif args[:2] != ['pr', 'edit']:
         result = self.call_without_viewer("report", live, "--force", "--reason", reason)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-        self.git(self.second, "merge", "--no-ff", candidate, "-m", "merge exactly the verified hotfix")
+        resume = ("--hotfix-id", hotfix_id, "--hotfix-resume")
+        with patch.object(bcl_entrypoint, "_merge_check_remote", return_value=remote), \
+                patch.object(bcl_entrypoint, "_resume_call") as merge_call:
+            remote["ci_passing"] = False
+            refused = self.call_without_viewer("hotfix", live, *resume)
+            self.assertIn("passing CI on the authorized head", refused.stderr)
+            merge_call.assert_not_called()
+            remote["ci_passing"] = True
+
+            def lose_merge_reply(_home, command):
+                self.assertEqual(command[-2:], ["--match-head-commit", candidate])
+                self.git(self.second, "merge", "--no-ff", candidate, "-m", "merge exactly the verified hotfix")
+                raise subprocess.TimeoutExpired(command[0], 45)
+
+            merge_call.side_effect = lose_merge_reply
+            interrupted_merge = self.call_without_viewer("hotfix", live, *resume)
+            self.assertIn("timed out", interrupted_merge.stderr)
+            self.assertNotIn("merged", json.loads(live.read_text())["tracking"])
+            merge_call.assert_called_once()
         merge_sha = self.git(self.second, "rev-parse", "HEAD").stdout.strip()
         self.assertEqual(self.git(self.second, "rev-parse", "HEAD^2").stdout.strip(), candidate)
         remote.update(state="merged", head=base, commit_sha=merge_sha, merged_at=stamp, branch="feature-123")
@@ -3491,6 +3510,17 @@ elif args[:2] != ['pr', 'edit']:
             self.assertIn("must match its remote PR head", drift.stderr)
             self.assertFalse((live.parent / "124.json").exists())
             destination["head"] = merge_sha
+            atomic_write = bcl_entrypoint.manage_findings.atomic_write
+
+            def fail_archive(path, *values, **kwargs):
+                if Path(path).name == "archive.json":
+                    raise OSError("archive unavailable")
+                return atomic_write(path, *values, **kwargs)
+
+            with patch.object(bcl_entrypoint.manage_findings, "atomic_write", side_effect=fail_archive):
+                interrupted_archive = self.call_without_viewer("rollover", live, *rollover)
+            self.assertIn("archive unavailable", interrupted_archive.stderr)
+            self.assertFalse((live.parent / "124.json").exists())
             result = self.call_without_viewer("rollover", live, *rollover)
             self.assertEqual(result.returncode, 0, result.stderr)
             lookup.reset_mock()
@@ -3518,7 +3548,59 @@ elif args[:2] != ['pr', 'edit']:
         self.assertIn("ISSUE-01", page)
         self.assertIn('aria-label="Hotfix progress"', page)
         self.assertIn("Restore check · Successor registered", page)
-        self.assertIn('href="https://github.com/example/project/pull/124">Successor PR', page)
+        self.assertIn('href="https://cursor.com/codebase/example/project/pull/124">Successor PR', page)
+
+        def local_call(_home, command):
+            self.assertEqual(command[2], "--data")
+            result = self.call_without_viewer(command[4], Path(command[3]), *command[5:])
+            if result.returncode:
+                raise ValueError(result.stderr)
+            return result.stdout
+
+        with patch.object(bcl_entrypoint, "_merge_check_remote", return_value=remote), \
+                patch.object(bcl_entrypoint, "_resume_call", side_effect=local_call), \
+                patch.object(bcl_entrypoint, "_hotfix_origin_successor") as create:
+            with bcl_entrypoint.tracker_lock.exclusive_lock(live.with_suffix(".hotfix-resume.lock")):
+                busy = self.call_without_viewer("hotfix", live, *resume)
+                self.assertNotEqual(busy.returncode, 0)
+            with patch.object(bcl_entrypoint, "urlopen", side_effect=OSError("viewer temporarily unavailable")):
+                interrupted = self.call_without_viewer("hotfix", live, *resume)
+            self.assertIn("viewer temporarily unavailable", interrupted.stderr)
+            current = json.loads(successor_live.read_text())["tracking"]["hotfix_history"][-1]
+            self.assertEqual(current["phase"], "rollover_registered")
+            completed = self.call_without_viewer("hotfix", live, *resume)
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertEqual(json.loads(completed.stdout)["phase"], "complete")
+            replay = self.call_without_viewer("hotfix", live, *resume)
+            self.assertEqual(json.loads(replay.stdout), json.loads(completed.stdout))
+            create.assert_not_called()
+        self.assertEqual(json.loads(successor_live.read_text())["tracking"]["hotfix_history"][-1]["phase"], "complete")
+        self.assertEqual(parked.read_bytes(), parked_before)
+
+    def test_hotfix_successor_reconciles_lost_create_reply(self):
+        candidate = "b" * 40
+        branch = f"hotfix-after-123-{candidate[:12]}"
+        rows = [{"number": 124, "headRef": branch, "baseRef": "main", "status": "draft", "headSha": candidate}]
+        commands = []
+        remote_rows = []
+
+        def forge(_home, command):
+            commands.append(command)
+            if command[:3] == ["origin", "pr", "create"]:
+                remote_rows.extend(rows)
+                raise subprocess.TimeoutExpired(command[0], 45)
+            return json.dumps(remote_rows) if command[:3] == ["origin", "pr", "list"] else ""
+
+        with patch.object(live_state, "rollover_home", return_value=self.home), \
+                patch.object(live_state, "repo_id", return_value="example/project"), \
+                patch.object(live_state, "git", side_effect=lambda _home, *args:
+                             branch if args[0] == "branch" else candidate), \
+                patch.object(bcl_entrypoint, "_resume_call", side_effect=forge):
+            record = {"home": str(self.home), "id": "123"}
+            with self.assertRaises(subprocess.TimeoutExpired):
+                bcl_entrypoint._hotfix_origin_successor(record, candidate)
+            self.assertEqual(bcl_entrypoint._hotfix_origin_successor(record, candidate), (124, self.home))
+        self.assertEqual(sum(c[:3] == ["origin", "pr", "create"] for c in commands), 1)
 
     def test_post_merge_introspect_command_records_on_a_fresh_list(self):
         registry_path = self.state / "registry.json"

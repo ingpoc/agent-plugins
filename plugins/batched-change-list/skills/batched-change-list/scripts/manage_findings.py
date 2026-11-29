@@ -3082,7 +3082,8 @@ def hotfix_successor(record, hotfix, destination, worktree):
         if (str(rollover.get("source_pr")) != source
                 or (rollover.get("source_merge") or {}).get("commit_sha") != merge_sha):
             continue
-        if (rollover.get("source_hotfix_id") != hotfix["id"] or tracking.get("pull_request") != destination
+        if (rollover.get("source_hotfix_id") != hotfix["id"]
+                or (tracking.get("pull_request") or {}).get("url") != destination["url"]
                 or Path(candidate["home"]).resolve() != live_state.rollover_home(record, worktree).resolve()):
             raise ValueError("the recorded merge already has a different rollover successor")
         return path
@@ -4018,6 +4019,23 @@ def run(args, parser):
                     continue
                 if action == "hotfix-evidence":
                     record_hotfix_evidence(store["document"]["tracking"], operation)
+                    continue
+                if action == "hotfix-complete":
+                    target_tracking = store["document"]["tracking"]
+                    rollover = target_tracking.get("rollover") or {}
+                    identifier = operation.get("hotfix_id")
+                    merged = (rollover.get("source_merge") or {}).get("commit_sha")
+                    hotfix = next((row for row in target_tracking.get("hotfix_history", [])
+                                   if row.get("mode") == "direct" and row.get("id") == identifier), None)
+                    viewer = operation.get("viewer")
+                    if (not isinstance(viewer, str) or not re.fullmatch(r"http://127\.0\.0\.1:\d{1,5}/", viewer)
+                            or not identifier or rollover.get("source_hotfix_id") != identifier or not hotfix
+                            or hotfix.get("phase") not in {"rollover_registered", "complete"}
+                            or not merged or (hotfix.get("merge") or {}).get("commit_sha") != merged
+                            or (hotfix.get("successor") or {}).get("url")
+                               != (target_tracking.get("pull_request") or {}).get("url")):
+                        raise ValueError("hotfix completion requires the bound successor and verified viewer")
+                    hotfix.update(phase="complete", viewer=viewer)
                     continue
                 index = find_index(findings, operation.get("id"))
                 if action == "update":
