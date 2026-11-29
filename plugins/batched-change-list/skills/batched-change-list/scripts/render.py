@@ -1108,6 +1108,31 @@ def plugin_of(item):
     return match.group(1) if match else "other"
 
 
+def render_hotfix(tracking):
+    history = tracking.get("hotfix_history")
+    row = next((item for item in reversed(history) if isinstance(item, dict)
+                and item.get("mode") == "direct"), None) if isinstance(history, list) else None
+    if row is None:
+        return ""
+    labels = {"planned": "Planned", "verified": "Candidate verified", "authorized": "Authorized to merge",
+              "merged": "Merged, rollover pending", "rollover_registered": "Successor registered", "complete": "Complete"}
+    phase = labels.get(str(row.get("phase")), "Unknown stage")
+    title = html.escape(str(row.get("title") or "Hotfix")[:120])
+    successor = row.get("successor")
+    links = []
+    for label, url in (("Source PR", row.get("pr_url")),
+                       ("Successor PR", successor.get("url") if isinstance(successor, dict) else None)):
+        if isinstance(url, str) and re.fullmatch(r"https://(?:github\.com/|cursor\.com/codebase/)[\w.-]+/[\w.-]+/pull/\d+", url):
+            links.append(f'<a href="{html.escape(url, quote=True)}">{label}</a>')
+    evidence = row.get("verification")
+    head = evidence.get("head") if isinstance(evidence, dict) else row.get("base_head")
+    if isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", head):
+        links.append(f"<code>{head[:12]}</code>")
+    context = f'<p>{" · ".join(links)}</p>' if links else ""
+    return (f'<section class="workflow" aria-label="Hotfix progress"><div class="workflow-heading">'
+            f'<strong>Hotfix</strong></div><p>{title} · {phase}</p>{context}</section>')
+
+
 def render(data, base, inventory_override=None, now=None, viewer=None):
     if not isinstance(data, dict):
         raise ValueError("document must be an object")
@@ -1347,7 +1372,7 @@ def render(data, base, inventory_override=None, now=None, viewer=None):
         when = ist_time(latest_step.get("at")) or ""
         latest_html = f'<p class="now-line">{html.escape(" · ".join(part for part in (when, label) if part))}</p>'
     timeline = (f'<section class="workflow" aria-label="Workflow progress"><div class="workflow-heading"><strong>Workflow · last recorded</strong>{fresh_html}</div>'
-                f'{latest_html}{timeline_steps}{plan_view}{viewer_html}</section>')
+                f'{latest_html}{timeline_steps}{plan_view}{viewer_html}</section>' + render_hotfix(tracking_data))
     group_of = {identifier: {"id": str(group.get("id")), "name": str(group.get("name") or group.get("label") or group.get("id"))}
                 for group in groups for identifier in group.get("finding_ids", []) if isinstance(identifier, str)}
     for item in output:

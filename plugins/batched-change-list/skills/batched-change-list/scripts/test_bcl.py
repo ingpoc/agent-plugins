@@ -3514,7 +3514,11 @@ elif args[:2] != ['pr', 'edit']:
         self.assertEqual(started.returncode, 0, started.stderr)
         viewer = json.loads(self.viewer_state_path(successor_live).read_text())
         self.assertEqual(Path(viewer["data"]), successor_live)
-        self.assertIn("ISSUE-01", (successor_home / successor["html"]).read_text())
+        page = (successor_home / successor["html"]).read_text()
+        self.assertIn("ISSUE-01", page)
+        self.assertIn('aria-label="Hotfix progress"', page)
+        self.assertIn("Restore check · Successor registered", page)
+        self.assertIn('href="https://github.com/example/project/pull/124">Successor PR', page)
 
     def test_post_merge_introspect_command_records_on_a_fresh_list(self):
         registry_path = self.state / "registry.json"

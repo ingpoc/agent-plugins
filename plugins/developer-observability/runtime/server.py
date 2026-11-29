@@ -268,6 +268,19 @@ def observability_decide(project_id: str, snapshot_id: str, state: str, question
     return invoke('decide', project_id, state, question, snapshot_id)
 
 
+@server.tool(annotations=READ)
+def observability_hotfix(project_id: str, pr: str = "current", hotfix_id: str | None = None,
+                         facet: str | None = None) -> CallToolResult:
+    """Read one BCL hotfix summary for a PR, or one verification, authority, or rollover facet by ID."""
+    from backend.hotfix_view import build_hotfix
+    try:
+        payload = build_hotfix(project_id, pr, hotfix_id, facet)
+    except (OSError, ValueError):
+        return CallToolResult(isError=True, content=[TextContent(type='text', text="Invalid or unavailable hotfix view")])
+    return CallToolResult(content=[TextContent(type='text', text=json.dumps(payload, separators=(',', ':')))],
+                          structuredContent=payload)
+
+
 @server.tool(annotations=READ, meta={'ui': {'resourceUri': UI_URI}})
 @track
 def observability_dashboard(project_id: str | None = None) -> CallToolResult:

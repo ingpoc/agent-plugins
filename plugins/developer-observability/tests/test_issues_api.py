@@ -9,7 +9,8 @@ RUNTIME = Path(__file__).resolve().parents[1] / "runtime"
 sys.path.insert(0, str(RUNTIME))
 sys.path.insert(0, str(RUNTIME / "backend"))
 from backend.issue_state import apply_cascade, build_issues, lifecycle_state, parse_observed, select_scope
-from viewer import issues_payload
+from backend.hotfix_view import build_hotfix
+from viewer import issues_payload, tool_payload
 
 
 def _tracker(pr, round_number, cycle, findings, *, merged=None, history=None, plan_groups=None,
@@ -56,6 +57,41 @@ class IssuesAPITests(unittest.TestCase):
     def tearDown(self):
         os.environ.pop("BCL_STATE_DIR", None)
         self.tmp.cleanup()
+
+    def test_hotfix_is_separate_and_details_are_project_scoped_and_bounded(self):
+        self.assertNotIn("hotfix", build_issues("agent-plugins"))
+        doc = json.loads(self.tracker.read_text())
+        row = {"id": "HF-" + "a"*24, "mode": "direct", "phase": "rollover_registered",
+               "title": "Recover Collect", "base_head": "b"*40,
+               "pr_url": "https://cursor.com/codebase/example/project/pull/120",
+               "merge": {"commit_sha": "c"*40},
+               "verification": {"head": "d"*40, "focused_ref": "password=private-secret",
+                                "suite_ref": "Suite " + "x"*10_000, "log": "FULL_LOG"},
+               "authority": {"owner": "Owner", "decision_ref": "Approved", "actions": ["merge", "rollover"]},
+               "successor": {"url": "javascript:alert(1)"}}
+        doc["tracking"].update(hotfix_history=[row], parked={"count": 2},
+                               rollover={"source_hotfix_id": row["id"], "unresolved_ids": ["DO-2"]})
+        self.tracker.write_text(json.dumps(doc))
+        issues = build_issues("agent-plugins")
+        summary = build_hotfix("agent-plugins")["hotfix"]
+        self.assertEqual(issues["hotfix"], summary)
+        self.assertEqual(len(issues["issues"]), 3)
+        self.assertEqual((summary["carried_count"], summary["parked_count"]), (1, 2))
+        self.assertIsNone(summary["successor_pr"])
+        serialized = json.dumps(summary)
+        self.assertNotIn("private-secret", serialized)
+        self.assertNotIn("focused_ref", serialized)
+        response = tool_payload("observability_hotfix", {"project_id": "agent-plugins",
+                                "pr": "121", "hotfix_id": row["id"], "facet": "verification"})
+        self.assertFalse(response.is_error)
+        serialized = json.dumps(response.structured_content)
+        self.assertLess(len(serialized), 500)
+        self.assertNotIn("FULL_LOG", serialized)
+        self.assertNotIn("private-secret", serialized)
+        self.assertNotIn("decision_ref", serialized)
+        self.assertIsNone(build_hotfix("unrelated", hotfix_id=row["id"], facet="authority")["hotfix"])
+        with self.assertRaisesRegex(ValueError, "invalid_hotfix_request"):
+            build_hotfix("agent-plugins", hotfix_id=row["id"], facet="all")
 
     def test_api_defaults_to_now_and_returns_stored_gate_and_lifecycle(self):
         result = build_issues("agent-plugins")

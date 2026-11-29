@@ -78,7 +78,7 @@ existing backend. It never writes trackers or originates merge or release action
 
 ### 3. Project the same state in MCP and the dashboard
 
-- [ ] Add a compact, optional hotfix summary to the scoped dashboard read path.
+- [x] Add a compact, optional hotfix summary to the scoped dashboard read path.
   Project only the selected project's latest hotfix: title, phase, PR and head,
   verification verdict, next action or blocker, and merge/successor facts when
   present. Add one bounded lookup by hotfix ID and facet for verification,
@@ -152,3 +152,13 @@ head mismatch refusal, a same-destination retry that returns the existing
 tracker, and refusal to fork a second successor. It does not yet create a
 remote successor, publish the successor viewer automatically, or show the
 hotfix in either installed dashboard.
+
+Source cards are now present beside Workflow in BCL and above Issues in the
+Developer Observability dashboard. The scoped `observability_hotfix` tool
+returns one summary or one selected evidence facet. Fixtures check project
+isolation, bounded redaction, unchanged issue counts, and the BCL successor
+report. Installed-client and visual acceptance remain separate.
+The rebuilt dashboard and its summary and selected verification facet passed
+an isolated loopback HTTP walkthrough. The Developer Observability source
+suite ran 282 tests with two skipped, including MCP stdio discovery and
+summary/facet calls. Two BCL rollover fixtures passed with the updated report.

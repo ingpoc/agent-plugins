@@ -495,12 +495,66 @@ function headline() {
   return parts.join('<span class="d">·</span>');
 }
 
+const hotfixLabels = {
+  planned: 'Planned', verified: 'Candidate verified', authorized: 'Authorized to merge',
+  merged: 'Merged, rollover pending', rollover_registered: 'Successor registered',
+  complete: 'Complete'
+};
+
+function hotfixCard(row) {
+  if (!row) return '';
+  const link = (url, label) => url
+    ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${label}</a>` : '';
+  const counts = [row.carried_count != null ? `${row.carried_count} carried` : '',
+                  row.parked_count != null ? `${row.parked_count} parked` : ''].filter(Boolean);
+  return `<section class="hotfix-card" aria-labelledby="hotfix-title">
+    <h2 id="hotfix-title">Hotfix</h2>
+    <p><strong>${esc(row.title)}</strong> · ${esc(hotfixLabels[row.phase] || 'Unknown stage')}</p>
+    <p>${[link(row.source_pr, 'Source PR'), link(row.successor_pr, 'Successor PR'),
+          row.head ? `<code>${esc(row.head.slice(0, 12))}</code>` : '', ...counts.map(esc)].filter(Boolean).join(' · ')}</p>
+    ${row.next_action ? `<p>${esc(row.next_action)}</p>` : ''}
+    ${[['verification', 'Verification'], ['authority', 'Owner decision'], ['rollover', 'Rollover']].map(([facet, label]) =>
+      `<details data-hotfix-facet="${facet}"><summary>${label}</summary><div aria-live="polite"></div></details>`).join('')}
+  </section>`;
+}
+
+async function loadHotfixFacet(node) {
+  if (!data.hotfix) return;
+  for (const other of node.parentElement.querySelectorAll('details[open]')) {
+    if (other !== node) other.open = false;
+  }
+  if (node.dataset.loaded) return;
+  const body = node.querySelector('div');
+  node.dataset.loaded = 'pending';
+  body.textContent = 'Loading…';
+  const args = {project_id: project, pr: prNumber(), hotfix_id: data.hotfix.id, facet: node.dataset.hotfixFacet};
+  try {
+    const response = http ? await (await fetch('/tool', {method: 'POST',
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name: 'observability_hotfix', arguments: args})
+    })).json() : null;
+    if (response?.isError) throw Error('Hotfix details unavailable');
+    const result = http ? response.structuredContent : await tool('observability_hotfix', args);
+    const rows = Object.entries(result?.detail || {}).filter(([, value]) => value != null);
+    body.replaceChildren(...rows.map(([key, value]) => {
+      const p = document.createElement('p');
+      p.textContent = `${key.replaceAll('_', ' ')}: ${Array.isArray(value) ? value.join(', ') : value}`;
+      return p;
+    }));
+    if (!rows.length) body.textContent = 'No evidence recorded for this section.';
+    node.dataset.loaded = 'yes';
+  } catch {
+    delete node.dataset.loaded;
+    body.textContent = 'Could not load this section. Close and reopen to retry.';
+  }
+}
+
 function renderNow() {
   const groups = groupByState();
   const total = data.issues.length || 1;
   const legendItems = groups.map(([s]) => [s, labels[s] || s]);
   let h = `<div class="headline">${headline()}</div><div class="sbar" role="img" aria-label="Issue status mix">${groups.map(([s, list]) => `<span style="width:${list.length / total * 100}%;background:${colors[s]}" title="${labels[s]} ${list.length}"></span>`).join('')}</div><div class="legend">${legendItems.map(([s, l]) => `<span title="${l}"><i style="background:${colors[s]}"></i>${l}</span>`).join('')}</div>`;
   if (!isWindow()) h += `<h2 class="section-title">Needs you</h2><div class="list">${needRows()}</div>`;
+  h += hotfixCard(data.hotfix);
   h += `<h2 class="section-title">Issues</h2><div class="list">`;
   for (const [s, list] of groups) {
     const expanded = openGroup === s;
@@ -931,6 +985,7 @@ async function loadRaw(node) {
 
 document.addEventListener('toggle', event => {
   const node = event.target;
+  if (node instanceof HTMLDetailsElement && node.dataset.hotfixFacet && node.open) { loadHotfixFacet(node); return; }
   if (node instanceof HTMLDetailsElement && node.dataset.raw && node.open) { loadRaw(node); return; }
   if (!(node instanceof HTMLDetailsElement) || !node.dataset.det) return;
   if (node.dataset.det === 'jobs') jobsOn = node.open;

@@ -16,3 +16,6 @@ Load only when the task needs recommendations, a typed decision, storage or the 
    go to `~/.Trash/developer-observability-pruned/`; `~/.cache/macos-cua` and
    Samantha logs are never touched. `storage` findings flag paths over 1 GiB.
 7. `observability_dashboard` opens the embedded view in MCP Apps hosts.
+8. For BCL hotfix progress, call `observability_hotfix(project_id, pr)` for one
+   summary. When needed, reuse its ID and request one `verification`, `authority`,
+   or `rollover` facet. Treat receipts as recorded evidence. Use BCL for changes.
