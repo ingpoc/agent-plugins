@@ -92,6 +92,9 @@ existing backend. It never writes trackers or originates merge or release action
   completed records. Test keyboard access, narrow layout, text-client output,
   project isolation, input redaction, and response size with artificially large
   history or log content.
+- [ ] Show the same compact hotfix status in the BCL viewer beside its Workflow
+  panel. Keep it separate from normal round lanes and their verified-fix count.
+  Verify both installed views on the active PR and on its successor.
 
 ### 4. Validate and release
 
@@ -142,3 +145,10 @@ successor viewer. It checks the retained issue, parked sidecar, and source
 receipt. Forge responses were simulated. The new bound merge receipt refuses
 head drift and a mismatched override and can be replayed. Resumable
 continuation, MCP, and installed acceptance remain pending.
+
+The BCL rollover command now binds an existing successor PR and linked worktree
+to the authorized hotfix and recorded merge. Its rehearsal verifies remote
+head mismatch refusal, a same-destination retry that returns the existing
+tracker, and refusal to fork a second successor. It does not yet create a
+remote successor, publish the successor viewer automatically, or show the
+hotfix in either installed dashboard.

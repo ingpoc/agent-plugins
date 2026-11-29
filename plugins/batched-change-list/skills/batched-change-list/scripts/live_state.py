@@ -286,6 +286,18 @@ def _renamed_report_path(value, old_id, new_id, fallback):
         name = fallback
     return str(path.with_name(name))
 
+def rollover_home(record, worktree):
+    old_home = Path(record["home"])
+    try:
+        entries = git(old_home, "worktree", "list", "--porcelain").split("\n\n")
+    except (OSError, subprocess.CalledProcessError):
+        entries = []
+    return next((Path(lines[0][9:]) for entry in entries if (lines := entry.splitlines())
+                 and lines[0].startswith("worktree ")
+                 and (Path(lines[0][9:]).name == str(worktree)
+                      or f"branch refs/heads/{worktree}" in lines)), old_home.parent / worktree)
+
+
 def register_rollover(record, live, document, worktree):
     new_id = list_id(document, live)
     new_key = f"{record['repo']}/{new_id}"
@@ -299,15 +311,7 @@ def register_rollover(record, live, document, worktree):
     html = _renamed_report_path(record["html"], old_id, new_id, f"pr-{new_id}.html")
     if target.exists():
         raise ValueError(f"new live list already exists: {target}")
-    old_home = Path(record["home"])
-    try:
-        entries = git(old_home, "worktree", "list", "--porcelain").split("\n\n")
-    except (OSError, subprocess.CalledProcessError):
-        entries = []
-    home = next((Path(lines[0][9:]) for entry in entries if (lines := entry.splitlines())
-                 and lines[0].startswith("worktree ")
-                 and (Path(lines[0][9:]).name == str(worktree)
-                      or f"branch refs/heads/{worktree}" in lines)), old_home.parent / worktree)
+    home = rollover_home(record, worktree)
     for artifact in (home / snapshot, home / html):
         if artifact.exists():
             raise ValueError(f"new list report already exists: {artifact}")

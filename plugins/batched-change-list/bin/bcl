@@ -1287,8 +1287,8 @@ def _main():
         parser.error("unknown stage")
     if any((args.hotfix_spec, args.hotfix_proof, args.hotfix_authority)) and args.stage != "hotfix":
         parser.error("hotfix evidence options are only valid for hotfix")
-    if args.hotfix_id and args.stage not in {"hotfix", "merged"}:
-        parser.error("--hotfix-id requires hotfix or merged")
+    if args.hotfix_id and args.stage not in {"hotfix", "merged", "rollover"}:
+        parser.error("--hotfix-id requires hotfix, merged or rollover")
     if args.stage == "install-local":
         try: install_local()
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
@@ -1573,10 +1573,29 @@ def _main():
         if not isinstance(old_url, str): parser.error("rollover requires tracking.pull_request.url")
         try:
             new_url = _new_pr_url(old_url, args.new_pr, args.new_url)
-        except ValueError as error:
+            destination = {"label": f"PR #{args.new_pr}", "url": new_url}
+            if args.hotfix_id:
+                if args.new_pr == int(record["id"]) or new_url != _new_pr_url(old_url, args.new_pr, None):
+                    raise ValueError("hotfix successor must be a different PR in the same repository")
+                hotfix = manage_findings.hotfix_rollover_authority(tracking, args.hotfix_id, args.force, args.reason)
+                existing = manage_findings.hotfix_successor(record, hotfix, destination, args.worktree)
+                if existing is None:
+                    home = live_state.rollover_home(record, args.worktree).resolve()
+                    top = Path(live_state.git(home, "rev-parse", "--show-toplevel")).resolve()
+                    repo_args = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+                    if top != home or live_state.git(home, *repo_args) != live_state.git(record["home"], *repo_args):
+                        raise ValueError("hotfix successor requires a linked worktree in this repository")
+                    remote = _merge_check_remote(new_url, home)
+                    if remote.get("state") not in {"open", "draft"} or remote.get("head") != live_state.git(home, "rev-parse", "HEAD"):
+                        raise ValueError("hotfix successor worktree must match its remote PR head")
+                    subprocess.run(["git", "merge-base", "--is-ancestor", hotfix["merge"]["commit_sha"], remote["head"]],
+                                   cwd=home, check=True)
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
             parser.error(str(error))
-        operation = {"action":"rollover", "pull_request":{"label":f"PR #{args.new_pr}", "url":new_url},
+        operation = {"action":"rollover", "pull_request":destination,
                      "worktree":args.worktree}
+        if args.hotfix_id:
+            operation["hotfix_id"] = args.hotfix_id
         if args.force:
             operation["override_reason"] = args.reason
         if args.now: operation["now"] = args.now

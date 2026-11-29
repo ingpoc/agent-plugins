@@ -42,3 +42,10 @@ head against the verified and authorized SHA before recording anything. If it
 needs a gate override, use `--force --reason DECISION_REF` with the recorded
 owner decision and `override_gate` action. Repeating receipt capture for the
 same merge does not create a second hotfix record.
+
+With the successor PR and linked worktree ready, use `bcl --data TRACKER
+rollover --hotfix-id ID --new-pr N --worktree NAME`. For a new registration,
+BCL checks the worktree's remote PR head and that it descends from the recorded
+merge. The same request returns the registered tracker on retry. A different
+successor for the same merge is refused. Start Collect on the returned tracker
+to publish its viewer.

@@ -3483,16 +3483,30 @@ elif args[:2] != ['pr', 'edit']:
 
         successor_home = self.root / "feature-124"
         self.git(self.second, "worktree", "add", "-qb", "feature-124", str(successor_home), merge_sha)
-        rollover = ("--new-pr", "124", "--worktree", "feature-124", "--force", "--reason", reason)
-        result = self.call_without_viewer("rollover", live, *rollover)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        duplicate = self.call_without_viewer("rollover", live, *rollover)
-        self.assertNotEqual(duplicate.returncode, 0)
+        rollover = ("--new-pr", "124", "--worktree", "feature-124", "--force", "--reason", reason,
+                    "--hotfix-id", hotfix_id)
+        destination = {"state": "draft", "head": base}
+        with patch.object(bcl_entrypoint, "_merge_check_remote", return_value=destination) as lookup:
+            drift = self.call_without_viewer("rollover", live, *rollover)
+            self.assertIn("must match its remote PR head", drift.stderr)
+            self.assertFalse((live.parent / "124.json").exists())
+            destination["head"] = merge_sha
+            result = self.call_without_viewer("rollover", live, *rollover)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            lookup.reset_mock()
+            duplicate = self.call_without_viewer("rollover", live, *rollover)
+            self.assertEqual(duplicate.returncode, 0, duplicate.stderr)
+            self.assertEqual(json.loads(duplicate.stdout), json.loads(result.stdout))
+            conflict = self.call_without_viewer("rollover", live, "--new-pr", "125", *rollover[2:])
+            self.assertIn("already has a different rollover successor", conflict.stderr)
+            lookup.assert_not_called()
         registry = json.loads(registry_path.read_text())
         successor = registry["example/project/124"]
         successor_live = Path(successor["live"])
         next_doc = json.loads(successor_live.read_text())
         self.assertEqual(next_doc["tracking"]["rollover"]["source_merge"]["commit_sha"], merge_sha)
+        self.assertEqual(next_doc["tracking"]["rollover"]["source_hotfix_id"], hotfix_id)
+        self.assertEqual(next_doc["tracking"]["hotfix_history"][-1]["phase"], "rollover_registered")
         self.assertEqual([(r["id"], r["status"]) for r in next_doc["findings"]], [("ISSUE-01", "untested")])
         self.assertEqual(parked.read_bytes(), parked_before)
         self.assertEqual(live.read_bytes(), merged_source)
