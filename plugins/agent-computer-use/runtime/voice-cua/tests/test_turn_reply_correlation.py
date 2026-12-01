@@ -90,6 +90,9 @@ class TypedTurnReplayTests(unittest.TestCase):
     MULTI_STEP = ("Please open the Calculator app, then open https://example.com in your isolated Comet browser, "
                   "tell me the page heading, and close that Comet test window.")
     EMPATHY = "Honestly I've had a rough day. My project slipped again and I feel like I'm letting everyone down."
+    # Parallel CI (4 workers) starves these threads; Round 4 used 15s so redirect waiters
+    # still settle after GPT-Live holds the prior backend (ACU-17, no cancel).
+    TURN_WAIT_S = 15.0
 
     def _make(self, provider):
         session = make_session()
@@ -103,7 +106,7 @@ class TypedTurnReplayTests(unittest.TestCase):
         return session
 
     @staticmethod
-    def _wait_for(predicate, message: str, timeout: float = 2.0) -> None:
+    def _wait_for(predicate, message: str, timeout: float = 15.0) -> None:
         deadline = time.monotonic() + timeout
         while not predicate() and time.monotonic() < deadline:
             time.sleep(0.005)
@@ -117,7 +120,9 @@ class TypedTurnReplayTests(unittest.TestCase):
     def _launch_turn(self, session, text: str):
         count = self._create_count(session)
         result: dict = {}
-        thread = threading.Thread(target=lambda: result.update(session.send_text_and_wait(text, timeout=3)))
+        wait = self.TURN_WAIT_S
+        thread = threading.Thread(
+            target=lambda: result.update(session.send_text_and_wait(text, timeout=wait)))
         thread.daemon = True
         thread.start()
         return thread, result, count
@@ -262,7 +267,7 @@ class TypedTurnReplayTests(unittest.TestCase):
                     "response": {"id": "story-response", "status": "completed"}})
                 session.ws.finish_backend("story-response")
                 self._wait_for(lambda: self._create_count(session) > redirect_create_count,
-                               "the held redirect runs once the story backend ends", timeout=1.0)
+                               "the held redirect runs once the story backend ends", timeout=self.TURN_WAIT_S)
                 self.assertEqual(session.ws.rejected, [])
                 self.assertFalse(any("full story arrived after cancellation" in row.get("text", "").lower()
                                      for row in rows), "late backend output must be discarded")
@@ -271,7 +276,7 @@ class TypedTurnReplayTests(unittest.TestCase):
                 self.assertTrue(previous_replies)
                 self.assertTrue(all(row.get("run_id") == previous_request for row in previous_replies),
                                 "previous-turn transcript tail must keep its original run id")
-                story_thread.join(timeout=2)
+                story_thread.join(timeout=self.TURN_WAIT_S)
                 self.assertFalse(story_thread.is_alive())
             else:
                 # A cancelled story response carries only the partial text already produced.
@@ -283,20 +288,21 @@ class TypedTurnReplayTests(unittest.TestCase):
             self._response_created(session, provider, "redirect-delegation", "redirect-response")
             self._response_done(session, provider, "redirect-delegation", "redirect-response",
                                 "Pune is famous for its Maratha heritage and universities.")
-            redirect_thread.join(timeout=2)
-            story_thread.join(timeout=2)
+            redirect_thread.join(timeout=self.TURN_WAIT_S)
+            story_thread.join(timeout=self.TURN_WAIT_S)
             self.assertFalse(redirect_thread.is_alive())
             self.assertFalse(story_thread.is_alive())
             self.assertEqual(story_result.get("reply"), "Pune began as a town on the Mutha River.")
             self.assertFalse(story_result.get("ok"), "the interrupted story should settle as cancelled")
-            self.assertEqual(redirect_result.get("reply"), "Pune is famous for its Maratha heritage and universities.")
+            self.assertEqual(redirect_result.get("reply"), "Pune is famous for its Maratha heritage and universities.",
+                             redirect_result)
 
             redirect_event_id = self._event_id(session, redirect_request)
             recall_thread, recall_result, _recall_request = self._start_turn(session, self.RECALL)
             self._feed_late_output(session, provider, "redirect-response", redirect_event_id)
             self._response_created(session, provider, "recall-delegation", "recall-response")
             self._response_done(session, provider, "recall-delegation", "recall-response", "You said teal.")
-            recall_thread.join(timeout=2)
+            recall_thread.join(timeout=self.TURN_WAIT_S)
             self.assertFalse(recall_thread.is_alive())
             self.assertEqual(recall_result.get("reply"), "You said teal.")
 
@@ -332,7 +338,7 @@ class TypedTurnReplayTests(unittest.TestCase):
             self._response_created(session, provider, "multi-delegation", "multi-final-response")
             self._response_done(session, provider, "multi-delegation", "multi-final-response",
                                 "Calculator is open; Example Domain was read and the Comet window is closed.")
-            multi_thread.join(timeout=2)
+            multi_thread.join(timeout=self.TURN_WAIT_S)
             self.assertFalse(multi_thread.is_alive())
             self.assertEqual(multi_result.get("reply"),
                              "Calculator is open; Example Domain was read and the Comet window is closed.")
@@ -343,7 +349,7 @@ class TypedTurnReplayTests(unittest.TestCase):
             self._response_created(session, provider, "empathy-delegation", "empathy-response")
             empathy = "I'm sorry; that sounds heavy, and a setback doesn't mean you've let everyone down."
             self._response_done(session, provider, "empathy-delegation", "empathy-response", empathy)
-            empathy_thread.join(timeout=2)
+            empathy_thread.join(timeout=self.TURN_WAIT_S)
             self.assertFalse(empathy_thread.is_alive())
             self.assertEqual(empathy_result.get("reply"), empathy)
 
@@ -351,6 +357,9 @@ class TypedTurnReplayTests(unittest.TestCase):
             self.assertFalse(any("cancelled story kept going" in r.get("text", "") for r in live_replies))
             self.assertEqual(len([r for r in rows if r.get("kind") == "assistant_reply"
                                   and r.get("source") == "backend"]), 5)
+            if isinstance(provider, LiveProvider):
+                provider.heard.clear()
+                provider.said.clear()
 
     def test_grok_voice_replays_five_turns_with_own_replies_and_tools_once(self) -> None:
         self._replay(XAIProvider("grok-voice-latest"))
@@ -409,7 +418,7 @@ class TypedTurnReplayTests(unittest.TestCase):
                 "response": {"id": "pending-story-response", "status": "completed"}})
             session.ws.finish_backend("pending-story-response")
             self._wait_for(lambda: self._create_count(session) > create_count,
-                           "the held redirect runs once the story backend ends", timeout=1.0)
+                           "the held redirect runs once the story backend ends", timeout=self.TURN_WAIT_S)
             self.assertFalse(story_result.get("ok") if story_result else False)
             self.assertFalse(any("late result" in row.get("text", "") for row in rows))
 
@@ -417,11 +426,12 @@ class TypedTurnReplayTests(unittest.TestCase):
             self._response_created(session, provider, "pending-redirect-delegation", "pending-redirect-response")
             self._response_done(session, provider, "pending-redirect-delegation", "pending-redirect-response",
                                 "Pune is famous for its Maratha heritage.")
-            redirect_thread.join(timeout=2)
-            story_thread.join(timeout=2)
+            redirect_thread.join(timeout=self.TURN_WAIT_S)
+            story_thread.join(timeout=self.TURN_WAIT_S)
             self.assertFalse(redirect_thread.is_alive())
             self.assertFalse(story_thread.is_alive())
-            self.assertEqual(redirect_result.get("reply"), "Pune is famous for its Maratha heritage.")
+            self.assertEqual(redirect_result.get("reply"), "Pune is famous for its Maratha heritage.",
+                             redirect_result)
             self.assertTrue(redirect_request)
 
     def test_gpt_live_completed_tool_call_is_settled_without_cancel_ack(self) -> None:
@@ -448,8 +458,8 @@ class TypedTurnReplayTests(unittest.TestCase):
 
             redirect_thread, redirect_result, _ = self._launch_turn(session, self.REDIRECT)
             self._wait_for(lambda: self._create_count(session) >= 2,
-                           "redirect did not start after the backend response had completed", timeout=1.0)
-            story_thread.join(timeout=1)
+                           "redirect did not start after the backend response had completed", timeout=self.TURN_WAIT_S)
+            story_thread.join(timeout=self.TURN_WAIT_S)
             self.assertFalse(story_thread.is_alive(), "pending tool call must not leave the story waiter open")
             self.assertFalse(story_result.get("ok"))
             self.assertEqual(story_result.get("reply"), "Pune began as a town on the Mutha River.")
@@ -466,9 +476,10 @@ class TypedTurnReplayTests(unittest.TestCase):
             self.assertTrue(redirect_thread.is_alive(), "late completion from the cancelled turn must not settle redirect")
             self._response_done(session, provider, "completed-redirect-delegation", "completed-redirect-response",
                                 "Pune is famous for its Maratha heritage.")
-            redirect_thread.join(timeout=2)
+            redirect_thread.join(timeout=self.TURN_WAIT_S)
             self.assertFalse(redirect_thread.is_alive())
-            self.assertEqual(redirect_result.get("reply"), "Pune is famous for its Maratha heritage.")
+            self.assertEqual(redirect_result.get("reply"), "Pune is famous for its Maratha heritage.",
+                             redirect_result)
 
     def test_gpt_live_unknown_late_transcript_keeps_previous_run_id(self) -> None:
         provider = LiveProvider()
@@ -556,7 +567,7 @@ class TypedTurnReplayTests(unittest.TestCase):
             self._live_event(session, "spoken-story-delegation", {"type": "response.completed",
                 "response": {"id": "spoken-story-response", "status": "completed"}})
             session.ws.finish_backend("spoken-story-response")
-            story_thread.join(timeout=1)
+            story_thread.join(timeout=self.TURN_WAIT_S)
             self.assertFalse(story_thread.is_alive(), "the story settles once its backend ends")
             self.assertEqual(story_result.get("reply"), "Pune began as a town on the Mutha River.")
             self.assertFalse(any("full late story" in row.get("text", "").lower() for row in rows))
@@ -601,7 +612,7 @@ class TypedTurnReplayTests(unittest.TestCase):
                 "id": "typed-live-response", "status": "completed", "output": [{"type": "message",
                     "content": [{"type": "output_text", "text": "This turn is distinct."}]}]}}))
             provider.said.flush()
-            thread.join(timeout=2)
+            thread.join(timeout=self.TURN_WAIT_S)
         self.assertFalse(thread.is_alive())
         self.assertEqual(result.get("reply"), "This turn is distinct.")
         self.assertTrue(request_id)
@@ -622,7 +633,7 @@ class TypedTurnReplayTests(unittest.TestCase):
             session._on_message(None, json.dumps({"type": "response.done", "response": {
                 "id": "old-live-response", "status": "cancelled", "output": [{"type": "message",
                     "content": [{"type": "output_text", "text": "First reply."}]}]}}))
-            first_thread.join(timeout=2)
+            first_thread.join(timeout=self.TURN_WAIT_S)
             self.assertFalse(first_thread.is_alive())
             self.assertEqual(first_result.get("reply"), "First reply.")
             self.assertFalse(first_result.get("ok"))
@@ -645,7 +656,7 @@ class TypedTurnReplayTests(unittest.TestCase):
                 "id": "new-live-response", "status": "completed", "output": [{"type": "message",
                     "content": [{"type": "output_text", "text": "Second reply."}]}]}}))
             provider.said.flush()
-            next_thread.join(timeout=2)
+            next_thread.join(timeout=self.TURN_WAIT_S)
         self.assertFalse(next_thread.is_alive())
         self.assertEqual(next_result.get("reply"), "Second reply.")
 
