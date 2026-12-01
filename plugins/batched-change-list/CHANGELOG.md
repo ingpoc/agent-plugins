@@ -1,3 +1,7 @@
+## 0.1.83
+
+- Concurrent job finishes no longer double-apply a landed receipt when a sibling snapshot races: finish-job is idempotent for the same exit code, and job writes retry snapshots without re-batching (BCL concurrent finish flake).
+
 ## 0.1.82
 
 - Routes the skill through four steps, keeps Introspect optional, and adds install-and-verify and resumable post-merge closeout commands behind the existing gates.

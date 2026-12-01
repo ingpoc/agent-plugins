@@ -670,30 +670,36 @@ def _branch_name(value):
 def _utc_now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
+def _snapshot_after_job_write(record, live):
+    """Retry only the snapshot. The batch already landed; never re-apply it here."""
+    for attempt in range(5):
+        try:
+            live_state.snapshot(record, live)
+            return
+        except Exception as error:
+            retryable = (isinstance(error, RuntimeError)
+                         and "live tracker changed during snapshot; retry" in str(error))
+            if not retryable or attempt == 4:
+                raise RuntimeError(f"job tracker write applied; snapshot failed: {error}") from error
+            time.sleep(0.05 * (attempt + 1))
+
 def _job_write(record, live, report, base, operations):
     command = [sys.executable, str(MANAGE), "batch", str(live), "-", "--render", str(report), "--base", str(base)]
     result = subprocess.run(command, input=json.dumps(operations), text=True, capture_output=True)
     if result.returncode:
         raise RuntimeError(result.stderr or result.stdout)
-    for attempt in range(3):
-        try:
-            live_state.snapshot(record, live)
-            return
-        except RuntimeError as error:
-            if "live tracker changed during snapshot; retry" not in str(error) or attempt == 2:
-                raise
-            time.sleep(0.05 * (attempt + 1))
+    _snapshot_after_job_write(record, live)
 
 def _job_write_retry(record, live, report, base, operations):
+    """Retry the batch only when it did not apply. Snapshot races must not re-finish a job."""
     for attempt in range(3):
         try:
             return _job_write(record, live, report, base, operations)
         except RuntimeError as error:
-            if "live tracker changed during snapshot; retry" in str(error) or attempt == 2:
+            message = str(error)
+            if "job tracker write applied; snapshot failed" in message:
                 raise
-            time.sleep(0.05 * (attempt + 1))
-        except Exception:
-            if attempt == 2:
+            if "data file changed during this operation" not in message or attempt == 2:
                 raise
             time.sleep(0.05 * (attempt + 1))
 

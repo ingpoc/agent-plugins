@@ -1213,6 +1213,22 @@ elif args[:2] != ['pr', 'edit']:
         self.assertEqual([groups[key]["codex"]["job"]["exit_code"] for key in ("A", "B")], [0, 7])
         self.assertEqual([groups[key]["status"] for key in ("A", "B")], ["review", "failed"])
 
+    def test_job_write_retry_does_not_rebatch_after_snapshot_failure(self):
+        batches = []
+
+        def fake_run(command, input=None, text=False, capture_output=False):
+            batches.append(input)
+            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+        def boom(*_args, **_kwargs):
+            raise RuntimeError("live tracker changed during snapshot; retry")
+
+        with patch.object(bcl_entrypoint.subprocess, "run", side_effect=fake_run), \
+             patch.object(bcl_entrypoint.live_state, "snapshot", side_effect=boom):
+            with self.assertRaisesRegex(RuntimeError, "job tracker write applied; snapshot failed"):
+                bcl_entrypoint._job_write_retry({"home": str(self.home)}, self.data, self.page, self.root, [{"action": "noop"}])
+        self.assertEqual(len(batches), 1)
+
     def test_passed_fix_job_is_not_shown_planned(self):
         self.assertEqual(self.call_without_viewer("start").returncode, 0)
         plan = self.root / "passed-fix-plan.json"
