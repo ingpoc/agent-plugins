@@ -1,0 +1,55 @@
+{
+  "title": "developer-observability 0.1.40: compact MCP issue defaults (DO-27)",
+  "tracking": {
+    "pull_request": {
+      "label": "PR #30",
+      "url": "https://github.com/ingpoc/agent-plugins/pull/30",
+      "opened_at": "2026-12-01T06:04:00Z"
+    },
+    "worktree": "bcl-fast-checks",
+    "verification_history": [],
+    "workflow": {
+      "stage": "verify",
+      "updated_at": "2026-12-01T06:10:00Z",
+      "now": "2026-12-01T06:10:00Z \u2014 DO-27 landed as 0.1.40; CI triage page required"
+    },
+    "stages_reached": [
+      "collect",
+      "plan_fix",
+      "review",
+      "install",
+      "verify"
+    ],
+    "round": 1,
+    "cycle": 1
+  },
+  "findings": [
+    {
+      "id": "DO-27",
+      "title": "Developer Observability returns too much historical issue data by default",
+      "summary": "The default PR issue response includes every run and round, drowning the current issue summary in historical payload.",
+      "impact": "Agents spend context parsing irrelevant history instead of selecting the failure or task step that needs follow-up.",
+      "recommendation": "Keep compact MCP defaults; expand only via issue_id, include facets, or scope=all.",
+      "done_when": "Default agent-plugins MCP issue lists are a compact shortlist; one issue_id is compact; trail/jobs/rollup and scope=all expand on request.",
+      "observed": "On PR #124 scope=now, build_issues raw was 124,758 bytes with runs; compact_agent_issue_list is 5,367 bytes (24 issues, id/title/state/lane/needs_you). Unit tests for compact MCP path pass. Installed plugin.json is 0.1.40. Live Cursor MCP process still served the pre-restart fat payload (~125KB) until that server is restarted.",
+      "priority": "high",
+      "source": "User reported",
+      "status": "verified_fixed",
+      "area": "developer-observability",
+      "verification": "Verified on 723c2e1d: compact shortlist 5,367 bytes vs raw 124,758; test_issues_api + test_manifests OK; installed 0.1.40.",
+      "details": {
+        "kind": "efficiency",
+        "acceptance": "Default agent MCP issue list is compact; expand only on request.",
+        "commit": "723c2e1d",
+        "before_response_chars": "124758",
+        "after_response_chars": "5367",
+        "installed_version": "0.1.40",
+        "proof": "unittest discover test_issues_api + test_manifests; local compact_agent_issue_list on installed runtime."
+      },
+      "verification_refs": [
+        "python3 -m unittest discover -s tests -p 'test_issues_api.py' OK",
+        "Installed ~/.agents/plugins/developer-observability at 0.1.40; compact_agent_issue_list 124758\u21925367 for pr=124 scope=now"
+      ]
+    }
+  ]
+}
