@@ -26,6 +26,10 @@ Portable [Agent Plugin](https://agent-plugins.org/specification). Install: [`AGE
 
 **License.** MIT (repository root [`LICENSE`](../../LICENSE)).
 
+## 0.1.83
+
+- See [the package changelog](CHANGELOG.md#0183) for concurrent finish snapshot retry hardening.
+
 ## 0.1.82
 
 - See [the package changelog](CHANGELOG.md#0182) for the lean flow and BCL-195 fix.

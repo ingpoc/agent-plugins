@@ -828,7 +828,7 @@ def _fill_round_starts(rows, opened_by_pr=None):
 
 
 def build_issues(project, pr="current", scope="now", from_time=None, to_time=None, state=None, state_dir=None, round_id=None, run=None,
-                 issue_id=None, include=None):
+                 issue_id=None, include=None, compact_detail=False):
     """Read trackers and job events and return the shared UI/MCP issue contract."""
     try:
         from .round_view import (_canonical_project, _configured_projects, _fold_jobs,
@@ -1302,7 +1302,8 @@ def build_issues(project, pr="current", scope="now", from_time=None, to_time=Non
         if not picked:
             raise ValueError("invalid_issue: no issue with that id in this project")
         selected = [dict(picked[0])]
-        includes = sorted(set(includes) | {"trail", "jobs"}, key=("trail", "jobs", "rollup").index)
+        if not compact_detail:
+            includes = sorted(set(includes) | {"trail", "jobs"}, key=("trail", "jobs", "rollup").index)
     selected = [{key: value for key, value in issue.items()} for issue in selected]
     _carry_failures(selected, catalog, trail_end)
     rollup_rows = None
@@ -1385,16 +1386,33 @@ def build_issues(project, pr="current", scope="now", from_time=None, to_time=Non
     for issue in selected:
         issue.pop("_lane_plan", None)
         issue.pop("_inherited", None)
-        if not detail:
+        if not detail or compact_detail:
             # Heavy fields are served only by /api/issues/<id> (the drawer's Raw data box fetches them).
             issue.pop("raw", None)
             issue.pop("jobs", None)
+        if compact_detail:
+            issue.pop("events", None)
     # Per-check run detail stays in the trackers; the issue rows already carry each check's outcome.
+    # The agent-facing default is a current-round summary; historical drill-down is opt-in.
+    compact = not detail and not timed and scope == "now" and run in (None, "")
+    if compact:
+        latest_round = max((row.get("round") or 0 for row in all_rounds
+                            if str(row.get("pr")) == str(current_pr)), default=0)
+        all_rounds = [row for row in all_rounds
+                      if str(row.get("pr")) == str(current_pr) and row.get("round") == latest_round]
+        all_runs = [row for row in all_runs
+                    if str(row.get("pr")) == str(current_pr) and row.get("round") == latest_round][-5:]
+        if not includes:
+            for issue in selected:
+                issue.pop("events", None)
     all_runs = [_light_run(row) for row in all_runs]
     if detail:
         # One issue only: the drawer's Raw data box and agents asking for one id need nothing else.
-        return {"schema_version": 1, "project": project, "pr": display_pr, "issue_id": str(issue_id),
-                "include": includes, "issues": selected}
+        result = {"schema_version": 1, "project": project, "pr": display_pr, "issue_id": str(issue_id),
+                  "include": includes, "issues": selected}
+        if compact_detail:
+            result["next_step"] = "Request one include facet only if a specific evidence gap remains."
+        return result
     return {"schema_version": 1, "project": project, "pr": display_pr, "cycle": current_tracking.get("cycle"),
             **_hotfix_summary(current_tracking),
             "round": display_round, "round_started_at": current_tracking.get("round_started_at"),
@@ -1414,6 +1432,7 @@ def build_issues(project, pr="current", scope="now", from_time=None, to_time=Non
                      "threshold": threshold,
                      "threshold_source": "stored" if threshold is not None else None},
             "include": includes,
+            "next_step": "Select issue IDs from issues, then request issue_id for one issue or observability_task_detail for one task step. Use scope=all for historical round and run lists.",
             **({"rollup": rollup_rows} if rollup_rows is not None else {}),
             "issues": selected}
 
@@ -1428,6 +1447,20 @@ def _light_run(run):
     if not isinstance(run, dict):
         return run
     return {key: value for key, value in run.items() if key not in {"checks", "install_evidence"}}
+
+
+def compact_agent_issue_list(payload):
+    """Project a tracker response into a high-signal agent shortlist."""
+    fields = ("schema_version", "project", "pr", "pull_request", "cycle", "round", "round_started_at",
+              "snapshot_at", "scope", "window", "quiet_excluded", "counts", "gate", "last_fail", "rollup")
+    result = {key: payload[key] for key in fields if key in payload}
+    issue_fields = ("id", "title", "state", "lane", "needs_you", "window_reason")
+    rows = payload.get("issues", [])
+    result["issue_count"] = len(rows)
+    result["issues"] = [{key: issue[key] for key in issue_fields if key in issue} for issue in rows]
+    result["next_step"] = ("Select an issue ID; request one issue summary, then one needed include facet."
+                           if rows else "No issues in this scope.")
+    return result
 
 
 def _carry_failures(selected, catalog, end_at=None):

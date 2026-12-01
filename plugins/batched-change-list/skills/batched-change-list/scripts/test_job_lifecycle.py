@@ -45,6 +45,16 @@ class JobLifecycleTests(unittest.TestCase):
         jobs = [group["codex"]["job"] for group in doc["tracking"]["plan"]["groups"]]
         self.assertEqual([job["exit_code"] for job in jobs], [0, 0])
 
+    def test_identical_finish_receipt_is_idempotent(self):
+        doc = document()
+        transition(doc, "start-job", "fix", "job-a")
+        finish(doc, "fix", "job-a", code=0)
+        finished = dict(doc["tracking"]["plan"]["groups"][0]["codex"]["job"])
+        finish(doc, "fix", "job-a", code=0)
+        self.assertEqual(doc["tracking"]["plan"]["groups"][0]["codex"]["job"], finished)
+        with self.assertRaisesRegex(ValueError, "stale fix completion"):
+            finish(doc, "fix", "job-a", code=1)
+
     def test_stale_lane_plan_cannot_finish_as_passed(self):
         doc = document()
         transition(doc, "start-job", "fix", "job-a")

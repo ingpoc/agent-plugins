@@ -1,6 +1,6 @@
 # Trim (opt-in de-bloat)
 
-Call only when the owner says the list, skill, or BCL process feels bloated — thrash, duplicate paths, or tokens spent without moving a finding. Does **not** replace [Introspect](introspect.md) after Verify.
+Call only when the owner says the list, skill, or BCL process feels bloated — thrash, duplicate paths, or tokens spent without moving a finding. Does **not** replace [Introspect](introspect.md) after Verify. Assessment-only friction (skipped vs invented steps, no Cut yet) is [observe.md](observe.md).
 
 ## Displacement
 
@@ -9,7 +9,7 @@ Replaces ad-hoc “we should clean this up” sessions. Does not add a new `bcl`
 ## Steps
 
 1. Freeze HEAD (`git rev-parse --short HEAD`). All later proof must stay on that revision until a cut lands.
-2. From the last real run (receipt, wall, child thrash, release-check friction), name **one** biggest avoidable cost. List keepable outcomes from that run (verified fixes, passing acceptances, receipts) and **retain them** — a wasteful path does not justify discarding counted work. Exception: if a live child is clearly off-router / thrashing hard with no progress, **stop it immediately**, keep only what already landed, and cut that waste now — do not wait for a doomed path to finish.
+2. Run [observe.md](observe.md) on the last real run (or reuse its receipt): name **one** biggest avoidable cost; list and **retain** keepables. Exception: if a live child is clearly off-router / thrashing hard with no progress, **stop it immediately**, keep only what already landed, and cut that waste now — do not wait for a doomed path to finish.
 3. Cut in order only as far as needed: **delete → simplify → merge → optimize → automate**. Prefer delete. Every add names what it displaces. Do not revert keepable outcomes to “start clean”; cut the path and prove on the next run.
 4. Land the cut with a named acceptance (red then green). Point fix jobs at [implementer-fast-path.md](implementer-fast-path.md).
 5. Two consecutive e2e passes on that **same** revision (lean acceptances + full Collect→report when the defect is workflow-shaped), building on retained outcomes.

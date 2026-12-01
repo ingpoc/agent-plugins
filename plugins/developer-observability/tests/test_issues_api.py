@@ -104,6 +104,65 @@ class IssuesAPITests(unittest.TestCase):
         resolved = next(row for row in result["issues"] if row["id"] == "DO-3")
         self.assertEqual(resolved["state"], "resolved")
 
+    def test_default_payload_is_bounded_and_issue_detail_keeps_history(self):
+        history = [{"round": number, "ended_at": f"2026-11-24T{number:02d}:00:00Z",
+                    "steps": [{"name": "step", "result": "pass", "detail": "x" * 3000}]}
+                   for number in range(1, 50)]
+        runs = [{"id": f"run-{number}", "round": 2, "status": "pass", "checks": {"DO-2": {"state": "fixed"}}}
+                for number in range(100)]
+        self.tracker.write_text(json.dumps(_tracker(121, 2, 1, [
+            {"id": "DO-2", "title": "Blocked", "status": "blocked", "created_at": "2026-11-24T10:00:00Z",
+             "failure_history": [{"at": "2026-11-24T11:00:00Z", "reason": "x" * 5000}]}
+        ], history=history, runs=runs)))
+        compact = build_issues("agent-plugins")
+        self.assertLess(len(json.dumps(compact)), 20_000)
+        self.assertLessEqual(len(compact["runs"]), 5)
+        self.assertLessEqual(len(compact["rounds"]), 1)
+        self.assertNotIn("events", compact["issues"][0])
+        self.assertIn("next_step", compact)
+        detail = build_issues("agent-plugins", issue_id="DO-2")
+        self.assertIn("events", detail["issues"][0])
+
+        compact_detail = build_issues("agent-plugins", issue_id="DO-2", compact_detail=True)
+        self.assertEqual(compact_detail["include"], [])
+        self.assertIn("next_step", compact_detail)
+        for field in ("raw", "jobs", "events", "trail", "jobs_usage"):
+            self.assertNotIn(field, compact_detail["issues"][0])
+        trail = build_issues("agent-plugins", issue_id="DO-2", include="trail", compact_detail=True)
+        self.assertIn("trail", trail["issues"][0])
+        self.assertNotIn("jobs_usage", trail["issues"][0])
+
+    def test_agent_tool_uses_compact_list_and_issue_followups(self):
+        response = tool_payload("observability_issues", {"project_id": "agent-plugins"})
+        summary = response.structured_content
+        self.assertEqual(summary["issue_count"], 3)
+        self.assertEqual(len(summary["issues"]), 3)
+        self.assertNotIn("runs", summary)
+        self.assertNotIn("lists", summary)
+        self.assertTrue(all(set(issue) <= {"id", "title", "state", "lane", "needs_you", "window_reason"}
+                            for issue in summary["issues"]))
+        aggregate = tool_payload("observability_issues", {
+            "project_id": "agent-plugins", "include": ["rollup"]
+        }).structured_content
+        self.assertIn("rollup", aggregate)
+        self.assertNotIn("runs", aggregate)
+
+        history = tool_payload("observability_issues", {
+            "project_id": "agent-plugins", "scope": "all"
+        }).structured_content
+        self.assertIn("runs", history)
+        self.assertGreater(len(history["rounds"]), 1)
+
+        detail = tool_payload("observability_issues", {"project_id": "agent-plugins", "issue_id": "DO-2"}).structured_content
+        self.assertEqual(detail["include"], [])
+        self.assertNotIn("raw", detail["issues"][0])
+        self.assertNotIn("events", detail["issues"][0])
+        facet = tool_payload("observability_issues", {
+            "project_id": "agent-plugins", "issue_id": "DO-2", "include": ["jobs"]
+        }).structured_content
+        self.assertIn("jobs_usage", facet["issues"][0])
+        self.assertNotIn("raw", facet["issues"][0])
+
     def test_get_api_and_shared_scopes_return_same_issue_ids(self):
         via_http = issues_payload({"project": ["agent-plugins"], "pr": ["current"], "scope": ["all"]})
         via_tool_model = build_issues("agent-plugins", scope="all")
@@ -160,7 +219,7 @@ class IssuesAPITests(unittest.TestCase):
             {"id": "OPEN-1", "title": "Still open", "status": "untested",
              "created_at": "2026-11-25T09:30:00Z"},
         ], history=[{"round": 1, "ended_at": "2026-11-25T11:00:00Z"}])))
-        result = build_issues("agent-plugins")
+        result = build_issues("agent-plugins", scope="all")
         last = result.get("last_fail")
         issues = {row["id"]: row for row in result["issues"]}
         self.assertEqual(issues["DO-23"]["state"], "resolved")
@@ -347,7 +406,7 @@ class CascadeAndAccuracyTests(unittest.TestCase):
                          sum(issue.get("window_reason") == "reoccurred" for issue in result["issues"]))
 
     def test_p1_origin_and_regression_follow_the_tracker(self):
-        result = build_issues("agent-plugins")
+        result = build_issues("agent-plugins", scope="all")
         issues = {row["id"]: row for row in result["issues"]}
         do4 = issues["DO-4"]
         self.assertEqual(do4["status_raw"], "failing")
@@ -486,7 +545,7 @@ class CascadeAndAccuracyTests(unittest.TestCase):
         self.assertTrue(all(issue["state"] == "regressed" for issue in filtered["issues"]))
 
     def test_p1b_first_seen_is_earliest_across_prs_and_timeline_is_sorted(self):
-        result = build_issues("agent-plugins")
+        result = build_issues("agent-plugins", scope="all")
         do4 = next(row for row in result["issues"] if row["id"] == "DO-4")
         stamp = do4["first_seen"]["at"]
         from backend.issue_state import instant
@@ -519,7 +578,7 @@ class CascadeAndAccuracyTests(unittest.TestCase):
         self.assertIsNone(do12.get("last_seen_at"))
 
     def test_p2c_live_rounds_and_runs_follow_the_source_pr(self):
-        result = build_issues("agent-plugins")
+        result = build_issues("agent-plugins", scope="all")
         rounds = result["rounds"]
         live = [row for row in rounds if row.get("live")]
         self.assertTrue(all(str(row.get("pr")) == "121" for row in live), live)

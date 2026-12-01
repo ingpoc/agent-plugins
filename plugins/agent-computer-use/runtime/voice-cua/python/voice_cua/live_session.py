@@ -2500,11 +2500,14 @@ class LiveSession:
         if self._stop.is_set():
             return
         if self._audio and self._audio.has_playback():
-            threading.Timer(0.12, self._publish_listening_when_idle).start()
+            timer = threading.Timer(0.12, self._publish_listening_when_idle)
+            timer.daemon = True
+            timer.start()
             return
         if self._pending_calls or self._inflight_tools:
             return
-        hide_agent_cursor()
+        # Never block the response path on CUA cursor dismiss (connect/recovery can take seconds).
+        threading.Thread(target=hide_agent_cursor, name="hide-agent-cursor", daemon=True).start()
         island_publish("listening", title="Listening", detail="")
 
     def _send_response_create(self, *, request_id: str = "") -> None:

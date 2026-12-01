@@ -1265,17 +1265,26 @@ def job_transition(document, operation):
         job_id, exit_code = operation.get("job_id"), operation.get("exit_code")
         if not isinstance(job_id, str) or type(exit_code) is not int:
             raise ValueError("job completion requires a job id and integer exit code")
+        pending = []
         for group in groups:
             job = (group.get("codex") or {}).get("job")
+            # Same receipt already recorded (batch landed, snapshot retry re-sent finish).
+            if (isinstance(job, dict) and job.get("id") == job_id and job.get("phase") == phase
+                    and job.get("cycle") == cycle and job.get("round") == round_number
+                    and job.get("exit_code") == exit_code):
+                continue
             if (not isinstance(job, dict) or job.get("id") != job_id or job.get("phase") != phase
                     or job.get("cycle") != cycle or job.get("round") != round_number
                     or job.get("plan_sha256") != operation.get("plan_sha256")
                     or job.get("lane_sha256") != lane_candidate_sha256(group, cycle, round_number)
                     or group.get("status") == "blocked" or "exit_code" in job):
                 raise ValueError(f"stale {phase} completion for lane {group['id']}")
+            pending.append(group)
+        if not pending:
+            return
         reply = operation.get("reply")
         verdict, must_fix = parse_review_reply(reply) if phase in LANE["review_phases"] else (None, None)
-        for group in groups:
+        for group in pending:
             codex = group.setdefault("codex", {})
             job = codex.get("job")
             job.update(exit_code=exit_code, finished_at=stamp)

@@ -113,12 +113,16 @@ class LaneStateTests(unittest.TestCase):
             return 0
         process.wait.side_effect = wait
         process.poll.side_effect = lambda: 0 if waits["n"] >= 2 else None
-        conflict = RuntimeError("live tracker changed during snapshot; retry")
+        # Exception instances (not callables): mock returns callables from a side_effect
+        # list without invoking them, which would fake a successful snapshot.
+        snaps = [None, None, *[RuntimeError("live tracker changed during snapshot; retry")
+                               for _ in range(5)], None]
         output = SimpleNamespace(returncode=0, stderr="", stdout="")
         with patch.object(test_bcl.bcl_entrypoint.subprocess, "Popen", return_value=process), \
              patch.object(test_bcl.bcl_entrypoint, "_group_pids", return_value=set()), \
              patch.object(test_bcl.bcl_entrypoint.subprocess, "run", return_value=output), \
-             patch.object(test_bcl.bcl_entrypoint.live_state, "snapshot", side_effect=[None, None, conflict, conflict, conflict, None]) as snapshot, \
+             patch.object(test_bcl.bcl_entrypoint.live_state, "snapshot",
+                          side_effect=snaps) as snapshot, \
              patch.object(test_bcl.bcl_entrypoint.time, "sleep"), \
              patch.object(test_bcl.bcl_entrypoint.time, "monotonic", side_effect=lambda: clock["t"]), \
              patch.object(test_bcl.bcl_entrypoint, "_utc_now", side_effect=["2026-11-18T09:00:00Z",
@@ -127,7 +131,8 @@ class LaneStateTests(unittest.TestCase):
             result = test_bcl.bcl_entrypoint._run_job({}, self.live, Path("report"), Path("base"),
                 [self.lane()], "fix", ["ISSUE-01"], ["python3", "check.py"])
         self.assertEqual(result, 1)  # The mocked write path never records the finish receipt.
-        self.assertEqual(snapshot.call_count, 6)
+        # start + attach succeed; heartbeat burns five snapshot retries; finish snapshots once.
+        self.assertEqual(snapshot.call_count, 8)
         process.terminate.assert_not_called()
         self.assertIn("heartbeat write failed; will retry", errors.getvalue())
 

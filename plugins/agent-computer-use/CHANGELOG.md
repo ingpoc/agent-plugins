@@ -1,3 +1,11 @@
+## 0.2.166
+
+- Cursor dismiss after a reply no longer blocks the next typed turn: CUA connect/recovery runs off the response path (fixes CI turn-reply timeouts when CUAService is absent).
+
+## 0.2.165
+
+- Shell tools use `/bin/bash` when `/bin/zsh` is missing so Linux CI can run `shell_run` (exit code and output).
+
 ## 0.2.163
 
 - Grok Bot subagents now appear on the Dynamic Island as running, done, or stopped with a reason, from official SubagentStart and SubagentStop hooks. The hook reads no credentials. To enable it, merge the shipped hooks/grok-hooks.json into ~/.grok/hooks; install does not overwrite your hooks (ACU-20).
