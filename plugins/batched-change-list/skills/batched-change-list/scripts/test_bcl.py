@@ -1694,6 +1694,20 @@ elif args[:2] != ['pr', 'edit']:
         self.assertEqual(check_gate_count.verified_gate_count(after)[0], counted)
         self.assertGreaterEqual(counted, before)
 
+    def test_bcl203_stop_verify_releases_installing_lanes(self):
+        live, command = self._lane_ready()
+        document = json.loads(live.read_text())
+        group = document["tracking"]["plan"]["groups"][0]
+        group.update(status="installing", phase="install")
+        live.write_text(json.dumps(document)); self.data.write_text(json.dumps(document))
+        stopped = self.call_without_viewer("stop-verify", "--reason", "recover install markers")
+        self.assertEqual(stopped.returncode, 0, stopped.stderr[-300:])
+        after = json.loads(live.read_text())
+        lane = after["tracking"]["plan"]["groups"][0]
+        self.assertNotEqual(lane.get("status"), "installing")
+        self.assertEqual(after["tracking"]["verification_run"]["status"], "complete")
+        self.assertTrue(after["tracking"]["verification_run"].get("stopped"))
+
     def test_stop_verify_leaves_finished_verdicts_alone(self):
         live, command = self._lane_ready()
         document = json.loads(live.read_text())
