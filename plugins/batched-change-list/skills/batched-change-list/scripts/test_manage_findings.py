@@ -441,6 +441,58 @@ class ManageFindingsTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('dependency cycle', result.stderr)
 
+    def test_bcl196_start_job_refuses_unverified_deps_and_scopes_later_writes(self):
+        ops, page = self.root / 'bcl196.json', self.root / 'bcl196.html'
+        def apply(*rows):
+            ops.write_text(json.dumps(rows))
+            return self.cli('batch', self.data, ops, '--render', page)
+        entry = {'id': 'ISSUE-03', 'title': 'Unrelated lane', 'source': 'Agent reported',
+                 'status': 'untested', 'observed': 'Independent work.', 'recommendation': 'Keep moving.'}
+        plan = {'round': 1, 'groups': [
+            {'id': 'DEP', 'finding_ids': ['ISSUE-01'], 'depends_on': [], 'status': 'planned', 'phase': 'fix'},
+            {'id': 'CHILD', 'finding_ids': ['ISSUE-02'], 'depends_on': ['DEP'], 'status': 'planned', 'phase': 'fix'},
+            {'id': 'OTHER', 'finding_ids': ['ISSUE-03'], 'depends_on': [], 'status': 'planned', 'phase': 'fix'},
+        ]}
+        self.assertEqual(apply({'action': 'add', 'entry': entry}, {'action': 'set-plan', 'plan': plan}).returncode, 0, ops.read_text())
+        document = json.loads(self.data.read_text())
+        plan_sha = manage_findings.plan_candidate_sha256(document['tracking']['plan'])
+        with self.assertRaisesRegex(ValueError, 'must wait for verified dependencies'):
+            manage_findings.job_transition(document, {
+                'action': 'start-job', 'phase': 'fix', 'ids': ['ISSUE-02'], 'cycle': 1, 'round': 1,
+                'timestamp': '2026-11-29T12:00:00Z',
+                'job': {'id': 'job-child', 'plan_sha256': plan_sha, 'model': 'x'}})
+        child = next(group for group in document['tracking']['plan']['groups'] if group['id'] == 'CHILD')
+        other = next(group for group in document['tracking']['plan']['groups'] if group['id'] == 'OTHER')
+        child.update(status='review', phase='review',
+                     codex={'fix_status': 'passed', 'review_status': 'passed',
+                            'job': {'id': 'j2', 'phase': 'review', 'exit_code': 0}})
+        other.update(status='review', phase='review',
+                     codex={'fix_status': 'passed', 'review_status': 'passed',
+                            'job': {'id': 'j3', 'phase': 'review', 'exit_code': 0}})
+        stages = document['tracking'].setdefault('stages_reached', [])
+        for stage in ('plan_fix', 'review'):
+            if stage not in stages:
+                stages.append(stage)
+        document['tracking']['workflow'] = {
+            'stage': 'review', 'updated_at': '2026-11-29T12:00:00Z',
+            'now': '2026-11-29T12:00:00Z — Review reached'}
+        self.data.write_text(json.dumps(document))
+        allowed = apply({'action': 'update-plan-group', 'id': 'OTHER', 'patch': {'worktree': '/tmp/other'}})
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+        saved = json.loads(self.data.read_text())
+        self.assertEqual(saved['tracking']['plan']['groups'][2]['worktree'], '/tmp/other')
+        manage_findings.validate_dependencies(
+            saved['tracking']['plan']['groups'], saved['findings'], saved['tracking'],
+            scope_ids={'OTHER'})
+        with self.assertRaisesRegex(ValueError, 'must wait for verified dependencies'):
+            manage_findings.validate_dependencies(
+                saved['tracking']['plan']['groups'], saved['findings'], saved['tracking'],
+                scope_ids={'CHILD'})
+        blocked = apply({'action': 'set-activity', 'stage': 'install', 'ids': ['ISSUE-02'],
+                         'now': 'install dependent', 'reopen': True})
+        self.assertNotEqual(blocked.returncode, 0)
+        self.assertIn('must wait for verified dependencies', blocked.stderr)
+
     def test_activity_rejects_unplanned_or_parked_findings(self):
         ops, page = self.root / 'eligible.json', self.root / 'eligible.html'
         def apply(*rows):

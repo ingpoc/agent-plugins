@@ -1,6 +1,6 @@
 ---
 name: batched-change-list
-description: Use when collecting findings one at a time, managing build-install-test fix cycles, handling PR rollover or merging, or view the change-list page.
+description: Use when collecting findings one at a time, build-install-test fix cycles, handling PR rollover or merging, view the change-list page, or measured BCL trim.
 ---
 # Batched change list
 
@@ -14,15 +14,15 @@ description: Use when collecting findings one at a time, managing build-install-
 
 | Step | When | Load | Run |
 |---|---|---|---|
-| Collect | New list or feedback | `references/collect.md` | `bcl start` |
-| Plan & fix | After owner approval or gate loop-back | `references/plan-fix.md` | `bcl plan`, `bcl job --phase fix` |
+| Collect | New list or feedback | `references/collect.md` | `bcl status --open` |
+| Plan & fix | After owner approval or gate loop-back | `references/plan-fix.md`, `references/implementer-fast-path.md` | `bcl plan`, `bcl job --phase fix` |
 | Install & verify | After review and the pre-push suite | `references/verify.md` | `bcl verify --install` |
 | Ship & closeout | When the gate is met | `references/report-rollover.md` | `bcl report`, `bcl closeout` |
 
 | When | Load |
 |---|---|
 | Before a release or after shipping | `references/release.md` |
-| Optional workflow review after Verify or merge | `references/introspect.md` |
+| After Verify/merge; owner says bloated | `references/introspect.md`, `references/trim.md` |
 | Recovery | `references/tracker.md` |
 | Required proof before install or ship | `references/review.md`, `references/install.md`, `references/gate.md` |
 | Viewer use | `references/viewer.md` |

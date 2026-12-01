@@ -247,6 +247,35 @@ class InventoryTests(unittest.TestCase):
             self.assertNotEqual(denied.returncode, 0)
             self.assertIn("unittest load collected zero tests", denied.stderr)
 
+    def test_imported_test_base_is_in_inventory_and_runs_inherited_cases(self) -> None:
+        with self._tmp() as root:
+            base = root / "plugins" / "demo" / "tests" / "shared_base.py"
+            sample = root / "plugins" / "demo" / "tests" / "test_inherited.py"
+            sample.parent.mkdir(parents=True)
+            base.write_text(
+                "import unittest\n"
+                "class SharedBase(unittest.TestCase):\n"
+                "    def test_inherited_case(self): print('INHERITED_CASE_RAN')\n",
+                encoding="utf-8",
+            )
+            sample.write_text(
+                "from shared_base import SharedBase\n"
+                "class TestInherited(SharedBase):\n"
+                "    pass\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(check_inventory.python_test_files(root), [sample])
+            self.assertEqual(check_inventory.script_files(root), [])
+            allow = root / "empty.json"
+            allow.write_text(
+                json.dumps({"version": 1, "unittest_skips": [], "harness_skips": []}),
+                encoding="utf-8",
+            )
+            run = self._run(allow, sample)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn("INHERITED_CASE_RAN", run.stdout)
+            self.assertIn("Ran 2 tests", run.stderr)
+
     def test_repo_live_scripts_stay_out_of_unittest_runs(self) -> None:
         rels = {
             run.path.relative_to(ROOT).as_posix() for run in check_inventory.python_runs(ROOT)
@@ -362,7 +391,23 @@ class InventoryTests(unittest.TestCase):
         suites = {s.path: s.requires for s in check_inventory.integration_suites(ROOT)}
         self.assertIn("macOS CUAService", suites[live])
 
-    def _run(self, allowlist: Path, sample: Path) -> subprocess.CompletedProcess[str]:
+    def test_strict_shards_run_every_case_once(self) -> None:
+        with self._tmp() as root:
+            sample = root / "test_sample.py"
+            sample.write_text("import unittest\nclass T(unittest.TestCase):\n" + "".join(
+                f"    def test_{name}(self): print(self._testMethodName)\n" for name in "abcde"
+            ), encoding="utf-8")
+            empty = root / "empty.json"
+            empty.write_text(json.dumps({"version": 1, "unittest_skips": [], "harness_skips": []}),
+                             encoding="utf-8")
+            actual = []
+            for index in range(4):
+                run = self._run(empty, sample, "--shard", str(index), "4")
+                self.assertEqual(run.returncode, 0, run.stderr)
+                actual.extend(run.stdout.splitlines())
+            self.assertCountEqual(actual, [f"test_{name}" for name in "abcde"])
+
+    def _run(self, allowlist: Path, sample: Path, *options: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [
                 sys.executable,
@@ -370,6 +415,7 @@ class InventoryTests(unittest.TestCase):
                 "--allowlist",
                 str(allowlist),
                 "-q",
+                *options,
                 "module",
                 str(sample),
             ],
