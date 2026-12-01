@@ -1,0 +1,162 @@
+{
+  "title": "BCL fast checks, verified lane fixes, and opt-in trim",
+  "tracking": {
+    "pull_request": {
+      "label": "PR #29",
+      "url": "https://github.com/ingpoc/agent-plugins/pull/29",
+      "opened_at": "2026-12-01T04:49:00Z"
+    },
+    "worktree": "bcl-fast-checks",
+    "verification_history": [],
+    "workflow": {
+      "stage": "report_rollover",
+      "updated_at": "2026-12-01T05:40:00Z",
+      "now": "2026-12-01T05:40:00Z \u2014 Ready to merge PR #29"
+    },
+    "stages_reached": [
+      "collect",
+      "plan_fix",
+      "review",
+      "install",
+      "verify",
+      "gate",
+      "report_rollover"
+    ],
+    "round": 1,
+    "cycle": 1
+  },
+  "findings": [
+    {
+      "id": "BCL-201",
+      "title": "Find inherited unittest cases in the check inventory",
+      "summary": "Check inventory missed inherited TestCase bases.",
+      "impact": "BCL runtime correctness on the fast-checks branch.",
+      "recommendation": "Keep the landed fix; do not reopen unless a regress appears.",
+      "done_when": "Inventory discovers inherited unittest TestCase bases.",
+      "observed": "Measured on 33520dd5 with two consecutive e2e passes; trim landed afterward.",
+      "priority": "high",
+      "source": "Agent reported",
+      "status": "verified_fixed",
+      "verification": "Verified on 3e2614d7: Inventory discovers inherited unittest TestCase bases.",
+      "details": {
+        "acceptance": "Inventory discovers inherited unittest TestCase bases.",
+        "commit": "3e2614d7",
+        "proof": "Two consecutive acceptances + fullflows on 33520dd5; leftover review NO_WORTHWHILE_CHANGE."
+      },
+      "verification_refs": [
+        "Two consecutive e2e passes on 33520dd5 retained this fix (3e2614d7).",
+        "Leftover review VERDICT: NO_WORTHWHILE_CHANGE on 33520dd5."
+      ]
+    },
+    {
+      "id": "BCL-196",
+      "title": "Refuse dependent fix jobs until prerequisites are verified",
+      "summary": "Dependent fix jobs could start before prereqs were verified.",
+      "impact": "BCL runtime correctness on the fast-checks branch.",
+      "recommendation": "Keep the landed fix; do not reopen unless a regress appears.",
+      "done_when": "Dependent fix jobs are refused until prerequisites are verified.",
+      "observed": "Measured on 33520dd5 with two consecutive e2e passes; trim landed afterward.",
+      "priority": "high",
+      "source": "Agent reported",
+      "status": "verified_fixed",
+      "verification": "Verified on db56189f: Dependent fix jobs are refused until prerequisites are verified.",
+      "details": {
+        "acceptance": "Dependent fix jobs are refused until prerequisites are verified.",
+        "commit": "db56189f",
+        "proof": "Two consecutive acceptances + fullflows on 33520dd5; leftover review NO_WORTHWHILE_CHANGE."
+      },
+      "verification_refs": [
+        "Two consecutive e2e passes on 33520dd5 retained this fix (db56189f).",
+        "Leftover review VERDICT: NO_WORTHWHILE_CHANGE on 33520dd5."
+      ]
+    },
+    {
+      "id": "BCL-203",
+      "title": "Release interrupted install markers when verification stops",
+      "summary": "Stop-verify left installing markers stuck.",
+      "impact": "BCL runtime correctness on the fast-checks branch.",
+      "recommendation": "Keep the landed fix; do not reopen unless a regress appears.",
+      "done_when": "Interrupted install markers release when verification stops.",
+      "observed": "Measured on 33520dd5 with two consecutive e2e passes; trim landed afterward.",
+      "priority": "high",
+      "source": "Agent reported",
+      "status": "verified_fixed",
+      "verification": "Verified on 4595bfa0: Interrupted install markers release when verification stops.",
+      "details": {
+        "acceptance": "Interrupted install markers release when verification stops.",
+        "commit": "4595bfa0",
+        "proof": "Two consecutive acceptances + fullflows on 33520dd5; leftover review NO_WORTHWHILE_CHANGE."
+      },
+      "verification_refs": [
+        "Two consecutive e2e passes on 33520dd5 retained this fix (4595bfa0).",
+        "Leftover review VERDICT: NO_WORTHWHILE_CHANGE on 33520dd5."
+      ]
+    },
+    {
+      "id": "BCL-198",
+      "title": "Stop borrowing implementer identity as job session",
+      "summary": "Job session borrowed implementer identity.",
+      "impact": "BCL runtime correctness on the fast-checks branch.",
+      "recommendation": "Keep the landed fix; do not reopen unless a regress appears.",
+      "done_when": "Job session identity is distinct from the implementer.",
+      "observed": "Measured on 33520dd5 with two consecutive e2e passes; trim landed afterward.",
+      "priority": "high",
+      "source": "Agent reported",
+      "status": "verified_fixed",
+      "verification": "Verified on 0537ec40: Job session identity is distinct from the implementer.",
+      "details": {
+        "acceptance": "Job session identity is distinct from the implementer.",
+        "commit": "0537ec40",
+        "proof": "Two consecutive acceptances + fullflows on 33520dd5; leftover review NO_WORTHWHILE_CHANGE."
+      },
+      "verification_refs": [
+        "Two consecutive e2e passes on 33520dd5 retained this fix (0537ec40).",
+        "Leftover review VERDICT: NO_WORTHWHILE_CHANGE on 33520dd5."
+      ]
+    },
+    {
+      "id": "BCL-load-reason",
+      "title": "Allow verify load overrides without failed-lane reruns",
+      "summary": "verify load_override clashed with failed-lane --reason.",
+      "impact": "BCL runtime correctness on the fast-checks branch.",
+      "recommendation": "Keep the landed fix; do not reopen unless a regress appears.",
+      "done_when": "Load overrides record reason without forcing failed-lane reruns.",
+      "observed": "Measured on 33520dd5 with two consecutive e2e passes; trim landed afterward.",
+      "priority": "high",
+      "source": "Agent reported",
+      "status": "verified_fixed",
+      "verification": "Verified on 33520dd5: Load overrides record reason without forcing failed-lane reruns.",
+      "details": {
+        "acceptance": "Load overrides record reason without forcing failed-lane reruns.",
+        "commit": "33520dd5",
+        "proof": "Two consecutive acceptances + fullflows on 33520dd5; leftover review NO_WORTHWHILE_CHANGE."
+      },
+      "verification_refs": [
+        "Two consecutive e2e passes on 33520dd5 retained this fix (33520dd5).",
+        "Leftover review VERDICT: NO_WORTHWHILE_CHANGE on 33520dd5."
+      ]
+    },
+    {
+      "id": "BCL-trim",
+      "title": "Opt-in measured trim for BCL process thrash",
+      "summary": "No owner-triggered trim path for process waste.",
+      "impact": "BCL runtime correctness on the fast-checks branch.",
+      "recommendation": "Keep the landed fix; do not reopen unless a regress appears.",
+      "done_when": "Owner-triggered trim retains keepables, stops live thrash, and requires two same-rev proofs.",
+      "observed": "Measured on 33520dd5 with two consecutive e2e passes; trim landed afterward.",
+      "priority": "high",
+      "source": "Agent reported",
+      "status": "verified_fixed",
+      "verification": "Verified on 074c71bd: Owner-triggered trim retains keepables, stops live thrash, and requires two same-rev proofs.",
+      "details": {
+        "acceptance": "Owner-triggered trim retains keepables, stops live thrash, and requires two same-rev proofs.",
+        "commit": "074c71bd",
+        "proof": "Two consecutive acceptances + fullflows on 33520dd5; leftover review NO_WORTHWHILE_CHANGE."
+      },
+      "verification_refs": [
+        "Two consecutive e2e passes on 33520dd5 retained this fix (074c71bd).",
+        "Leftover review VERDICT: NO_WORTHWHILE_CHANGE on 33520dd5."
+      ]
+    }
+  ]
+}
