@@ -195,6 +195,7 @@ class TypedTurnReplayTests(unittest.TestCase):
         with patch("voice_cua.workflow_store.begin_engagement"), \
                 patch("voice_cua.tools.note_user_turn"), \
                 patch("voice_cua.live_session.island_publish"), \
+                patch("voice_cua.live_session.hide_agent_cursor"), \
                 patch("voice_cua.live_session.dispatch", side_effect=fake_result), \
                 patch("voice_cua.live_session.plugin_island.tool_started"), \
                 patch("voice_cua.live_session.plugin_island.island_app", side_effect=lambda _name, app: app), \
@@ -388,6 +389,7 @@ class TypedTurnReplayTests(unittest.TestCase):
         with patch("voice_cua.workflow_store.begin_engagement"), \
                 patch("voice_cua.tools.note_user_turn"), \
                 patch("voice_cua.live_session.island_publish"), \
+                patch("voice_cua.live_session.hide_agent_cursor"), \
                 patch.object(activity_log, "_append_row", side_effect=rows.append), \
                 patch("builtins.print"):
             story_thread, story_result, _story_request = self._start_turn(session, self.STORY)
@@ -440,6 +442,7 @@ class TypedTurnReplayTests(unittest.TestCase):
         with patch("voice_cua.workflow_store.begin_engagement"), \
                 patch("voice_cua.tools.note_user_turn"), \
                 patch("voice_cua.live_session.island_publish"), \
+                patch("voice_cua.live_session.hide_agent_cursor"), \
                 patch("builtins.print"):
             story_thread, story_result, _story_request = self._start_turn(session, self.STORY)
             self._response_created(session, provider, "completed-tool-delegation", "completed-tool-response")
@@ -490,6 +493,7 @@ class TypedTurnReplayTests(unittest.TestCase):
         with patch("voice_cua.workflow_store.begin_engagement"), \
                 patch("voice_cua.tools.note_user_turn"), \
                 patch("voice_cua.island_facade.island_publish"), \
+                patch("voice_cua.live_session.hide_agent_cursor"), \
                 patch.object(providers, "log_event", side_effect=lambda kind, **fields:
                              rows.append({"kind": kind, **fields}) if kind == "assistant_reply" else None), \
                 patch("builtins.print"):
@@ -548,6 +552,7 @@ class TypedTurnReplayTests(unittest.TestCase):
         with patch("voice_cua.workflow_store.begin_engagement"), \
                 patch("voice_cua.tools.note_user_turn"), \
                 patch("voice_cua.live_session.island_publish"), \
+                patch("voice_cua.live_session.hide_agent_cursor"), \
                 patch.object(activity_log, "_append_row", side_effect=rows.append), \
                 patch("builtins.print"):
             story_thread, story_result, _story_request = self._start_turn(session, self.STORY)
@@ -603,6 +608,7 @@ class TypedTurnReplayTests(unittest.TestCase):
         with patch("voice_cua.workflow_store.begin_engagement"), \
                 patch("voice_cua.tools.note_user_turn"), \
                 patch("voice_cua.live_session.island_publish"), \
+                patch("voice_cua.live_session.hide_agent_cursor"), \
                 patch.object(activity_log, "_append_row"), patch("builtins.print"):
             thread, result, request_id = self._start_turn(session, "Tell me what this turn is about.")
             session._on_message(None, json.dumps({"type": "response.created", "response": {"id": "typed-live-response"}}))
@@ -624,6 +630,7 @@ class TypedTurnReplayTests(unittest.TestCase):
         with patch("voice_cua.workflow_store.begin_engagement"), \
                 patch("voice_cua.tools.note_user_turn"), \
                 patch("voice_cua.live_session.island_publish"), \
+                patch("voice_cua.live_session.hide_agent_cursor"), \
                 patch.object(activity_log, "_append_row"), patch("builtins.print"):
             first_thread, first_result, _ = self._start_turn(session, "First typed turn")
             session._on_message(None, json.dumps({"type": "response.created", "response": {"id": "old-live-response"}}))
@@ -672,7 +679,8 @@ class TypedTurnReplayTests(unittest.TestCase):
             "response_id": "spoken-live-response", "item_id": "spoken-live-item", "delta": "QQ=="})
         self.assertEqual(audio_event["response"]["metadata"]["voice_cua_request_id"],
                          spoken_request_id)
-        with patch("voice_cua.live_session.island_publish"), patch.object(activity_log, "_append_row"):
+        with patch("voice_cua.live_session.island_publish"), \
+                patch("voice_cua.live_session.hide_agent_cursor"), patch.object(activity_log, "_append_row"):
             session._dispatch_event(audio_event)
         self.assertEqual(session._audio.received, ["QQ=="])
         provider.heard.clear()

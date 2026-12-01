@@ -1,3 +1,7 @@
+## 0.2.166
+
+- Cursor dismiss after a reply no longer blocks the next typed turn: CUA connect/recovery runs off the response path (fixes CI turn-reply timeouts when CUAService is absent).
+
 ## 0.2.165
 
 - Shell tools use `/bin/bash` when `/bin/zsh` is missing so Linux CI can run `shell_run` (exit code and output).
