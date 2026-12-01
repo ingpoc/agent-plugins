@@ -1166,7 +1166,9 @@ def render(data, base, inventory_override=None, now=None, viewer=None):
                 (parse_instant(workflow.get("updated_at")) if workflow else None))
     if workflow and reported is None:
         raise ValueError("tracking.workflow.updated_at must be an ISO 8601 timestamp")
-    reference = now or datetime.now(timezone.utc)
+    # Frozen docs (no --now/--live): anchor relative time to reported so triage HTML is
+    # byte-stable. Live/viewer passes an explicit now.
+    reference = now or reported or datetime.now(timezone.utc)
     if reference is not None and reference.tzinfo is None:
         raise ValueError("now must include a timezone")
     render_now = reference

@@ -1217,7 +1217,7 @@ def check_triage_renders() -> list[str]:
                 errors.append(f"{data.relative_to(ROOT)}: render.py failed: {(proc.stderr or proc.stdout).strip()[-300:]}")
             elif fresh.read_bytes() != report.read_bytes():
                 errors.append(f"{report.relative_to(ROOT)}: differs from a fresh render of {data.name}; "
-                              "regenerate with render.py (no hand edits)")
+                              "regenerate with render.py (no --live; no hand edits)")
     return errors
 
 
