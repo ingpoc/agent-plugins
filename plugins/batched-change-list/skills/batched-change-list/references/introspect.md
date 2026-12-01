@@ -1,6 +1,6 @@
 # Introspect
 
-When a round warrants a workflow review after Verify, review every step performed, including successes and orchestration: each group's coding-CLI write and review, parallel group count, polling, rework, tests, install, and verify. Record uneventful steps under `none`.
+When a round warrants a workflow review after Verify, review every step performed, including successes and orchestration: each group's coding-CLI write and review, parallel group count, polling, rework, tests, install, and verify. Record uneventful steps under `none`. If the owner says the process itself is bloated, use [trim.md](trim.md) instead of stretching this pass.
 
 Start from the recorded run with `bcl introspect --draft SECTIONS.json`. This writes an editable file only; it does not record Introspect or change the live tracker. Review the performed steps and all four sections, add evidence-backed items or move reviewed no-change steps into `none`, then edit the file. The draft keeps `none` empty and uses conservative section reasons so it cannot be saved unchanged. `steps` includes the current plan groups and reached stages, including each group's write/review, the parallel count, and every stored `verify.command` when Verify was reached. Add observed polling, rework, and other details to `steps`.
 
