@@ -1672,6 +1672,18 @@ elif args[:2] != ['pr', 'edit']:
             self.assertIn("machine load", result.stderr)
         self.assertEqual(json.loads(live.read_text())["tracking"]["verification_run"]["checks"]["ISSUE-01"]["state"], "pending")
 
+    def test_verify_machine_load_force_reason_does_not_look_like_failed_lane_rerun(self):
+        # Measured e2e waste: --force --reason for BCL_MAX_LOAD was rejected as a failed-lane rerun.
+        live, command = self._lane_ready()
+        with patch.dict(self.env, {"BCL_MAX_LOAD": "-1"}):
+            result = self.call_without_viewer(
+                "verify", "--ids", "ISSUE-01", "--then", command,
+                "--force", "--reason", "measured e2e under load")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("reruns a failed lane", result.stderr)
+        overrides = json.loads(live.read_text())["tracking"].get("machine_load_overrides") or []
+        self.assertTrue(overrides)
+
     def test_stopped_run_keeps_verified_issues_counted(self):
         live, command = self._lane_ready()
         document = json.loads(live.read_text())

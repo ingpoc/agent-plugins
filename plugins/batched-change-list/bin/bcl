@@ -2028,7 +2028,8 @@ def _main():
             if not groups or not set(ids).issubset(covered):
                 parser.error("verify requires IDs covered by the current plan")
             failed_lanes = [g['id'] for g in groups if g.get('status') == 'failed']
-            if args.reason and not failed_lanes:
+            # --force --reason for machine-load sets load_override; that is not a failed-lane rerun.
+            if args.reason and not failed_lanes and not load_override:
                 parser.error("--reason reruns a failed lane's check; none of these lanes failed")
             if failed_lanes and args.reason and not any(g.get('status') in workflow_definition.LANE["groups"]["verify_rerun_excluded"] for g in groups):
                 # Preview only: the rerun is written in the same batch that starts verify, after
