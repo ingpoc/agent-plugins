@@ -1,8 +1,6 @@
 ---
 name: batched-change-list
-description: >-
-  Use when handling findings one at a time, build-install-test cycles, PR
-  rollover or merge, the change-list page, or a measured BCL trim.
+description: Use when collecting findings one at a time, build-install-test fix cycles, handling PR rollover or merging, view the change-list page, or measured BCL trim.
 ---
 # Batched change list
 
@@ -15,16 +13,16 @@ description: >-
 - A repo's viewer keeps its first port, so one bookmark shows the newest list; a taken port fails, never moves.
 
 | Step | When | Load | Run |
-| --- | --- | --- | --- |
+|---|---|---|---|
 | Collect | New list or feedback | `references/collect.md` | `bcl status --open` |
 | Plan & fix | After owner approval or gate loop-back | `references/plan-fix.md`, `references/implementer-fast-path.md` | `bcl plan`, `bcl job --phase fix` |
 | Install & verify | After review and the pre-push suite | `references/verify.md` | `bcl verify --install` |
 | Ship & closeout | When the gate is met | `references/report-rollover.md` | `bcl report`, `bcl closeout` |
 
 | When | Load |
-| --- | --- |
+|---|---|
 | Before a release or after shipping | `references/release.md` |
-| After Verify/merge review; owner says bloated | `references/introspect.md`, `references/trim.md` |
+| After Verify/merge; owner says bloated | `references/introspect.md`, `references/trim.md` |
 | Recovery | `references/tracker.md` |
 | Required proof before install or ship | `references/review.md`, `references/install.md`, `references/gate.md` |
 | Viewer use | `references/viewer.md` |
