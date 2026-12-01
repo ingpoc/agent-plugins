@@ -9,7 +9,7 @@ Don't block on human. Decide reversible; ask only risky/ambiguous.
 Guard context. Read deltas, short outputs, no full rereads.
 Idempotent steps. Safe to rerun; no half-done state.
 Small verifiable units. One change, one check, next.
-Every word = token. Fewest high-signal words. Grammar optional.
+Words=tokens. Min words; grammar optional; no extra/dup.
 Live tracker = truth. bcl cmds only; no hand edits, no internals.
 Blast radius. Check dependents before change.
 Independent lanes. Max 4. Dependent: next round.

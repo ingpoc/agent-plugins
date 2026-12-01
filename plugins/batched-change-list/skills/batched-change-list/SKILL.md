@@ -2,8 +2,7 @@
 name: batched-change-list
 description: >-
   Use when handling findings one at a time, build-install-test cycles, PR
-  rollover or merging, viewing the change-list page, or when the owner says
-  the BCL list/skill/process is bloated and wants a measured trim.
+  rollover or merge, the change-list page, or a measured BCL trim.
 ---
 # Batched change list
 
@@ -18,15 +17,14 @@ description: >-
 | Step | When | Load | Run |
 | --- | --- | --- | --- |
 | Collect | New list or feedback | `references/collect.md` | `bcl status --open` |
-| Plan & fix | After owner approval or gate loop-back | `references/plan-fix.md` | `bcl plan`, `bcl job --phase fix` |
+| Plan & fix | After owner approval or gate loop-back | `references/plan-fix.md`, `references/implementer-fast-path.md` | `bcl plan`, `bcl job --phase fix` |
 | Install & verify | After review and the pre-push suite | `references/verify.md` | `bcl verify --install` |
 | Ship & closeout | When the gate is met | `references/report-rollover.md` | `bcl report`, `bcl closeout` |
 
 | When | Load |
 | --- | --- |
 | Before a release or after shipping | `references/release.md` |
-| Optional workflow review after Verify or merge | `references/introspect.md` |
-| Owner says bloated / thrash / cut waste | `references/trim.md` |
+| After Verify/merge review; owner says bloated | `references/introspect.md`, `references/trim.md` |
 | Recovery | `references/tracker.md` |
 | Required proof before install or ship | `references/review.md`, `references/install.md`, `references/gate.md` |
 | Viewer use | `references/viewer.md` |
