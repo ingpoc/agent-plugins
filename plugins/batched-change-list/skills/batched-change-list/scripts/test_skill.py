@@ -15,6 +15,10 @@ class SkillLayoutTests(unittest.TestCase):
         for phrase in ('so the fix and its review stay separate','so model and effort stay in one place','so the list and its history have one writer','Editing this skill? Read [principles.md](principles.md) first','Every “already present” item needs its own named test','so the gate count is the number the owner sees','keeps its first port','python3 scripts/statechart.py','python3 -m unittest discover'):
             self.assertIn(phrase,body)
 
+    def test_router_ignores_spaced_markdown_separators(self):
+        text='| Step | When | Load | Run |\n| --- | --- | --- | --- |\n| Collect | x | `references/collect.md` | `bcl` |\n'
+        self.assertEqual([r['step'] for r in statechart.router(text)], ['Collect'])
+
     def test_router_names_each_step_and_side_reference_once_and_all_references(self):
         text=SKILL.read_text(); rows=statechart.router(text); side=statechart.side_references(text)
         self.assertEqual([r['step'] for r in rows],STEPS)
