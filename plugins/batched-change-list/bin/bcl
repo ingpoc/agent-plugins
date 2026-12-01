@@ -20,7 +20,6 @@ import check_introspect
 import job_usage
 import events as bcl_events
 import verify_driver
-import check_install_sessions
 
 def _process_rows():
     """Read only pid/parent/group/comm; never inspect process arguments or environment."""
@@ -1009,9 +1008,6 @@ def _run_job(record, live, report, base, groups, phase, ids, command_args, resul
         job, _load_harness_usage_rows(job),
         session_usage=usage, session_source=usage_source if usage else None)
     usage, usage_source = attached["tokens"], attached["tokens_source"]
-    implementer = next((check_install_sessions.implementer_identity(group)
-                        for group in groups if isinstance(group, dict)
-                        and check_install_sessions.implementer_identity(group)), None)
     model = job.get("model") or event_context.get("model")
     gap = None if model else "no model recorded"
     wall_time_s = None
@@ -1029,8 +1025,6 @@ def _run_job(record, live, report, base, groups, phase, ids, command_args, resul
         job["wall_time_s"] = wall_time_s
     if usage_path is not None:
         job["session"] = usage_path.name
-    elif implementer:
-        job["session"] = implementer
     if gap:
         job["gap"] = gap
     if model:
