@@ -113,9 +113,10 @@ class LaneStateTests(unittest.TestCase):
             return 0
         process.wait.side_effect = wait
         process.poll.side_effect = lambda: 0 if waits["n"] >= 2 else None
-        def conflict(_record=None, _live=None, **_kwargs):
-            raise RuntimeError("live tracker changed during snapshot; retry")
-        snaps = [None, None, conflict, conflict, conflict, conflict, conflict, None]
+        # Exception instances (not callables): mock returns callables from a side_effect
+        # list without invoking them, which would fake a successful snapshot.
+        snaps = [None, None, *[RuntimeError("live tracker changed during snapshot; retry")
+                               for _ in range(5)], None]
         output = SimpleNamespace(returncode=0, stderr="", stdout="")
         with patch.object(test_bcl.bcl_entrypoint.subprocess, "Popen", return_value=process), \
              patch.object(test_bcl.bcl_entrypoint, "_group_pids", return_value=set()), \
