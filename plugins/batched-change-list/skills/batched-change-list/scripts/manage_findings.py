@@ -1806,6 +1806,22 @@ def verification_action(document, findings, operation):
         run["status"] = "complete"
         run["stopped"] = {"reason": reason.strip(), "at": stamp}
         annotate_verification_run(run, tracking, ended=True, ended_at=stamp, now=stamp)
+        # BCL-203: a stopped run must release interrupted install markers so later
+        # release-check / install can proceed; keep finished verdicts untouched.
+        plan = tracking.get("plan") if isinstance(tracking.get("plan"), dict) else {}
+        for group in plan.get("groups", []) if isinstance(plan.get("groups"), list) else []:
+            if not isinstance(group, dict) or RENDERER.plan_status(group) != "installing":
+                continue
+            install = group.get("install") if isinstance(group.get("install"), dict) else None
+            if isinstance(install, dict) and install.get("status") == "running":
+                pid = install.get("pid")
+                if type(pid) is int and pid > 0 and RENDERER.lane_job_running(group):
+                    continue
+            group.update(status="review", phase="review")
+            if isinstance(install, dict):
+                group["install"] = {**install, "status": "interrupted", "stopped_at": stamp,
+                                    "stop_reason": reason.strip()}
+            stamp_plan_group(group, stamp)
         return
     if action == "complete-verification":
         if any(check.get("state") not in ("fixed", "not_fixed", "blocked", "inconclusive")
