@@ -137,7 +137,14 @@ def usage_payload(query):
                 jobs.extend(lane.get("jobs") or [])
     except Exception:
         jobs = []
-    return official_usage_series(jobs)
+    series = official_usage_series(jobs)
+    series["grok"] = {"status": "not_captured", "per_job": [], "per_round": []}
+    try:
+        from collector.grok_usage import database_path, read_jobs
+        series["grok"] = read_jobs(database_path())
+    except Exception:
+        pass
+    return series
 
 
 def issues_payload(query):

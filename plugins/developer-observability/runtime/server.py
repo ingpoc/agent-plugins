@@ -27,7 +27,7 @@ class AppsExtension(Extension):
         return {'mimeTypes': ['text/html;profile=mcp-app']}
 
 
-server = MCPServer('developer-observability', extensions=[AppsExtension()], version='0.1.40', instructions=(
+server = MCPServer('developer-observability', extensions=[AppsExtension()], version='0.1.41', instructions=(
     'Prefer compact, high-signal reads: diagnose for triage, tasks → one task → one needed step, '
     'and PR issues → one selected issue or evidence facet. '
     'Expand only for a named gap; do not relay full payloads or raw logs. '
@@ -356,6 +356,24 @@ def observability_cursor_runs(run_id: str | None = None, session_id: str | None 
         result = read_runs(path, run_id=run_id, session_id=session_id, since=since, until=until, limit=limit)
     except Exception:
         result = {'error': 'cursor_runs_unavailable'}
+        return CallToolResult(isError=True, content=[TextContent(type='text', text=json.dumps(result))], structuredContent=result)
+    return CallToolResult(content=[TextContent(type='text', text=json.dumps(result))], structuredContent=result)
+
+
+@server.tool(annotations=COLLECT)
+def observability_grok_runs(job_id: str | None = None, product: str | None = None, limit: int = 50,
+                            refresh: bool = False) -> CallToolResult:
+    """Grok Build and Grok Bot tokens from `grok usage`, per job and per round. Unknown fields are the string not_reported. refresh runs `grok usage` again; the default reads the stored ledger."""
+    from collector.grok_usage import capture_session, database_path, default_homes, grok_usage_cli, read_jobs, sync_homes
+    path = database_path()
+    try:
+        if refresh and job_id:
+            capture_session(path, job_id, grok_usage_cli)
+        elif refresh:
+            sync_homes(path, default_homes(), grok_usage_cli)
+        result = read_jobs(path, job_id=job_id, product=product, limit=limit)
+    except Exception:
+        result = {'error': 'grok_runs_unavailable'}
         return CallToolResult(isError=True, content=[TextContent(type='text', text=json.dumps(result))], structuredContent=result)
     return CallToolResult(content=[TextContent(type='text', text=json.dumps(result))], structuredContent=result)
 

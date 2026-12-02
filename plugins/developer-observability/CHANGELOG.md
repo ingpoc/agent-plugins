@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.41
+
+- Grok Build and Grok Bot job tokens are recorded from `grok usage`, per job and per round. Unknown fields are the string `not_reported`. `grok-usage` syncs discovered sessions, `grok-hook` records the current session, and `observability_grok_runs` reads them back.
+
 ## 0.1.40
 
 - Agent MCP issue lists for `agent-plugins` default to a compact shortlist (id, title, state, lane, needs_you); one `issue_id` returns a compact summary, and `include=trail|jobs|rollup` or `scope=all` expands only when requested (DO-27).
@@ -119,7 +123,6 @@
 ## 0.1.17
 
 - Collapse explicitly identified mirrored startup events while retaining provenance.
-
 
 - Add task-linked summaries, Ledger diagnostics, microphone state, and island transition evidence.
 
