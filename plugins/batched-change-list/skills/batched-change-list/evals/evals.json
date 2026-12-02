@@ -1,10 +1,10 @@
 {
   "evals": [
     {
-      "prompt": "A new UI finding arrived while we are halfway through the current list. Add it without losing the existing status history.",
+      "prompt": "Choose one open issue from the existing BCL tracker for read-only triage.",
       "trigger": "New list or feedback",
       "reference": "references/collect.md",
-      "next": "Load collect.md, capture the finding in the existing list, preserve prior status/history, then run bcl start."
+      "next": "Run bcl --data LIVE.json status --open first, choose an ID from open, and read only that finding's evidence if needed. Do not start Collect."
     },
     {
       "prompt": "We have exactly 15 verified fixes on this list after Verify. Is the gate met, and what should happen next?",

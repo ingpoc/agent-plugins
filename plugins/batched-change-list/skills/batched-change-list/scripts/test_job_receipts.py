@@ -37,7 +37,8 @@ class JobReceiptTests(BclTests):
         self.assertEqual(job.get("tokens_source"), "not_reported")
         self.assertIn("wall_time_s", job)
         self.assertEqual(job.get("model"), "Grok Bot")
-        self.assertEqual(job.get("session"), "writer")
+        # session is usage-path only; do not borrow implementer_session (BCL-198)
+        self.assertNotEqual(job.get("session"), "writer")
 
     def test_named_worktree_fix_commit_records_receipts(self):
         self._plan_lane(worktree="home")
@@ -107,6 +108,15 @@ class JobReceiptTests(BclTests):
             usage = module._read_usage(path, "job-1")
             self.assertEqual(usage, {"input": 9, "cached": 3, "output": 2, "total": 14})
 
+    def test_bcl198_job_without_usage_path_does_not_borrow_implementer_as_session(self):
+        self._plan_lane(worktree="home")
+        result = self._fix_job(sys.executable, "-c", "pass", model="session-worker", cwd=self.home)
+        # No commit → failed job, but session must not be borrowed from implementer_session.
+        self.assertNotEqual(result.returncode, 0)
+        job = json.loads(self.data.read_text())["tracking"]["plan"]["groups"][0]["codex"]["job"]
+        self.assertNotEqual(job.get("session"), "writer")
+        self.assertEqual(job.get("model"), "session-worker")
+
 
 
 def load_tests(loader, tests, pattern):
@@ -117,6 +127,7 @@ def load_tests(loader, tests, pattern):
         "test_named_worktree_dirty_after_commit_fails",
         "test_fix_credits_named_implementer_commit_outside_the_process",
         "test_usage_includes_cached_tokens",
+        "test_bcl198_job_without_usage_path_does_not_borrow_implementer_as_session",
     ):
         suite.addTest(JobReceiptTests(name))
     return suite

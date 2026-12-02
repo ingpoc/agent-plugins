@@ -916,12 +916,17 @@ def _tail_stream(stream: Any, limit: int = OUTPUT_CHARS) -> tuple[str, bool, int
     return output, total_bytes > limit, total_bytes
 
 
+def _login_shell() -> list[str]:
+    shell = "/bin/zsh" if Path("/bin/zsh").is_file() else "/bin/bash"
+    return [shell, "-lc", "source /dev/stdin"]
+
+
 def _run_command(command: str, cwd: Path, timeout_s: float) -> dict[str, Any]:
     started = time.monotonic()
     with tempfile.TemporaryFile() as output:
         try:
             proc = subprocess.Popen(
-                ["/bin/zsh", "-lc", "source /dev/stdin"], cwd=cwd, stdin=subprocess.PIPE,
+                _login_shell(), cwd=cwd, stdin=subprocess.PIPE,
                 stdout=output, stderr=subprocess.STDOUT, env=_scrubbed_env(), start_new_session=True,
             )
             timed_out = False
@@ -1010,7 +1015,7 @@ def _start_background(command: str, cwd: Path) -> dict[str, Any]:
                 "error_type": "job_log_failed"}
     try:
         proc = subprocess.Popen(
-            ["/bin/zsh", "-lc", "source /dev/stdin"], cwd=cwd, stdin=subprocess.PIPE,
+            _login_shell(), cwd=cwd, stdin=subprocess.PIPE,
             stdout=log, stderr=subprocess.STDOUT, env=_scrubbed_env(), start_new_session=True,
         )
         assert proc.stdin is not None

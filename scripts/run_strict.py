@@ -51,6 +51,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run unittest and fail on unlisted skips.")
     parser.add_argument("--allowlist", type=Path, required=True)
     parser.add_argument("-q", action="store_true")
+    parser.add_argument("--shard", nargs=2, type=int, metavar=("INDEX", "COUNT"))
     sub = parser.add_subparsers(dest="mode", required=True)
     discover = sub.add_parser("discover")
     discover.add_argument("-s", dest="start", required=True)
@@ -73,6 +74,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"unittest load failed: {exc}", file=sys.stderr)
         return 1
     collected = list(_iter_tests(suite))
+    if args.shard:
+        index, count = args.shard
+        if not 0 <= index < count:
+            parser.error("--shard requires 0 <= INDEX < COUNT")
+        collected = sorted(collected, key=lambda test: test.id())[index::count]
     if not collected:
         print("unittest load collected zero tests", file=sys.stderr)
         return 1
@@ -86,7 +92,8 @@ def main(argv: list[str] | None = None) -> int:
     if not kept:
         print("unittest harness skipped every test", file=sys.stderr)
         return 1
-    runner = unittest.TextTestRunner(verbosity=0 if args.q else 1)
+    timing = {"durations": 5} if args.shard and sys.version_info >= (3, 12) else {}
+    runner = unittest.TextTestRunner(verbosity=0 if args.q else 1, **timing)
     result = runner.run(unittest.TestSuite(kept))
     unallowed = []
     for test, reason in result.skipped:

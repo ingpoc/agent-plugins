@@ -30,7 +30,7 @@ def router(skill_text):
     rows = []
     in_router = False
     for line in skill_text.splitlines():
-        if line.startswith("|---"):
+        if re.match(r"^\|\s*:?-{3,}", line):
             continue
         if line.startswith("|"):
             cells = [cell.strip() for cell in line.strip("|").split("|")]
@@ -53,7 +53,7 @@ def side_references(skill_text):
     rows = []
     in_table = False
     for line in skill_text.splitlines():
-        if line.startswith("|---"):
+        if re.match(r"^\|\s*:?-{3,}", line):
             continue
         if not line.startswith("|"):
             in_table = False

@@ -72,6 +72,14 @@ class CollectObservabilityTests(unittest.TestCase):
                 collector_runner=lambda *args: calls.append(args))
         self.assertEqual(len(calls), 1)
 
+    def test_explicit_root_without_server_py_is_honored(self):
+        root, _, collected = self.setup_roots()
+        self.assertFalse((root / 'runtime' / 'server.py').is_file())
+        self.assertEqual(helper._observability_root(str(root)), root)
+        api = FakeAPI(root / 'runtime', collected)
+        collect('demo', str(root), backend_loader=lambda _: ({}, api),
+                collector_runner=lambda *args: None)
+
     def test_missing_collector_snapshot_runs(self):
         root, _, collected = self.setup_roots()
         api = FakeAPI(root / 'runtime', collected)

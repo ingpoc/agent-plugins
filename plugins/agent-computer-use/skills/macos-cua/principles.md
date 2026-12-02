@@ -9,7 +9,7 @@ Don't block on human. Decide reversible; ask only risky/ambiguous.
 Guard context. Read deltas, short outputs, no full rereads.
 Idempotent steps. Safe to rerun; no half-done state.
 Small verifiable units. One change, one check, next.
-Every word = token. Fewest high-signal words. Grammar optional.
+Words=tokens. Min words; grammar optional; no extra/dup.
 Act-first: known labels → one batched act; compact state only after a miss.
 Never browser DOM or terminal-only for native-app actions.
 Never stop another user's active voice session.

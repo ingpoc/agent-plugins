@@ -20,7 +20,6 @@ import check_introspect
 import job_usage
 import events as bcl_events
 import verify_driver
-import check_install_sessions
 
 def _process_rows():
     """Read only pid/parent/group/comm; never inspect process arguments or environment."""
@@ -671,30 +670,36 @@ def _branch_name(value):
 def _utc_now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
+def _snapshot_after_job_write(record, live):
+    """Retry only the snapshot. The batch already landed; never re-apply it here."""
+    for attempt in range(5):
+        try:
+            live_state.snapshot(record, live)
+            return
+        except Exception as error:
+            retryable = (isinstance(error, RuntimeError)
+                         and "live tracker changed during snapshot; retry" in str(error))
+            if not retryable or attempt == 4:
+                raise RuntimeError(f"job tracker write applied; snapshot failed: {error}") from error
+            time.sleep(0.05 * (attempt + 1))
+
 def _job_write(record, live, report, base, operations):
     command = [sys.executable, str(MANAGE), "batch", str(live), "-", "--render", str(report), "--base", str(base)]
     result = subprocess.run(command, input=json.dumps(operations), text=True, capture_output=True)
     if result.returncode:
         raise RuntimeError(result.stderr or result.stdout)
-    for attempt in range(3):
-        try:
-            live_state.snapshot(record, live)
-            return
-        except RuntimeError as error:
-            if "live tracker changed during snapshot; retry" not in str(error) or attempt == 2:
-                raise
-            time.sleep(0.05 * (attempt + 1))
+    _snapshot_after_job_write(record, live)
 
 def _job_write_retry(record, live, report, base, operations):
+    """Retry the batch only when it did not apply. Snapshot races must not re-finish a job."""
     for attempt in range(3):
         try:
             return _job_write(record, live, report, base, operations)
         except RuntimeError as error:
-            if "live tracker changed during snapshot; retry" in str(error) or attempt == 2:
+            message = str(error)
+            if "job tracker write applied; snapshot failed" in message:
                 raise
-            time.sleep(0.05 * (attempt + 1))
-        except Exception:
-            if attempt == 2:
+            if "data file changed during this operation" not in message or attempt == 2:
                 raise
             time.sleep(0.05 * (attempt + 1))
 
@@ -1009,9 +1014,6 @@ def _run_job(record, live, report, base, groups, phase, ids, command_args, resul
         job, _load_harness_usage_rows(job),
         session_usage=usage, session_source=usage_source if usage else None)
     usage, usage_source = attached["tokens"], attached["tokens_source"]
-    implementer = next((check_install_sessions.implementer_identity(group)
-                        for group in groups if isinstance(group, dict)
-                        and check_install_sessions.implementer_identity(group)), None)
     model = job.get("model") or event_context.get("model")
     gap = None if model else "no model recorded"
     wall_time_s = None
@@ -1029,8 +1031,6 @@ def _run_job(record, live, report, base, groups, phase, ids, command_args, resul
         job["wall_time_s"] = wall_time_s
     if usage_path is not None:
         job["session"] = usage_path.name
-    elif implementer:
-        job["session"] = implementer
     if gap:
         job["gap"] = gap
     if model:
@@ -2034,7 +2034,8 @@ def _main():
             if not groups or not set(ids).issubset(covered):
                 parser.error("verify requires IDs covered by the current plan")
             failed_lanes = [g['id'] for g in groups if g.get('status') == 'failed']
-            if args.reason and not failed_lanes:
+            # --force --reason for machine-load sets load_override; that is not a failed-lane rerun.
+            if args.reason and not failed_lanes and not load_override:
                 parser.error("--reason reruns a failed lane's check; none of these lanes failed")
             if failed_lanes and args.reason and not any(g.get('status') in workflow_definition.LANE["groups"]["verify_rerun_excluded"] for g in groups):
                 # Preview only: the rerun is written in the same batch that starts verify, after

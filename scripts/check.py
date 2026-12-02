@@ -951,6 +951,19 @@ def run_jobs(jobs: list[Job], workers: int) -> int:
                 failed.append((job.label, code))
                 break
     else:
+        # BCL's slow CLI tests have isolated temp repos and viewer ports.
+        bcl_job = "test plugins/batched-change-list/skills/batched-change-list/scripts/test_bcl.py"
+        count = min(workers, 4)
+        jobs = [
+            piece
+            for job in jobs
+            for piece in (
+                [job._replace(label=f"{job.label} [{index + 1}/{count}]",
+                              cmd=[*job.cmd[:2], "--shard", str(index), str(count), *job.cmd[2:]])
+                 for index in range(count)]
+                if job.label == bcl_job else [job]
+            )
+        ]
         last = _load_timings()
         jobs = sorted(jobs, key=lambda job: -last.get(job.label, float("inf")))
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
@@ -1204,7 +1217,7 @@ def check_triage_renders() -> list[str]:
                 errors.append(f"{data.relative_to(ROOT)}: render.py failed: {(proc.stderr or proc.stdout).strip()[-300:]}")
             elif fresh.read_bytes() != report.read_bytes():
                 errors.append(f"{report.relative_to(ROOT)}: differs from a fresh render of {data.name}; "
-                              "regenerate with render.py (no hand edits)")
+                              "regenerate with render.py (no --live; no hand edits)")
     return errors
 
 

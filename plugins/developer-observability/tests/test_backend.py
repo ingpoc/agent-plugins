@@ -117,10 +117,11 @@ class APITests(unittest.TestCase):
             'outcome': 'failure', 'safe_evidence': {},
         } for index in range(64))
         finding['event_timeline'][1]['safe_evidence'] = {'session_ref': 'private-session-id'}
+        finding['evidence_event_ids'] = ['private-event-id', *[f'event-{index}' for index in range(64)]]
         finding['event_timeline_total'] = 65
         finding['event_timeline_truncated'] = True
         self.write()
-        result = self.api.inspect('a', 'id0')
+        result = self.api.inspect('a', 'id0', limit=3)
         self.assertEqual(result['owner']['owner_locator'], 'plugins/agent-computer-use')
         self.assertEqual(result['evidence']['occurrences']['failure_attempt_times'],
                          ['2026-10-24T11:30:00.000000Z', '2026-10-24T11:35:00.000000Z'])
@@ -128,7 +129,10 @@ class APITests(unittest.TestCase):
         self.assertEqual(result['evidence']['timeline'][0]['connection_diagnostics']['close_code'], 1006)
         self.assertEqual(result['evidence']['timeline'][0]['evidence']['session_ref'], 'sref_' + 'a' * 32)
         self.assertEqual((len(result['evidence']['timeline']), result['evidence']['timeline_total'],
-                          result['evidence']['timeline_truncated']), (64, 65, True))
+                          result['evidence']['timeline_truncated']), (3, 65, True))
+        next_page = self.api.inspect('a', 'id0', cursor=result['next_cursor'], limit=3)
+        self.assertEqual(len(next_page['evidence']['timeline']), 3)
+        self.assertFalse(set(result['evidence']['event_refs']) & set(next_page['evidence']['event_refs']))
         serialized = json.dumps(result)
         for private in ('private-event-id', 'private-attempt-id', 'private-invocation-id',
                         'private-session-id', 'PRIVATE-REASON'):
