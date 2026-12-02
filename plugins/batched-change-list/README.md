@@ -20,11 +20,15 @@ Portable [Agent Plugin](https://agent-plugins.org/specification). Install: [`AGE
 
 **Configuration.** Set `BCL_STATE_DIR` only to change the live state location. Viewer state records its port, pid, package version, live data path and start time.
 
-**Network endpoints, permissions and credentials.** No outbound calls. The viewer binds loopback only and serves the generated page plus the evidence images embedded in it. Local evidence images are read from paths relative to the findings JSON.
+**Network endpoints, permissions and credentials.** The viewer binds loopback only and serves the generated page plus the evidence images embedded in it. Local evidence images are read from paths relative to the findings JSON. `bcl sync` reads merged pull requests from the repo's forge when a page loads, a session starts or stops, or the git hook runs. That read is cached by the main commit. It does not poll.
 
 **Testing.** From `skills/batched-change-list`: `python3 -m unittest discover -s scripts -p 'test_*.py'` (stdlib tests cover live tracker adoption, snapshots, viewer lifecycle, compact plan rendering and tracker mutations).
 
 **License.** MIT (repository root [`LICENSE`](../../LICENSE)).
+
+## 0.1.85
+
+- See [the package changelog](CHANGELOG.md#0185) for merged-pull-request sync and the per-finding agent badge.
 
 ## 0.1.84
 

@@ -70,6 +70,21 @@ MAX_TRACKER_BYTES = 320 * 1024
 MAX_DETAIL_CHARS = 600
 MAX_DETAIL_KEYS = 8
 CLOSED_STATUSES = {"verified_fixed", "closed"}
+AGENT_FIELDS = ("name", "harness", "session", "since")
+_SESSION_SOURCES = (
+    ("cursor", "CURSOR_CONVERSATION_ID"),
+    ("codex", "CODEX_THREAD_ID"),
+    ("codex", "CODEX_SESSION_ID"),
+    ("claude", "CLAUDE_SESSION_ID"),
+    ("grok", "GROK_SESSION_ID"),
+)
+_CLOSES_LINE = re.compile(r"(?im)^[ \t>*-]*closes:[ \t]*(.+)$")
+_FINDING_ID = re.compile(r"\b([A-Za-z][A-Za-z0-9]*-\d+)\b")
+_COMMIT_SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z", re.I)
+
+
+class SyncBusy(RuntimeError):
+    """A running job holds the tracker; sync must not write and must not cache the skip."""
 DETAIL_DENY_PATTERNS = tuple(re.compile(pattern, re.I) for pattern in (
     r"\bcurrent step\b",
     r"\b(?:previous|earlier)\b.*\b(?:verification|test evidence|installation|acceptance attempt|self-check|controlled test|conclusion correction)\b",
@@ -1261,6 +1276,8 @@ def job_transition(document, operation):
         global_stage = tracking["workflow"]["stage"]
         if global_stage not in stages:
             stages.append(global_stage)
+        if phase in ("fix", "review", "plan_review"):
+            stamp_loop_agent(document, operation.get("ids"))
     elif action == "finish-job":
         job_id, exit_code = operation.get("job_id"), operation.get("exit_code")
         if not isinstance(job_id, str) or type(exit_code) is not int:
@@ -2914,6 +2931,218 @@ def require_rollover_gate(findings, tracking, force, action, reason=None):
                    "verified_fixed": fixed, "threshold": threshold, "reason": reason})
 
 
+def loop_agent(env=None):
+    """Identity the loop already has: originator name plus the harness session id.
+
+    No session id means no agent object. A partial record would look like a person
+    without a way to tell two runs apart.
+    """
+    env = os.environ if env is None else env
+    found = None
+    for harness, key in _SESSION_SOURCES:
+        session = env.get(key)
+        if not isinstance(session, str):
+            continue
+        session = session.strip()
+        if session and "\n" not in session and "\r" not in session and len(session) <= 200:
+            found = (harness, session)
+            break
+    if found is None:
+        return None
+    harness, session = found
+    name = env.get("CODEX_INTERNAL_ORIGINATOR_OVERRIDE")
+    if not isinstance(name, str) or not name.strip() or any(char in name for char in "\n\r") or len(name.strip()) > 120:
+        name = harness
+    else:
+        name = name.strip()
+    since = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return {"name": name, "harness": harness, "session": session, "since": since}
+
+
+def assign_finding_agent(item, agent):
+    if not isinstance(item, dict) or not isinstance(agent, dict):
+        return
+    if item.get("status") in {"verified_fixed", "blocked", "closed"}:
+        return
+    current = item.get("agent")
+    if (isinstance(current, dict) and all(current.get(key) == agent.get(key) for key in ("name", "harness", "session"))
+            and isinstance(current.get("since"), str)):
+        return
+    item["agent"] = {key: agent[key] for key in AGENT_FIELDS}
+
+
+def stamp_loop_agent(document, ids, env=None):
+    agent = loop_agent(env)
+    if agent is None or not isinstance(ids, list):
+        return
+    wanted = {identifier for identifier in ids if isinstance(identifier, str)}
+    for item in document.get("findings", []) if isinstance(document, dict) else []:
+        if isinstance(item, dict) and item.get("id") in wanted:
+            assign_finding_agent(item, agent)
+
+
+def release_settled_agents(document):
+    findings = document.get("findings") if isinstance(document, dict) else None
+    if not isinstance(findings, list):
+        return
+    for item in findings:
+        if isinstance(item, dict) and item.get("status") in {"verified_fixed", "blocked"}:
+            item.pop("agent", None)
+
+
+def closing_ids(body):
+    """Finding ids named on a `Closes:` line. Commas and slashes are both separators."""
+    if not isinstance(body, str) or not body.strip():
+        return []
+    found = []
+    for match in _CLOSES_LINE.finditer(body):
+        found.extend(_FINDING_ID.findall(match.group(1)))
+    return list(dict.fromkeys(found))
+
+
+def _active_job_ids(document):
+    tracking = document.get("tracking") if isinstance(document, dict) else None
+    plan = tracking.get("plan") if isinstance(tracking, dict) else None
+    groups = plan.get("groups") if isinstance(plan, dict) else None
+    active = []
+    for group in groups or []:
+        if not isinstance(group, dict) or not isinstance(group.get("codex"), dict):
+            continue
+        job = group["codex"].get("job")
+        if isinstance(job, dict) and "exit_code" not in job:
+            active.append(group.get("id"))
+    return active
+
+
+def _mark_fixed_from_pr(item, url, commit, merged_at):
+    if not url:
+        return
+    if item.get("status") == "closed":
+        item.pop("agent", None)
+        return
+    if item.get("status") != "verified_fixed":
+        item["status"] = "verified_fixed"
+        if not isinstance(item.get("verification"), str) or not item["verification"].strip():
+            item["verification"] = "A merged pull request closed this finding."
+    refs = item.get("verification_refs")
+    if not isinstance(refs, list):
+        refs = []
+    if url not in refs:
+        item["verification_refs"] = [*refs, url]
+    if not isinstance(item.get("fixed_by"), dict):
+        item["fixed_by"] = {"url": url, "commit_sha": commit, "merged_at": merged_at}
+    item.pop("agent", None)
+
+
+def _align_fixed_checks(tracker, merged_at):
+    tracking = tracker.get("tracking") if isinstance(tracker.get("tracking"), dict) else None
+    run = tracking.get("verification_run") if isinstance(tracking, dict) else None
+    checks = run.get("checks") if isinstance(run, dict) and isinstance(run.get("checks"), dict) else None
+    if not checks:
+        return
+    findings = {item.get("id"): item for item in tracker.get("findings", []) if isinstance(item, dict)}
+    for identifier, check in checks.items():
+        item = findings.get(identifier)
+        if not isinstance(item, dict) or item.get("status") != "verified_fixed" or not isinstance(check, dict):
+            continue
+        if check.get("state") not in {"pending", "checking", "not_fixed"}:
+            continue
+        check["state"] = "fixed"
+        if not isinstance(check.get("evidence"), str) or not check["evidence"].strip():
+            check["evidence"] = "A merged pull request closed this finding."
+        if not isinstance(check.get("finished_at"), str) or not check["finished_at"].strip():
+            check["finished_at"] = merged_at
+
+
+def _record_list_merge(tracker, pr):
+    """Record the list's own merged pull request once. A different PR only closes findings."""
+    tracking = tracker.get("tracking")
+    if not isinstance(tracking, dict):
+        return
+    pull = tracking.get("pull_request")
+    url = pr.get("url")
+    if not isinstance(pull, dict) or not isinstance(url, str) or not url or pull.get("url") != url:
+        return
+    commit = pr.get("commit_sha")
+    current = tracking.get("merged") if isinstance(tracking.get("merged"), dict) else {}
+    if current.get("commit_sha") == commit:
+        return
+    merged = validate_merged_record({
+        "commit_sha": commit,
+        "merged_at": pr.get("merged_at"),
+        "stacked_prs": {"status": "pending"},
+    })
+    tracking["merged"] = copy.deepcopy(merged)
+    workflow = tracking.get("workflow") if isinstance(tracking.get("workflow"), dict) else {}
+    paused = workflow.get("paused") if isinstance(workflow.get("paused"), dict) else None
+    tracking["workflow"] = {"stage": "merged", "updated_at": merged["merged_at"]}
+    if paused is not None:
+        tracking["workflow"]["paused"] = paused
+    stages = tracking.setdefault("stages_reached", [])
+    if isinstance(stages, list) and "merged" not in stages:
+        stages.append("merged")
+    fixed, threshold, met = workflow_definition.run_stage_check(
+        "merged", {"findings": tracker.get("findings"), "tracking": tracking})
+    if not met:
+        rollover = tracking.setdefault("rollover", {})
+        if not isinstance(rollover, dict):
+            raise ValueError("tracking.rollover must be an object")
+        forced = rollover.setdefault("forced_gate_overrides", [])
+        if not isinstance(forced, list):
+            raise ValueError("tracking.rollover.forced_gate_overrides must be an array")
+        if not any(isinstance(row, dict) and row.get("action") == "merged" and row.get("commit_sha") == commit
+                   for row in forced):
+            forced.append({
+                "cycle": RENDERER.rollover_cycle(tracking),
+                "action": "merged",
+                "forced_at": merged["merged_at"],
+                "verified_fixed": fixed,
+                "threshold": threshold,
+                "reason": "Recorded an already merged pull request.",
+                "commit_sha": commit,
+            })
+    clear_finished_running_state(tracker, merged["merged_at"], merged=True)
+
+
+def reconcile_from_prs(tracker, merged_prs):
+    """Mark findings named by merged `Closes:` lines fixed, and record the list PR once.
+
+    Returns True when the tracker changed. The same pull requests are a no-op.
+    A running job raises SyncBusy so the caller retries on the next wake instead of
+    caching a skip. The caller writes through the locked batch path.
+    """
+    if not isinstance(tracker, dict):
+        raise ValueError("tracker must be an object")
+    if not isinstance(merged_prs, list):
+        raise ValueError("merged_prs must be an array")
+    if _active_job_ids(tracker):
+        raise SyncBusy("a job is running")
+    findings = tracker.get("findings")
+    if not isinstance(findings, list):
+        raise ValueError("findings must be an array")
+    before = json.dumps(tracker, sort_keys=True, ensure_ascii=False)
+    by_id = {item.get("id"): item for item in findings if isinstance(item, dict)}
+    for pr in merged_prs:
+        if not isinstance(pr, dict):
+            continue
+        commit = pr.get("commit_sha")
+        merged_at = pr.get("merged_at")
+        if not isinstance(commit, str) or _COMMIT_SHA.fullmatch(commit) is None:
+            continue
+        if not isinstance(merged_at, str) or RENDERER.parse_instant(merged_at) is None:
+            continue
+        url = pr.get("url") if isinstance(pr.get("url"), str) else ""
+        for identifier in closing_ids(pr.get("body")):
+            item = by_id.get(identifier)
+            if item is not None:
+                _mark_fixed_from_pr(item, url, commit, merged_at)
+        _align_fixed_checks(tracker, merged_at)
+        _record_list_merge(tracker, {**pr, "url": url, "commit_sha": commit, "merged_at": merged_at})
+    release_settled_agents(tracker)
+    after = json.dumps(tracker, sort_keys=True, ensure_ascii=False)
+    return before != after
+
+
 def validate_merged_record(merged):
     if not isinstance(merged, dict):
         raise ValueError("merged stage requires merge metadata")
@@ -3163,6 +3392,7 @@ def write(path, original, store, findings, validate=True, touch=True, *, stage_s
             invalidate_dependents(document, json.loads(original))
             sync_plan_verify(document)
         if store["collection"] == "findings":
+            release_settled_agents(document)
             if not stage_stamped:
                 stamp_changed_stages(json.loads(original), document)
             write_at = last_written_at or datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -3418,6 +3648,12 @@ def run(args, parser):
                 if active_jobs and action in plan_or_finding_edits:
                     raise ValueError("plan and finding edits are blocked while a job is running: "
                                      + ", ".join(active_jobs))
+                if action == "reconcile":
+                    prs = operation.get("pull_requests")
+                    if not isinstance(prs, list):
+                        raise ValueError("reconcile requires pull_requests")
+                    reconcile_from_prs(store["document"], prs)
+                    continue
                 if action in ("pause", "resume"):
                     changed, payload = set_pause_control(store["document"], operation)
                     if not changed:
@@ -3952,6 +4188,8 @@ def run(args, parser):
                         raise ValueError(f"set-activity cannot reopen closed findings {', '.join(closed)}; pass \"reopen\": true")
                     for item in affected:
                         item["status"] = "in_progress"
+                    if stage in ("plan_fix", "review"):
+                        stamp_loop_agent(store["document"], ids)
                     if stage == "report_rollover":
                         require_rollover_gate(findings, store["document"].setdefault("tracking", {}), args.force, action,
                                               operation.get("override_reason", args.reason))

@@ -6,8 +6,17 @@ from pathlib import Path
 PLUGIN = Path(__file__).resolve().parents[1]
 RENDER = PLUGIN / "skills/batched-change-list/scripts/render.py"
 
+def _sync(root):
+    try:
+        subprocess.run([sys.executable, str(PLUGIN / "bin" / "bcl"), "sync", "--hook"],
+                       cwd=str(root), capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return
+
+
 def main():
     root = Path(sys.argv[1] if len(sys.argv) > 1 else ".").resolve()
+    _sync(root)
     triage = root / "docs/triage"
     if not triage.is_dir(): return 0
     for tracker in sorted(triage.glob("*-findings.json")):

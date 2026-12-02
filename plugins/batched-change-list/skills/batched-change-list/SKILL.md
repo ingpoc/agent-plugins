@@ -11,6 +11,7 @@ description: Use when collecting findings one at a time, build-install-test cycl
 - Every “already present” item needs its own named test.
 - Show one fix total with no product/process split, so the gate count is the number the owner sees.
 - A repo's viewer keeps its first port, so one bookmark shows the newest list; a taken port fails, never moves.
+- Pull request bodies carry `Closes: BCL-1, DO-2`. `bcl sync` marks those findings fixed from merged pull requests. A page load and the session hooks run it. See [viewer.md](references/viewer.md).
 
 | Step | When | Load | Run |
 | --- | --- | --- | --- |

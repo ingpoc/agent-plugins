@@ -301,7 +301,7 @@ args = sys.argv[1:]
 with open(os.environ['BCL_COMMAND_LOG'], 'a') as log: log.write(json.dumps(args) + '\\n')
 if args[:2] == ['pr', 'list']:
     if os.environ.get('BCL_FAKE_PR_LIST_FAIL'): sys.exit(1)
-    print(json.dumps([{'number': 456}]))
+    print(os.environ.get('BCL_FAKE_PR_LIST') or json.dumps([{'number': 456}]))
 elif args[:2] == ['pr', 'view']:
     print(json.dumps({'mergeCommit': {'oid': 'a' * 40}, 'mergedAt': '2026-11-14T12:00:00Z', 'headRefName': 'feature-123', 'state': 'MERGED'}))
 elif args[:2] != ['pr', 'edit']:
@@ -309,9 +309,12 @@ elif args[:2] != ['pr', 'edit']:
 """
         for name in ("gh", "origin"):
             executable = self.bin / name; executable.write_text(fake_cli); executable.chmod(0o755)
-        self.env = {**os.environ, "BCL_STATE_DIR": str(self.state), "BCL_COMMAND_LOG": str(self.command_log),
-                    "BCL_MAX_LOAD": "100000",
-                    "PATH": str(self.bin) + os.pathsep + os.environ.get("PATH", "")}
+        session_keys = ("CURSOR_CONVERSATION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID",
+                        "CLAUDE_SESSION_ID", "GROK_SESSION_ID", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE")
+        self.env = {key: value for key, value in os.environ.items() if key not in session_keys}
+        self.env.update({"BCL_STATE_DIR": str(self.state), "BCL_COMMAND_LOG": str(self.command_log),
+                         "BCL_MAX_LOAD": "100000", "BCL_SYNC_NETWORK": "0",
+                         "PATH": str(self.bin) + os.pathsep + os.environ.get("PATH", "")})
         self.home = self.root / "home"; self.home.mkdir()
         self.git(self.home, "init", "-q"); self.git(self.home, "config", "user.email", "test@example.com"); self.git(self.home, "config", "user.name", "Test")
         self.git(self.home, "remote", "add", "github", "https://github.com/example/project.git")
@@ -3889,6 +3892,85 @@ elif args[:2] != ['pr', 'edit']:
         self.assertEqual(saved["tracking"]["stages_reached"],
                          ["collect", "plan_fix", "review", "install", "verify"])
 
+    def test_sync_closes_findings_from_merged_prs_once(self):
+        _record, live = self._live_record()
+        document = json.loads(live.read_text())
+        document["findings"][0]["agent"] = {
+            "name": "Ada", "harness": "cursor", "session": "session-1", "since": "2026-12-02T10:00:00Z"}
+        live.write_text(json.dumps(document))
+        self.data.write_text(json.dumps(document))
+        closing = {
+            "number": 200,
+            "url": "https://github.com/example/project/pull/200",
+            "body": "Closes: ISSUE-01 / DO-9",
+            "mergeCommit": {"oid": "b" * 40},
+            "mergedAt": "2026-12-02T10:00:00Z",
+            "state": "MERGED",
+        }
+        self.env["BCL_FAKE_PR_LIST"] = json.dumps([closing])
+        self.env["BCL_SYNC_MAIN_SHA"] = "c" * 40
+        first = self.call_without_viewer("sync")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        saved = json.loads(live.read_text())
+        issue = next(item for item in saved["findings"] if item["id"] == "ISSUE-01")
+        self.assertEqual(issue["status"], "verified_fixed")
+        self.assertEqual(issue["verification"], "A merged pull request closed this finding.")
+        self.assertIn("https://github.com/example/project/pull/200", issue["verification_refs"])
+        self.assertEqual(issue["fixed_by"]["commit_sha"], "b" * 40)
+        self.assertNotIn("agent", issue)
+        self.assertFalse(any(item["id"] == "DO-9" for item in saved["findings"]))
+        self.assertEqual(saved["tracking"]["merged"]["commit_sha"], "a" * 40)
+        self.assertEqual(saved["tracking"]["workflow"]["stage"], "merged")
+        overrides = saved["tracking"]["rollover"]["forced_gate_overrides"]
+        self.assertEqual(len(overrides), 1)
+        self.assertEqual(overrides[0]["commit_sha"], "a" * 40)
+        listed = [json.loads(line) for line in self.command_log.read_text().splitlines() if json.loads(line)[:2] == ["pr", "list"]]
+        self.assertEqual(len(listed), 1)
+        before = live.read_bytes()
+        second = self.call_without_viewer("sync")
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(live.read_bytes(), before)
+        listed_again = [json.loads(line) for line in self.command_log.read_text().splitlines() if json.loads(line)[:2] == ["pr", "list"]]
+        self.assertEqual(len(listed_again), 1)
+        cache = self.state / "sync"
+        self.assertTrue(any(cache.glob("*.json")))
+        for path in cache.glob("*.json"):
+            path.unlink()
+        third = self.call_without_viewer("sync")
+        self.assertEqual(third.returncode, 0, third.stderr)
+        self.assertEqual(live.read_bytes(), before)
+        self.assertEqual(len(json.loads(live.read_text())["tracking"]["rollover"]["forced_gate_overrides"]), 1)
+
+    def test_page_load_syncs_the_registered_list(self):
+        _record, live = self._live_record()
+        closing = {
+            "number": 200,
+            "url": "https://github.com/example/project/pull/200",
+            "body": "Closes: ISSUE-01 / DO-9",
+            "mergeCommit": {"oid": "b" * 40},
+            "mergedAt": "2026-12-02T10:00:00Z",
+            "state": "MERGED",
+        }
+        self.env["BCL_FAKE_PR_LIST"] = json.dumps([closing])
+        self.env["BCL_SYNC_MAIN_SHA"] = "d" * 40
+        import serve
+        serve._BCL = None
+        with patch.object(live_state, "STATE", self.state), patch.dict(os.environ, self.env):
+            serve._sync_on_load(live)
+        issue = next(item for item in json.loads(live.read_text())["findings"] if item["id"] == "ISSUE-01")
+        self.assertEqual(issue["status"], "verified_fixed")
+        self.assertIn("https://github.com/example/project/pull/200", issue["verification_refs"])
+
+    def test_newest_live_uses_the_highest_list_id_on_the_port(self):
+        record, live = self._live_record()
+        newer = live.with_name("200.json")
+        newer.write_text(live.read_text())
+        registry = json.loads((self.state / "registry.json").read_text())
+        registry["example/project/200"] = {**record, "id": "200", "live": str(newer)}
+        (self.state / "registry.json").write_text(json.dumps(registry))
+        with patch.object(live_state, "STATE", self.state):
+            self.assertEqual(live_state.newest_live(record["viewer_port"], live).resolve(), newer.resolve())
+            self.assertEqual(live_state.newest_live(1, live).resolve(), live.resolve())
 
 
 if __name__ == "__main__": unittest.main()

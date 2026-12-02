@@ -670,6 +670,7 @@ def render_plan(data, tracking, plan, round_number, now, displays=None):
             status = finding_lane_status(finding, lanes.get(finding_id), round_number)
             detail_rows.append(f'<li><code>{html.escape(str(finding_id))}{carried_tag(finding)}</code>'
                                f'<span class="st {status["kind"]}">{html.escape(status["copy"])}</span>'
+                               f'{agent_badge(finding)}'
                                f'<span>{html.escape(str(finding.get("title", "")))}</span></li>')
         dl = "".join(f'<dt>{html.escape(k)}</dt><dd>{html.escape(str(v))}</dd>' for k, v in details if v)
         spinner = '<span class="spinner" aria-hidden="true"></span>' if state in LANE_GROUPS["busy"] else ""
@@ -879,6 +880,33 @@ def merge_gate(findings, tracking):
     threshold = WF.MERGE_PREVIOUS_PR_THRESHOLD
     return fixed, threshold, fixed >= threshold
 
+
+
+def agent_badge(finding):
+    """Short name next to a finding's stage. Absent on old trackers."""
+    agent = finding.get("agent") if isinstance(finding, dict) else None
+    if not isinstance(agent, dict):
+        return ""
+    name = str(agent.get("name") or "").strip()
+    harness = str(agent.get("harness") or "").strip()
+    if not name:
+        return ""
+    label = name if not harness or harness == name else f"{name} · {harness}"
+    return f'<span class="chip">{html.escape(label)}</span>'
+
+
+def _validate_agent(item):
+    if "agent" not in item:
+        return
+    agent = item.get("agent")
+    if not isinstance(agent, dict) or set(agent) != {"name", "harness", "session", "since"}:
+        raise ValueError(f"{item['id']}.agent must be name, harness, session, and since")
+    for key in ("name", "harness", "session"):
+        required_text(agent.get(key), f"{item['id']}.agent.{key}")
+        if any(ord(character) < 32 for character in agent[key]) or len(agent[key]) > 200:
+            raise ValueError(f"{item['id']}.agent.{key} must be one line")
+    if parse_instant(agent.get("since")) is None:
+        raise ValueError(f"{item['id']}.agent.since must be an ISO 8601 timestamp")
 
 
 def required_text(value, field):
@@ -1248,6 +1276,7 @@ def render(data, base, inventory_override=None, now=None, viewer=None):
         seen.add(item["id"])
         if item["status"] not in STATUSES or item["source"] not in SOURCES:
             raise ValueError(f"{item['id']}: unsupported status or source")
+        _validate_agent(item)
         carried_from = item.get("carried_from")
         if carried_from is not None and not (type(carried_from) is int and carried_from > 0 or isinstance(carried_from, str) and carried_from.strip()):
             raise ValueError(f"{item['id']}.carried_from must be a positive round number or nonempty cycle")

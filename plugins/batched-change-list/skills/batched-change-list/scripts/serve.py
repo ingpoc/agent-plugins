@@ -4,6 +4,7 @@ import argparse
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
+from importlib.machinery import SourceFileLoader
 import json
 import os
 import sys
@@ -18,6 +19,23 @@ RENDERER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(RENDERER)
 RENDERER_HASH = hashlib.sha256(RENDERER_PATH.read_bytes()).digest()
 RENDERER_LOCK = threading.Lock()
+_BCL = None
+
+
+def _sync_on_load(path):
+    """Reconcile merged pull requests once per page load. A forge miss still serves the page."""
+    global _BCL
+    try:
+        if _BCL is None:
+            entry = Path(__file__).resolve().parents[3] / "bin" / "bcl"
+            loader = SourceFileLoader("bcl_sync_entrypoint", str(entry))
+            spec = importlib.util.spec_from_loader("bcl_sync_entrypoint", loader)
+            module = importlib.util.module_from_spec(spec)
+            loader.exec_module(module)
+            _BCL = module
+        _BCL.sync_page(path)
+    except Exception as error:
+        print(f"viewer: sync skipped: {error}", file=sys.stderr, flush=True)
 
 
 def reload_renderer():
@@ -106,14 +124,26 @@ def handler_for(page, data=None, inventory=None, viewer_metadata=None, base=None
             if self.path not in ('/', '/index.html'):
                 self.send_error(404)
                 return
+            page_data, page_base = data, base
+            if data is not None:
+                try:
+                    port = self.server.server_address[1]
+                    newest = live_state.newest_live(port, data)
+                    if Path(newest).resolve() != Path(data).resolve():
+                        page_data = Path(newest)
+                        page_base = live_state.evidence_base(page_data)
+                except (OSError, ValueError) as error:
+                    print(f"viewer: newest list unavailable: {error}", file=sys.stderr, flush=True)
+                if body:
+                    _sync_on_load(page_data)
             try:
-                fingerprint, state = response_state(page, data, inventory, viewer_metadata)
+                fingerprint, state = response_state(page, page_data, inventory, viewer_metadata)
                 if not body:
                     content = None
-                elif data is None:
+                elif page_data is None:
                     content = state
                 else:
-                    content = RENDERER.render(state[0], base or live_state.evidence_base(data), state[1], state[2],
+                    content = RENDERER.render(state[0], page_base or live_state.evidence_base(page_data), state[1], state[2],
                                               json.loads(viewer_metadata.read_text()) if viewer_metadata else None).encode('utf-8')
             except (OSError, ValueError, UnicodeError, json.JSONDecodeError) as error:
                 print(f"viewer: report unavailable: {error}", file=sys.stderr, flush=True)
