@@ -320,7 +320,7 @@ elif args[:2] != ['pr', 'edit']:
         self.data = self.home / "docs/triage/pr-123-findings.json"; self.data.write_text(json.dumps(tracker))
         self.page = self.data.with_suffix(".html"); self.page.write_text("initial")
         self.git(self.home, "add", "."); self.git(self.home, "commit", "-qm", "initial")
-        self.second = self.root / "second"; self.git(self.home, "worktree", "add", "-qb", "other", str(self.second))
+        self.initial_head = self.git(self.home, "rev-parse", "HEAD").stdout.strip()
         other_viewer = self.state / "viewers" / "other-list.json"; other_viewer.parent.mkdir(parents=True, exist_ok=True)
         other_viewer.write_text(json.dumps({"port":53366, "data":"/another/list.json"}))
         self.call_without_viewer("adopt", self.data)
@@ -339,6 +339,13 @@ elif args[:2] != ['pr', 'edit']:
         key = "example/project/123"
         viewer = self.state / "viewers" / (live_state.safe_component(record["repo"].replace("/", "--")) + ".json")
         viewer.write_text(json.dumps({"port": self.viewer_port, "pid": None, "data": record["live"]}))
+
+    @property
+    def second(self):
+        path = self.root / "second"
+        if not path.exists():
+            self.git(self.home, "worktree", "add", "-qb", "other", str(path), self.initial_head)
+        return path
 
     def cleanup_viewers(self):
         owned = viewer_test_guard.viewer_pids_under([self.root])
@@ -1206,6 +1213,22 @@ elif args[:2] != ['pr', 'edit']:
         self.assertEqual([groups[key]["codex"]["job"]["exit_code"] for key in ("A", "B")], [0, 7])
         self.assertEqual([groups[key]["status"] for key in ("A", "B")], ["review", "failed"])
 
+    def test_job_write_retry_does_not_rebatch_after_snapshot_failure(self):
+        batches = []
+
+        def fake_run(command, input=None, text=False, capture_output=False):
+            batches.append(input)
+            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+        def boom(*_args, **_kwargs):
+            raise RuntimeError("live tracker changed during snapshot; retry")
+
+        with patch.object(bcl_entrypoint.subprocess, "run", side_effect=fake_run), \
+             patch.object(bcl_entrypoint.live_state, "snapshot", side_effect=boom):
+            with self.assertRaisesRegex(RuntimeError, "job tracker write applied; snapshot failed"):
+                bcl_entrypoint._job_write_retry({"home": str(self.home)}, self.data, self.page, self.root, [{"action": "noop"}])
+        self.assertEqual(len(batches), 1)
+
     def test_passed_fix_job_is_not_shown_planned(self):
         self.assertEqual(self.call_without_viewer("start").returncode, 0)
         plan = self.root / "passed-fix-plan.json"
@@ -1665,6 +1688,18 @@ elif args[:2] != ['pr', 'edit']:
             self.assertIn("machine load", result.stderr)
         self.assertEqual(json.loads(live.read_text())["tracking"]["verification_run"]["checks"]["ISSUE-01"]["state"], "pending")
 
+    def test_verify_machine_load_force_reason_does_not_look_like_failed_lane_rerun(self):
+        # Measured e2e waste: --force --reason for BCL_MAX_LOAD was rejected as a failed-lane rerun.
+        live, command = self._lane_ready()
+        with patch.dict(self.env, {"BCL_MAX_LOAD": "-1"}):
+            result = self.call_without_viewer(
+                "verify", "--ids", "ISSUE-01", "--then", command,
+                "--force", "--reason", "measured e2e under load")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("reruns a failed lane", result.stderr)
+        overrides = json.loads(live.read_text())["tracking"].get("machine_load_overrides") or []
+        self.assertTrue(overrides)
+
     def test_stopped_run_keeps_verified_issues_counted(self):
         live, command = self._lane_ready()
         document = json.loads(live.read_text())
@@ -1686,6 +1721,20 @@ elif args[:2] != ['pr', 'edit']:
         self.assertTrue(all(manage_findings.has_observation_for_run(c, run) for c in run["checks"].values()))  # audit keeps them
         self.assertEqual(check_gate_count.verified_gate_count(after)[0], counted)
         self.assertGreaterEqual(counted, before)
+
+    def test_bcl203_stop_verify_releases_installing_lanes(self):
+        live, command = self._lane_ready()
+        document = json.loads(live.read_text())
+        group = document["tracking"]["plan"]["groups"][0]
+        group.update(status="installing", phase="install")
+        live.write_text(json.dumps(document)); self.data.write_text(json.dumps(document))
+        stopped = self.call_without_viewer("stop-verify", "--reason", "recover install markers")
+        self.assertEqual(stopped.returncode, 0, stopped.stderr[-300:])
+        after = json.loads(live.read_text())
+        lane = after["tracking"]["plan"]["groups"][0]
+        self.assertNotEqual(lane.get("status"), "installing")
+        self.assertEqual(after["tracking"]["verification_run"]["status"], "complete")
+        self.assertTrue(after["tracking"]["verification_run"].get("stopped"))
 
     def test_stop_verify_leaves_finished_verdicts_alone(self):
         live, command = self._lane_ready()

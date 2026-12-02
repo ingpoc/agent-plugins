@@ -1147,6 +1147,15 @@ setImmediate(async()=>{
         page = renderer.render(data, Path(__file__).parents[1])
         self.assertNotIn('id="verification-progress"', page)
 
+    def test_frozen_render_relative_time_ignores_wall_clock(self):
+        data = json.loads((Path(__file__).parents[1] / 'examples/findings.json').read_text())
+        data.setdefault('tracking', {}).setdefault('workflow', {})
+        data['tracking']['workflow'].update(stage='plan_fix', updated_at='2026-11-14T09:00:00Z')
+        first = renderer.render(data, Path(__file__).parent.parent)
+        second = renderer.render(data, Path(__file__).parent.parent)
+        self.assertEqual(first, second)
+        self.assertIn('data-relative-time>just now</span>', first)
+
     def test_inventory_override_and_recorded_fallback(self):
         data = json.loads((Path(__file__).parents[1] / 'examples/findings.json').read_text())
         data['tracking'] = {'installed_plugins': {'versions': {'batched-change-list':'0.1.2'},

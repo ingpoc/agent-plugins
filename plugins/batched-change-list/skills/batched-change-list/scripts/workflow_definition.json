@@ -1,6 +1,6 @@
 {
   "entry": [
-    {"id": "collect", "label": "Collect", "badge": "1 entry", "ref": "collect.md", "commands": ["bcl start"]}
+    {"id": "collect", "label": "Collect", "badge": "read first", "ref": "collect.md", "commands": ["bcl status --open", "bcl start (when authorized)"]}
   ],
   "loop": [
     {"id": "plan_fix", "label": "Plan & fix", "badge": "max 4 lanes", "ref": "plan-fix.md", "commands": ["bcl plan", "bcl job --phase fix", "1 scoped check + review"]},

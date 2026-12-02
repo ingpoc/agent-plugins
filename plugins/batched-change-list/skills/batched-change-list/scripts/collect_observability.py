@@ -14,10 +14,13 @@ import sys
 
 
 def _observability_root(explicit: str | None) -> Path:
-    candidates = [Path(explicit).expanduser()] if explicit else []
-    candidates.extend([
-        Path.home() / '.agents/plugins/developer-observability',
-    ])
+    if explicit:
+        path = Path(explicit).expanduser()
+        if path.is_dir():
+            return path
+        raise FileNotFoundError(
+            f'developer-observability plugin root not found at {path}; pass --observability-root')
+    candidates = [Path.home() / '.agents/plugins/developer-observability']
     for pattern in (
         '~/.cursor/plugins/cache/*/developer-observability/*',
         '~/.agents/plugins/cache/*/developer-observability/*',

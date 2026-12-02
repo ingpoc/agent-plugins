@@ -249,6 +249,15 @@ class DevToolsTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(self.classify(command), "safe")
 
+    def test_login_shell_falls_back_to_bash_without_zsh(self) -> None:
+        real = Path.is_file
+
+        def missing_zsh(self: Path) -> bool:
+            return False if str(self) == "/bin/zsh" else real(self)
+
+        with patch.object(Path, "is_file", missing_zsh):
+            self.assertEqual(dev_tools._login_shell()[0], "/bin/bash")
+
     def test_shell_result_reports_exit_code_tail_and_timeout(self) -> None:
         self.assertEqual(self.run_shell("true", timeout_s=10 ** 400)["error_type"], "invalid_timeout")
         failed = self.run_shell("printf 'ok'; exit 7")

@@ -1217,6 +1217,11 @@ def job_transition(document, operation):
                                and (not ambiguous or _history_instant(entry) and _history_instant(entry) > latest_at)
                                for entry in reviews):
                         raise ValueError(f"{group['id']} requires a passed plan_review after failure")
+                by_id = {lane["id"]: lane for lane in plan.get("groups", []) if isinstance(lane, dict) and lane.get("id")}
+                pending = [dep for dep in group.get("depends_on", [])
+                           if dep not in by_id or RENDERER.plan_status(by_id[dep]) != "verified"]
+                if pending:
+                    raise ValueError(f"{group['id']} must wait for verified dependencies: {', '.join(pending)}")
                 codex.pop("review_status", None)
                 codex.pop("plan_review_status", None)
                 group.pop("presuite", None)
@@ -1260,17 +1265,26 @@ def job_transition(document, operation):
         job_id, exit_code = operation.get("job_id"), operation.get("exit_code")
         if not isinstance(job_id, str) or type(exit_code) is not int:
             raise ValueError("job completion requires a job id and integer exit code")
+        pending = []
         for group in groups:
             job = (group.get("codex") or {}).get("job")
+            # Same receipt already recorded (batch landed, snapshot retry re-sent finish).
+            if (isinstance(job, dict) and job.get("id") == job_id and job.get("phase") == phase
+                    and job.get("cycle") == cycle and job.get("round") == round_number
+                    and job.get("exit_code") == exit_code):
+                continue
             if (not isinstance(job, dict) or job.get("id") != job_id or job.get("phase") != phase
                     or job.get("cycle") != cycle or job.get("round") != round_number
                     or job.get("plan_sha256") != operation.get("plan_sha256")
                     or job.get("lane_sha256") != lane_candidate_sha256(group, cycle, round_number)
                     or group.get("status") == "blocked" or "exit_code" in job):
                 raise ValueError(f"stale {phase} completion for lane {group['id']}")
+            pending.append(group)
+        if not pending:
+            return
         reply = operation.get("reply")
         verdict, must_fix = parse_review_reply(reply) if phase in LANE["review_phases"] else (None, None)
-        for group in groups:
+        for group in pending:
             codex = group.setdefault("codex", {})
             job = codex.get("job")
             job.update(exit_code=exit_code, finished_at=stamp)
@@ -1801,6 +1815,22 @@ def verification_action(document, findings, operation):
         run["status"] = "complete"
         run["stopped"] = {"reason": reason.strip(), "at": stamp}
         annotate_verification_run(run, tracking, ended=True, ended_at=stamp, now=stamp)
+        # BCL-203: a stopped run must release interrupted install markers so later
+        # release-check / install can proceed; keep finished verdicts untouched.
+        plan = tracking.get("plan") if isinstance(tracking.get("plan"), dict) else {}
+        for group in plan.get("groups", []) if isinstance(plan.get("groups"), list) else []:
+            if not isinstance(group, dict) or RENDERER.plan_status(group) != "installing":
+                continue
+            install = group.get("install") if isinstance(group.get("install"), dict) else None
+            if isinstance(install, dict) and install.get("status") == "running":
+                pid = install.get("pid")
+                if type(pid) is int and pid > 0 and RENDERER.lane_job_running(group):
+                    continue
+            group.update(status="review", phase="review")
+            if isinstance(install, dict):
+                group["install"] = {**install, "status": "interrupted", "stopped_at": stamp,
+                                    "stop_reason": reason.strip()}
+            stamp_plan_group(group, stamp)
         return
     if action == "complete-verification":
         if any(check.get("state") not in ("fixed", "not_fixed", "blocked", "inconclusive")
@@ -2432,9 +2462,10 @@ def finding_verified(item, tracking):
             and RENDERER.check_keeps_verified(check))
 
 
-def validate_dependencies(groups, findings, tracking):
+def validate_dependencies(groups, findings, tracking, scope_ids=None):
     by_id = {group['id']: group for group in groups}
     by_finding = {item['id']: item for item in findings}
+    scoped = None if scope_ids is None else set(scope_ids)
     assignments = {}
     for group in groups:
         if RENDERER.plan_status(group) == 'parked':
@@ -2460,12 +2491,17 @@ def validate_dependencies(groups, findings, tracking):
         visit(identifier)
     prerequisites = {dep for group in groups for dep in group.get('depends_on', [])}
     for identifier in prerequisites:
+        if scoped is not None and identifier not in scoped and not any(
+                identifier in group.get('depends_on', []) for group in groups if group['id'] in scoped):
+            continue
         group = by_id[identifier]
         if RENDERER.plan_status(group) == 'verified':
             ids = group.get('finding_ids', [])
             if not ids or any(not finding_verified(by_finding.get(i, {}), tracking) for i in ids):
                 raise ValueError(f"{identifier} requires verified findings with verification references")
     for group in groups:
+        if scoped is not None and group['id'] not in scoped:
+            continue
         if RENDERER.plan_status(group) in LANE["groups"]["dependency"]:
             pending = [dep for dep in group.get('depends_on', []) if RENDERER.plan_status(by_id[dep]) != 'verified']
             if pending:
@@ -3702,7 +3738,7 @@ def run(args, parser):
                         check_install_sessions.validate_group_codex(group)
                         validate_plan_group_fields(group, RENDERER.rollover_round(tracking))
                         require_restore_lane(group, findings)
-                        validate_dependencies(plan['groups'], findings, tracking)
+                        validate_dependencies(plan['groups'], findings, tracking, scope_ids={group['id']})
                         stamp = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
                         stamp_plan_group(group, stamp)
                         if any(group.get(key) != before_activity[key] for key in activity_fields):
@@ -3900,7 +3936,8 @@ def run(args, parser):
                                        for identifier in group.get('finding_ids', [])}
                             if any(identifier not in covered for identifier in ids):
                                 raise ValueError('work requires an eligible current-round plan group for every finding')
-                            validate_dependencies(groups, findings, tracking)
+                            validate_dependencies(groups, findings, tracking,
+                                                  scope_ids={group['id'] for group in matched})
                             if stage == 'install':
                                 require_install_ready(store["document"], ids, matched)
                         by_id = {group['id']: group for group in groups}
