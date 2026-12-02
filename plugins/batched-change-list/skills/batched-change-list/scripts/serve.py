@@ -22,12 +22,21 @@ RENDERER_LOCK = threading.Lock()
 _BCL = None
 
 
+def _plugin_root(skill_dir):
+    """Plugin root beside this skill, or the installed copy. Stay on parents[1]."""
+    candidate = skill_dir.parents[1]
+    manifest = candidate / "plugin.json"
+    if (candidate / "bin/bcl").is_file() and manifest.is_file() and json.loads(manifest.read_text()).get("name") == "batched-change-list":
+        return candidate
+    return Path.home() / ".agents/plugins/batched-change-list"
+
+
 def _sync_on_load(path):
     """Reconcile merged pull requests once per page load. A forge miss still serves the page."""
     global _BCL
     try:
         if _BCL is None:
-            entry = Path(__file__).resolve().parents[3] / "bin" / "bcl"
+            entry = _plugin_root(Path(__file__).resolve().parents[1]) / "bin" / "bcl"
             loader = SourceFileLoader("bcl_sync_entrypoint", str(entry))
             spec = importlib.util.spec_from_loader("bcl_sync_entrypoint", loader)
             module = importlib.util.module_from_spec(spec)
