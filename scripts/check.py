@@ -395,9 +395,10 @@ def cursor_package_errors(root: Path, manifest: dict) -> list[str]:
         errors.append(f"{root}: .cursor-plugin must be a directory.")
         return errors
     names = sorted(path.name for path in cursor_dir.iterdir())
-    if names != ["mcp.json", "plugin.json"]:
+    hooks_only = names == ["plugin.json"] and not needs
+    if names != ["mcp.json", "plugin.json"] and not hooks_only:
         errors.append(f"{root}: .cursor-plugin/ may contain exactly plugin.json and mcp.json.")
-    if not present:
+    if not present and not hooks_only:
         return errors
     try:
         cursor_manifest = json.loads(plugin_path.read_text(encoding="utf-8"))
@@ -420,6 +421,14 @@ def cursor_package_errors(root: Path, manifest: dict) -> list[str]:
             f"{root}: .cursor-plugin/plugin.json version must match plugin.json "
             f"({manifest.get('version')})."
         )
+    if hooks_only:
+        if "mcpServers" in cursor_manifest:
+            errors.append(f"{root}: a hooks-only .cursor-plugin/plugin.json must not set mcpServers.")
+        if cursor_manifest.get("hooks") != "./hooks/cursor-hooks.json":
+            errors.append(f"{root}: .cursor-plugin/plugin.json hooks must be ./hooks/cursor-hooks.json.")
+        elif not (root / "hooks" / "cursor-hooks.json").is_file():
+            errors.append(f"{root}: hooks/cursor-hooks.json is missing.")
+        return errors
     if cursor_manifest.get("mcpServers") != CURSOR_MCP_REL:
         errors.append(
             f"{root}: .cursor-plugin/plugin.json mcpServers must be {CURSOR_MCP_REL}."

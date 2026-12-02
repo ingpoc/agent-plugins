@@ -108,6 +108,33 @@ def repo_id(path, provider="gh"):
     common = (common if common.is_absolute() else root / common).resolve()
     return "local/" + hashlib.sha256(str(common).encode()).hexdigest()[:16]
 
+def newest_live(port, fallback):
+    """Highest numeric list id registered on this viewer port, else the file the process was started with."""
+    fallback = Path(fallback)
+    try:
+        records = registry()
+    except (OSError, ValueError):
+        return fallback
+    best = None
+    best_id = -1
+    for record in records.values():
+        if not isinstance(record, dict) or record.get("viewer_port") != port:
+            continue
+        live = record.get("live")
+        if not isinstance(live, str):
+            continue
+        path = Path(live)
+        if not path.is_file():
+            continue
+        try:
+            number = int(record.get("id"))
+        except (TypeError, ValueError):
+            number = -1
+        if best is None or number >= best_id:
+            best, best_id = path, number
+    return best if best is not None else fallback
+
+
 def list_id(doc, source):
     tracking = doc.get("tracking", {})
     url = tracking.get("pull_request", {}).get("url", "")

@@ -206,6 +206,28 @@ class RenderTests(unittest.TestCase):
         page = renderer.render(data, self.base, now=renderer.parse_instant('2026-11-14T11:01:00Z'))
         return re.search(r'<span class="g-model">([^<]*)</span>', page).group(1)
 
+    def test_agent_badge_sits_beside_the_stage(self):
+        data = copy.deepcopy(self.data)
+        data["findings"][0]["agent"] = {
+            "name": "Ada", "harness": "cursor", "session": "session-1", "since": "2026-12-02T10:00:00Z"}
+        data["tracking"] = {"workflow": {"stage": "plan_fix", "updated_at": "2026-11-14T11:00:00Z"},
+            "plan": {"round": 1, "groups": [{"id": "A", "finding_ids": ["ISSUE-01"], "status": "running",
+                                             "phase": "fix", "updated_at": "2026-11-14T11:00:00Z"}]}}
+        page = renderer.render(data, self.base, now=renderer.parse_instant("2026-11-14T11:01:00Z"))
+        row = page.split("ISSUE-01", 1)[1].split("</li>", 1)[0]
+        self.assertIn('<span class="chip">Ada · cursor</span>', row)
+        self.assertLess(row.index('class="st '), row.index('class="chip"'))
+        payload = json.loads(page.split('id="findings-data">', 1)[1].split("</script>", 1)[0])
+        issue = next(item for item in payload if item["id"] == "ISSUE-01")
+        self.assertEqual(issue["agent"]["name"], "Ada")
+        self.assertIn("selected.agent.name", page)
+        bare = copy.deepcopy(self.data)
+        renderer.render(bare, self.base, now=renderer.parse_instant("2026-11-14T11:01:00Z"))
+        broken = copy.deepcopy(self.data)
+        broken["findings"][0]["agent"] = {"name": "Ada"}
+        with self.assertRaises(ValueError):
+            renderer.render(broken, self.base, now=renderer.parse_instant("2026-11-14T11:01:00Z"))
+
     def test_model_column_shows_review_job_model_not_fix_model(self):
         self.assertEqual(self._model_column({'status':'review','phase':'review','codex':{'model':'opencode/deepseek-v4.1-flash-free',
             'fix_status':'passed','job':{'pid':99999,'phase':'review','model':'Grok Bot subagent (own review)',

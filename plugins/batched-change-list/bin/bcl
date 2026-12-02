@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Stage-oriented entrypoint for batched-change-list."""
-import argparse, hashlib, json, os, re, shlex, shutil, subprocess, sys, threading, time, uuid, selectors
+import argparse, copy, hashlib, json, os, re, shlex, shutil, subprocess, sys, threading, time, uuid, selectors
 from urllib.request import urlopen
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1404,6 +1404,292 @@ def _refresh_worktrees(args, tracking, parser):
         print(f"{group['id']}: fresh worktree {new} at {head[:8]} with {len(commits)} commits replayed")
     return operations
 
+def _pull_url(live):
+    try:
+        data = json.loads(Path(live).read_text())
+    except (OSError, ValueError):
+        return ""
+    tracking = data.get("tracking") if isinstance(data, dict) else None
+    pull = tracking.get("pull_request") if isinstance(tracking, dict) else None
+    url = pull.get("url") if isinstance(pull, dict) else ""
+    return url if isinstance(url, str) else ""
+
+
+def _normalize_pr(data, fallback_url=None, number=None):
+    if not isinstance(data, dict):
+        return None
+    commit = _merge_commit(data.get("mergeCommitSha") or data.get("mergeCommit"))
+    if not isinstance(commit, str) or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit, re.I):
+        return None
+    state = str(data.get("status") or data.get("state") or "").lower()
+    if state != "merged":
+        return None
+    merged_at = data.get("mergedAt") or data.get("merged_at")
+    if not isinstance(merged_at, str) or lane_render.parse_instant(merged_at) is None:
+        return None
+    url = data.get("url") if isinstance(data.get("url"), str) and data.get("url") else fallback_url
+    if not isinstance(url, str):
+        url = ""
+    num = data.get("number", number)
+    return {"number": num, "url": url, "body": data.get("body") if isinstance(data.get("body"), str) else "",
+            "commit_sha": commit.lower(), "merged_at": merged_at}
+
+
+def _pr_number(url):
+    match = re.search(r"/pull/(\d+)$", url or "")
+    return match.group(1) if match else None
+
+
+def _main_sha(home):
+    override = os.environ.get("BCL_SYNC_MAIN_SHA", "").strip()
+    if override:
+        return override
+    local = None
+    for ref in ("refs/remotes/origin/main", "refs/remotes/github/main"):
+        result = subprocess.run(["git", "-C", str(home), "rev-parse", "--verify", "--quiet", ref],
+                                capture_output=True, text=True)
+        if result.returncode == 0 and result.stdout.strip():
+            local = result.stdout.strip()
+            break
+    if os.environ.get("BCL_SYNC_NETWORK") == "0":
+        return local
+    remote = None
+    for name in ("origin", "github"):
+        result = subprocess.run(["git", "-C", str(home), "remote", "get-url", name], capture_output=True, text=True)
+        if result.returncode == 0 and result.stdout.strip():
+            remote = result.stdout.strip()
+            break
+    if not remote:
+        return local
+    try:
+        result = subprocess.run(["git", "-C", str(home), "ls-remote", remote, "refs/heads/main"],
+                                capture_output=True, text=True, timeout=8)
+    except (OSError, subprocess.SubprocessError):
+        return local
+    if result.returncode == 0 and result.stdout.strip():
+        return result.stdout.split()[0]
+    return local
+
+
+def _sync_cache_path(repo):
+    return live_state.STATE / "sync" / (live_state.safe_component(repo) + ".json")
+
+
+def _read_sync_cache(repo):
+    path = _sync_cache_path(repo)
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _write_sync_cache(repo, sha, prs):
+    path = _sync_cache_path(repo)
+    live_state.guard_live_state_write(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps({"main_sha": sha, "pull_requests": prs}, indent=2) + "\n")
+    os.replace(tmp, path)
+
+
+def _view_merged(provider, repo, number, home, fallback_url):
+    executable = shutil.which(provider)
+    if not executable:
+        return None
+    fields = ("number,url,body,mergeCommit,mergedAt,state" if provider == "gh"
+              else "number,url,body,mergeCommitSha,mergedAt,status")
+    command = [executable, "pr", "view", str(number)]
+    if repo and not str(repo).startswith("local/"):
+        command.extend(["--repo", repo])
+    command.extend(["--json", fields])
+    try:
+        result = subprocess.run(command, cwd=str(home), capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode:
+        return None
+    try:
+        data = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(data, dict) and isinstance(data.get("pullRequest"), dict):
+        data = data["pullRequest"]
+    parsed = number if isinstance(number, int) else (int(number) if str(number).isdigit() else number)
+    return _normalize_pr(data, fallback_url=fallback_url, number=parsed)
+
+
+def _list_merged(provider, repo, home):
+    executable = shutil.which(provider)
+    if not executable:
+        raise RuntimeError(f"{provider} CLI is unavailable")
+    fields = ("number,url,body,mergeCommitSha,mergedAt,status" if provider == "origin"
+              else "number,url,body,mergeCommit,mergedAt,state")
+    command = [executable, "pr", "list", "--repo", repo, "--state", "merged", "--limit", "100", "--json", fields]
+    try:
+        result = subprocess.run(command, cwd=str(home), capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RuntimeError(f"{provider} pr list failed: {error}") from error
+    if result.returncode:
+        detail = (result.stderr or result.stdout or f"{provider} pr list failed").strip()
+        raise RuntimeError(detail)
+    try:
+        payload = json.loads(result.stdout)
+    except json.JSONDecodeError as error:
+        raise RuntimeError(f"{provider} pr list returned invalid JSON") from error
+    if isinstance(payload, dict):
+        payload = payload.get("pullRequests") or payload.get("items") or []
+    if not isinstance(payload, list):
+        raise RuntimeError(f"{provider} pr list returned unexpected data")
+    rows = []
+    seen = set()
+    for item in payload:
+        row = _normalize_pr(item)
+        if row and row["commit_sha"] not in seen:
+            rows.append(row)
+            seen.add(row["commit_sha"])
+    return rows
+
+
+def _contains_pr(rows, number, url):
+    for row in rows:
+        if str(row.get("number")) == str(number):
+            return True
+        if url and row.get("url") == url:
+            return True
+        listed = str(row.get("url") or "").rstrip("/")
+        if listed.endswith("/pull/" + str(number)):
+            return True
+    return False
+
+
+def _fetch_merged(home, group):
+    provider = "origin"
+    for _record, live in group:
+        url = _pull_url(live)
+        if url:
+            provider = _provider(url)
+            break
+    repo = live_state.repo_id(home, provider)
+    if str(repo).startswith("local/"):
+        raise RuntimeError("sync needs an origin or github remote")
+    rows = _list_merged(provider, repo, home)
+    seen = {row["commit_sha"] for row in rows}
+    for _record, live in group:
+        url = _pull_url(live)
+        number = _pr_number(url)
+        if not number or _contains_pr(rows, number, url):
+            continue
+        extra = _view_merged(provider, repo, number, home, url)
+        if extra and extra["commit_sha"] not in seen:
+            rows.append(extra)
+            seen.add(extra["commit_sha"])
+    return rows, repo
+
+
+def _apply_prs(record, live, prs):
+    document = json.loads(Path(live).read_text())
+    trial = copy.deepcopy(document)
+    try:
+        changed = manage_findings.reconcile_from_prs(trial, prs)
+    except manage_findings.SyncBusy:
+        return "busy"
+    if not changed:
+        return "same"
+    report, _base = live_state.report_paths(record, live)
+    result = _manage_in_process(
+        ["batch", str(live), "-", "--render", str(report)],
+        json.dumps([{"action": "reconcile", "pull_requests": prs}]))
+    if result.returncode:
+        raise RuntimeError((result.stderr or result.stdout or "reconcile failed").strip())
+    return "changed"
+
+
+def _sync_home(home, group):
+    sha = _main_sha(home)
+    if not sha:
+        return {"changed": 0, "busy": 0}
+    provider = "origin"
+    for _record, live in group:
+        url = _pull_url(live)
+        if url:
+            provider = _provider(url)
+            break
+    try:
+        repo = live_state.repo_id(home, provider)
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise RuntimeError(str(error)) from error
+    cache = _read_sync_cache(repo)
+    if isinstance(cache, dict) and cache.get("main_sha") == sha and isinstance(cache.get("pull_requests"), list):
+        prs = cache["pull_requests"]
+        listed = False
+    else:
+        prs, repo = _fetch_merged(home, group)
+        listed = True
+    changed = 0
+    busy = 0
+    for record, live in group:
+        outcome = _apply_prs(record, Path(live), prs)
+        if outcome == "busy":
+            busy += 1
+        elif outcome == "changed":
+            changed += 1
+    if listed and busy == 0:
+        _write_sync_cache(repo, sha, prs)
+    return {"changed": changed, "busy": busy}
+
+
+def _sync_records(data, repo):
+    if data:
+        _key, record, live = live_state.locate(Path(data).resolve(), adopt=False)
+        if not record:
+            raise ValueError("tracker is not adopted; run bcl adopt")
+        return [(record, live)]
+    home = Path(repo or Path.cwd()).resolve()
+    found = []
+    for record in live_state.registry().values():
+        recorded = record.get("home") if isinstance(record, dict) else None
+        live = record.get("live") if isinstance(record, dict) else None
+        if isinstance(recorded, str) and isinstance(live, str) and Path(recorded).resolve() == home:
+            found.append((record, Path(live)))
+    return found
+
+
+def sync_page(path):
+    """One reconcile for the page that is about to render. Failure leaves the current file in place."""
+    live_state.allow_live_writes()
+    path = Path(path).resolve()
+    record = None
+    for item in live_state.registry().values():
+        live = item.get("live") if isinstance(item, dict) else None
+        if isinstance(live, str) and Path(live).resolve() == path:
+            record = item
+            break
+    if record is None or not isinstance(record.get("home"), str):
+        return {"synced": False}
+    return _sync_home(Path(record["home"]), [(record, path)])
+
+
+def run_sync(args):
+    records = _sync_records(args.data, args.repo)
+    if not records:
+        if not args.hook:
+            print(json.dumps({"synced": 0, "changed": 0, "busy": 0}))
+        return 0
+    grouped = {}
+    for record, live in records:
+        grouped.setdefault(Path(record["home"]).resolve(), []).append((record, live))
+    changed = 0
+    busy = 0
+    for home, group in grouped.items():
+        result = _sync_home(home, group)
+        changed += result["changed"]
+        busy += result["busy"]
+    if not args.hook:
+        print(json.dumps({"synced": len(records), "changed": changed, "busy": busy}))
+    return 0
+
+
 def _fresh_worktree_name(name, round_number):
     marker = re.search(r"-r[0-9]+(?=-|$)", name)
     return re.sub(r"-r[0-9]+(?=-|$)", f"-r{round_number}", name, count=1) if marker else f"{name}-r{round_number}"
@@ -1440,6 +1726,7 @@ KNOWN_STAGES = frozenset((
     "status",
     "stop-verify",
     "stop-viewer",
+    "sync",
     "unblock",
     "verify",
 ))
@@ -1475,6 +1762,7 @@ def _main():
     parser.add_argument("--run-id"); parser.add_argument("--outcome", choices=("passed", "failed", "not_run"))
     parser.add_argument("--through-cycle", type=int)
     parser.add_argument("--pr-url", help="link-pr or merged: the pull request URL of a list started before its PR existed")
+    parser.add_argument("--hook", action="store_true", help="sync from a session or git hook: print {} and exit 0")
     parser.add_argument("stage")
     argv = sys.argv[1:]
     job_command = []
@@ -1486,6 +1774,8 @@ def _main():
     command_args = job_command if args.stage == "job" or (args.stage == "report-step" and job_command) else unknown
     if args.stage not in KNOWN_STAGES:
         parser.error("unknown stage")
+    if args.hook and args.stage != "sync":
+        parser.error("--hook is only valid with sync")
     if args.open and args.stage != "status":
         parser.error("--open is only valid with status")
     if args.install is not None and (args.stage != "verify" or not args.ids or args.shared or args.force or args.reason or args.dry_run):
@@ -1519,6 +1809,18 @@ def _main():
                 old = f'"$(dirname "$0")/{backup.name}" "$@" || exit $?\n'
             path.write_text(f'#!/bin/sh\n{old}exec "{tool}" "{root}"\n'); path.chmod(0o755)
         return
+    if args.stage == "sync":
+        code = 0
+        try:
+            code = run_sync(args)
+        except Exception as error:
+            code = 1
+            if not args.hook:
+                print(f"bcl sync: {error}", file=sys.stderr)
+        if args.hook:
+            print("{}")
+            return
+        raise SystemExit(code)
     if not args.data: parser.error("--data is required")
     source = args.data.resolve()
     try: key, record, live = live_state.locate(source, adopt=args.stage == "adopt", render_path=args.render if args.stage == "adopt" else None)
@@ -1531,7 +1833,7 @@ def _main():
     drafting_introspect = args.stage == "introspect" and args.draft is not None
     resuming_hotfix = args.hotfix_resume or (args.stage == "rollover" and args.hotfix_id)
     if (record and record.get("home") and not record.get("rollover_pending")
-            and args.stage not in ("closeout", "stop-viewer", "merged", "repair-merged", "snapshot", "release-check", "merge-check")
+            and args.stage not in ("closeout", "stop-viewer", "merged", "repair-merged", "snapshot", "release-check", "merge-check", "sync")
             and not (args.open or drafting_introspect or resuming_hotfix)):
         _ensure_viewer(parser, key, record, live, plugin_version, args.stage)
     if args.stage == "adopt":

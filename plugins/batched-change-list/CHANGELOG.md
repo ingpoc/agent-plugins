@@ -1,3 +1,8 @@
+## 0.1.85
+
+- `bcl sync` reads merged pull requests and marks findings named on a `Closes: BCL-1 / DO-2` line fixed, recording the pull request and merge commit. The same pull requests do not write again. A page load, session start or stop, and the git hook run it. There is no timer.
+- A finding records the agent that moved it into plan, fix, or review, and the page shows that name beside the stage. The record is cleared when the finding is fixed or blocked. Older trackers without it still render.
+
 ## 0.1.84
 
 - A single-app list opens on issue groups and remembers that choice only for this list; a list that names two plugins still offers By plugin (BCL-199).

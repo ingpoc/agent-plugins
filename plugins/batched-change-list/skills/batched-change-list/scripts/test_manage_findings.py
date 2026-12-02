@@ -27,6 +27,62 @@ RENDERER = Path(__file__).with_name("render.py")
 
 
 class ManageFindingsTests(unittest.TestCase):
+    def test_reconcile_from_prs_is_idempotent_and_leaves_unknown_ids(self):
+        document = json.loads(EXAMPLE.read_text())
+        document["tracking"] = {"pull_request": {"label": "PR #123", "url": "https://github.com/example/project/pull/123"}}
+        document["findings"][0]["agent"] = {
+            "name": "Ada", "harness": "cursor", "session": "session-1", "since": "2026-12-02T10:00:00Z"}
+        prs = [{
+            "number": 200,
+            "url": "https://github.com/example/project/pull/200",
+            "body": "Closes: ISSUE-01, DO-9",
+            "commit_sha": "b" * 40,
+            "merged_at": "2026-12-02T10:00:00Z",
+        }]
+        self.assertTrue(manage_findings.reconcile_from_prs(document, prs))
+        issue = document["findings"][0]
+        self.assertEqual(issue["status"], "verified_fixed")
+        self.assertNotIn("agent", issue)
+        self.assertFalse(any(item["id"] == "DO-9" for item in document["findings"]))
+        again = copy.deepcopy(document)
+        self.assertFalse(manage_findings.reconcile_from_prs(document, prs))
+        self.assertEqual(document, again)
+
+    def test_activity_stamps_the_loop_agent_and_blocked_clears_it(self):
+        ops, page = self.root / "agent.json", self.root / "agent.html"
+        plan = {"action": "set-plan", "plan": {"round": 1, "groups": [{
+            "id": "A", "finding_ids": ["ISSUE-01"], "depends_on": [], "status": "pending",
+            "codex": {"implementer_session": "writer", "reviewer_session": "reviewer"}}]}}
+        activity = {"action": "set-activity", "stage": "plan_fix", "ids": ["ISSUE-01"], "now": "Starting a fix cycle"}
+        env = {"CODEX_INTERNAL_ORIGINATOR_OVERRIDE": "Ada", "CURSOR_CONVERSATION_ID": "session-1"}
+
+        def run(*operations):
+            ops.write_text(json.dumps(list(operations)))
+            return self.cli("batch", self.data, ops, "--render", page, env=env)
+
+        result = run(plan, activity)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        finding = json.loads(self.data.read_text())["findings"][0]
+        self.assertEqual(finding["agent"], {
+            "name": "Ada", "harness": "cursor", "session": "session-1", "since": finding["agent"]["since"]})
+        since = finding["agent"]["since"]
+        self.assertIsNotNone(manage_findings.RENDERER.parse_instant(since))
+        result = run(plan, {**activity, "now": "Still fixing"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.data.read_text())["findings"][0]["agent"]["since"], since)
+        patch = self.root / "block.json"
+        patch.write_text(json.dumps({"status": "blocked", "needs": "Waiting on the owner"}))
+        result = self.cli("update", self.data, "ISSUE-01", patch, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("agent", json.loads(self.data.read_text())["findings"][0])
+
+    def test_loop_agent_needs_a_session(self):
+        self.assertIsNone(manage_findings.loop_agent({}))
+        agent = manage_findings.loop_agent({"CURSOR_CONVERSATION_ID": "session-1"})
+        self.assertEqual(agent["name"], "cursor")
+        self.assertEqual(agent["harness"], "cursor")
+        self.assertEqual(agent["session"], "session-1")
+
     def test_capture_issue_metadata_keeps_state_origin_failure_and_stored_gate(self):
         before = {"findings": [{"id": "DO-4", "status": "pending", "created_at": "2026-11-23T09:00:00Z"}],
                   "tracking": {"round": 1, "pull_request": {"number": 121},
@@ -2026,9 +2082,12 @@ class ManageFindingsTests(unittest.TestCase):
                     operation['none'] = recorded
                 operation['steps'] = steps
             operations_path.write_text(json.dumps(operations))
+        session_keys = ("CURSOR_CONVERSATION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID",
+                        "CLAUDE_SESSION_ID", "GROK_SESSION_ID", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE")
+        cleaned = {key: value for key, value in os.environ.items() if key not in session_keys}
         return subprocess.run([sys.executable, str(SCRIPT), *map(str, args)],
                               text=True, capture_output=True,
-                              env={**os.environ, "BCL_STATE_DIR": str(self.state), **(env or {})})
+                              env={**cleaned, "BCL_STATE_DIR": str(self.state), **(env or {})})
 
     def test_only_registered_live_mutations_create_unsnapshotted_marker(self):
         self.state.mkdir()

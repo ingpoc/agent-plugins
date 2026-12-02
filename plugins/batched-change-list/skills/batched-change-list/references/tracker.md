@@ -30,6 +30,8 @@ python3 "$SKILL_DIR/scripts/manage_findings.py" get /absolute/path/legacy-list.h
 
 Operate on the live file (or a test copy under `BCL_STATE_DIR`), not a stale in-repo snapshot.
 
+A finding may carry `agent` with `name`, `harness`, `session`, and `since`. The loop writes it when a finding moves into plan, fix, or review, and removes it when the finding is fixed or blocked. Do not type it. A tracker without `agent` is still valid. Merged pull requests that contain a `Closes: BCL-1 / DO-2` line are applied by `bcl sync`.
+
 `update` applies a JSON Merge Patch: nested objects merge, arrays replace, `null` removes a field, and `id` cannot change. JSON mutations validate the whole findings file before an atomic write; deleting the last finding is supported. HTML mutations replace only the selected embedded array, so use the JSON source whenever it exists and keep any separately authored summaries in sync.
 
 When adding a finding, write `summary`, `impact`, and `done_when` in plain words for a non-technical reader. Put commands, SHAs, counts, timestamps, and log quotes in `observed` or `details`. Add/update and batch warn on log-like summaries; add also warns when `summary` is missing. Add refuses an entry that shares most title, summary and recommendation words with an open finding and names the matches: append it with `--into ID` (batch `into`) or, for a different cause, pass `--new` (batch `new: true`).

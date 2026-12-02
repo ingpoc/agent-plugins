@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "command": "\"$CURSOR_PLUGIN_ROOT/bin/bcl\" sync --hook",
+        "timeout": 10
+      }
+    ],
+    "stop": [
+      {
+        "command": "\"$CURSOR_PLUGIN_ROOT/bin/bcl\" sync --hook",
+        "timeout": 10
+      }
+    ],
+    "sessionEnd": [
+      {
+        "command": "\"$CURSOR_PLUGIN_ROOT/bin/bcl\" sync --hook",
+        "timeout": 10
+      }
+    ]
+  }
+}
