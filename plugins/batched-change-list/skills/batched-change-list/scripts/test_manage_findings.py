@@ -1509,6 +1509,37 @@ class ManageFindingsTests(unittest.TestCase):
         self.assertNotIn('ISSUE-03', tracking['verification_run']['checks'])
         self.assertIn('Not checked this install', page.read_text())
 
+    def test_cli_add_keeps_a_stopped_run_complete(self):
+        document = json.loads(self.data.read_text())
+        document['tracking'] = {'verification_run': {
+            'id': 'stopped-1', 'status': 'complete', 'build': '0.1.83', 'revision': 'abc',
+            'installed_at': '2026-11-28T10:00:00Z', 'install_evidence': 'receipt',
+            'ended_at': '2026-11-28T11:00:00Z',
+            'stopped': {'reason': 'owner stopped', 'at': '2026-11-28T11:00:00Z'},
+            'checks': {
+                'ISSUE-01': {'state': 'inconclusive', 'stopped': True,
+                             'evidence': 'Run stopped: owner stopped', 'finished_at': '2026-11-28T11:00:00Z'},
+                'ISSUE-02': {'state': 'fixed', 'evidence': 'kept', 'finished_at': '2026-11-28T11:00:00Z'},
+            },
+        }}
+        self.data.write_text(json.dumps(document))
+        entry = self.root / 'stopped-add.json'
+        entry.write_text(json.dumps({
+            'id': 'BCL-203', 'title': 'Stopping verification leaves install lanes busy',
+            'source': 'Agent reported', 'status': 'untested',
+            'observed': 'Lanes stayed installing after the run stopped.',
+            'recommendation': 'Release the install markers.',
+        }))
+        result = self.cli('add', self.data, entry)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        saved = json.loads(self.data.read_text())
+        run = saved['tracking']['verification_run']
+        self.assertEqual(run['status'], 'complete')
+        self.assertEqual(run['stopped'], {'reason': 'owner stopped', 'at': '2026-11-28T11:00:00Z'})
+        self.assertEqual(run['ended_at'], '2026-11-28T11:00:00Z')
+        self.assertNotIn('BCL-203', run['checks'])
+        self.assertIn('BCL-203', [item['id'] for item in saved['findings']])
+
     def test_update_plan_group_accepts_quota_wait_until_and_rejects_bad_value(self):
         ops, page = self.root / 'quota.json', self.root / 'quota.html'
         def batch(*actions):

@@ -2,6 +2,7 @@
 """Validate findings JSON and render a standalone change-list page."""
 import argparse
 import base64
+import hashlib
 import html
 import json
 import mimetypes
@@ -1104,6 +1105,31 @@ def plugin_of(item):
     return match.group(1) if match else "other"
 
 
+def plugin_nav_applies(items):
+    """Plugin groups help only when the list names two real plugins."""
+    names = set()
+    for item in items:
+        name = item.get("_plugin") if isinstance(item.get("_plugin"), str) else plugin_of(item)
+        if isinstance(name, str) and name.strip() and name.strip() != "other":
+            names.add(name.strip())
+    return len(names) >= 2
+
+
+def nav_list_key(title, items):
+    """Preference key for this list, so another list's choice cannot select its groups."""
+    raw = "\n".join([title, *sorted(str(item.get("id", "")) for item in items)])
+    return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+
+def nav_mode_html(enabled, list_key):
+    if not enabled:
+        return ""
+    return ('<div class="nav-mode" role="group" aria-label="Group issues" '
+            f'data-list-key="{html.escape(list_key, quote=True)}">'
+            '<button type="button" data-mode="plugin">By plugin</button>'
+            '<button type="button" data-mode="group">By group</button></div>')
+
+
 def render_hotfix(tracking):
     history = tracking.get("hotfix_history")
     row = next((item for item in reversed(history) if isinstance(item, dict)
@@ -1370,8 +1396,9 @@ def render(data, base, inventory_override=None, now=None, viewer=None):
             label = f"{label}: {latest_step['result']}"
         when = ist_time(latest_step.get("at")) or ""
         latest_html = f'<p class="now-line">{html.escape(" · ".join(part for part in (when, label) if part))}</p>'
-    timeline = (f'<section class="workflow" aria-label="Workflow progress"><div class="workflow-heading"><strong>Workflow · last recorded</strong>{fresh_html}</div>'
-                f'{latest_html}{timeline_steps}{plan_view}{viewer_html}</section>' + render_hotfix(tracking_data))
+    timeline = ('<details class="workflow-fold"><summary>Workflow and plan</summary>'
+                f'<section class="workflow" aria-label="Workflow progress"><div class="workflow-heading"><strong>Workflow · last recorded</strong>{fresh_html}</div>'
+                f'{latest_html}{timeline_steps}{plan_view}{viewer_html}</section></details>' + render_hotfix(tracking_data))
     group_of = {identifier: {"id": str(group.get("id")), "name": str(group.get("name") or group.get("label") or group.get("id"))}
                 for group in groups for identifier in group.get("finding_ids", []) if isinstance(identifier, str)}
     for item in output:
@@ -1382,13 +1409,19 @@ def render(data, base, inventory_override=None, now=None, viewer=None):
     order = tracking_data.get("fix_order") if isinstance(tracking_data.get("fix_order"), dict) else {}
     rank = {identifier: index for index, identifier in enumerate(order.get("ids") or []) if isinstance(identifier, str)}
     output.sort(key=lambda item: rank.get(item["id"], len(rank)))
-    serialized = json.dumps([item for item in output if item["id"] not in excluded], ensure_ascii=True).replace("<", "\\u003c")
+    visible = [item for item in output if item["id"] not in excluded]
+    serialized = json.dumps(visible, ensure_ascii=True).replace("<", "\\u003c")
     run_view = {key: run[key] for key in ("id", "build", "revision", "installed_at", "status")} if run else None
+    list_key = nav_list_key(title, visible)
+    plugin_nav = plugin_nav_applies(visible)
     replacements = {"{{TITLE}}": html.escape(title), "{{FINDINGS_JSON}}": serialized,
                     "{{TRACKING}}": tracking, "{{BUILD_CARD}}": build_card, "{{TIMELINE}}": timeline,
                     "{{VERIFICATION_PROGRESS}}": progress,
-                    "{{RUN_JSON}}": json.dumps(run_view, ensure_ascii=True).replace("<", "\\u003c")}
-    return re.sub(r"\{\{TITLE\}\}|\{\{FINDINGS_JSON\}\}|\{\{TRACKING\}\}|\{\{BUILD_CARD\}\}|\{\{TIMELINE\}\}|\{\{VERIFICATION_PROGRESS\}\}|\{\{RUN_JSON\}\}",
+                    "{{RUN_JSON}}": json.dumps(run_view, ensure_ascii=True).replace("<", "\\u003c"),
+                    "{{NAV_MODE}}": nav_mode_html(plugin_nav, list_key),
+                    "{{PLUGIN_NAV}}": "true" if plugin_nav else "false",
+                    "{{NAV_LIST_KEY}}": json.dumps(list_key)}
+    return re.sub(r"\{\{TITLE\}\}|\{\{FINDINGS_JSON\}\}|\{\{TRACKING\}\}|\{\{BUILD_CARD\}\}|\{\{TIMELINE\}\}|\{\{VERIFICATION_PROGRESS\}\}|\{\{RUN_JSON\}\}|\{\{NAV_MODE\}\}|\{\{PLUGIN_NAV\}\}|\{\{NAV_LIST_KEY\}\}",
                   lambda match: replacements[match.group()], template)
 
 

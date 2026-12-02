@@ -4193,9 +4193,8 @@ def run(args, parser):
                 write(path, original, store, findings)
                 print(f"Appended {item.get('id', 'entry')} to {args.into}")
                 return 0
-            if store["kind"] == "json" and run.get("status") in ("active", "complete"):
-                run["status"] = "active"
-                run["checks"][item["id"]] = {"state":"pending"}
+            if store["kind"] == "json" and run.get("status") == "active":
+                run.setdefault("checks", {})[item["id"]] = {"state": "pending"}
             write(path, original, store, findings)
             print(f"Added {item['id']}")
             return 0

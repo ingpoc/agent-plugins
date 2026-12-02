@@ -26,6 +26,10 @@ Portable [Agent Plugin](https://agent-plugins.org/specification). Install: [`AGE
 
 **License.** MIT (repository root [`LICENSE`](../../LICENSE)).
 
+## 0.1.84
+
+- See [the package changelog](CHANGELOG.md#0184) for single-app navigation, the owner review card, and stopped-run adds.
+
 ## 0.1.83
 
 - See [the package changelog](CHANGELOG.md#0183) for concurrent finish snapshot retry hardening.

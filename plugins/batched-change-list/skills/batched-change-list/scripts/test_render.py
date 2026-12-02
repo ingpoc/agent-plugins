@@ -327,6 +327,10 @@ if(done.cls!=='nav-group nav-done'||text(done.children[0].children[0])!=='Done Â
         self.assertEqual([row['_plugin'] for row in json.loads(payload)],
                          ['batched-change-list'] * 3 + ['agent-computer-use', 'context-ledger'])
         self.assertIn('data-mode="plugin">By plugin</button><button type="button" data-mode="group">By group</button>', page)
+        self.assertIn('data-list-key="', page)
+        self.assertIn('const pluginNav=true;', page)
+        self.assertIn("localStorage.getItem('change-list-nav-mode:'+", page)
+        self.assertNotIn("localStorage.getItem('change-list-nav-mode')", page)
         template = (Path(__file__).parent.parent / 'templates/change-list.html').read_text()
         start = template.index('const navList=')
         build = template[start:template.index('\n', template.index('function addNavItem', start))]
@@ -346,6 +350,63 @@ if(bcl[1].cls!=='nav-item'||!text(bcl[1]).includes('BCL-02'))process.exit(4);
 if(bcl[2].cls!=='nav-group nav-done'||text(bcl[2].children[0].children[0])!=='Done Â· 1 verified'||!text(bcl[2]).includes('BCL-03'))process.exit(5);
 """).replace('PAYLOAD', json.dumps(payload))
         subprocess.run(['node', '-e', program], check=True)
+
+    def test_single_app_list_hides_plugin_groups_and_keeps_another_lists_choice(self):
+        data = json.loads((Path(__file__).parent.parent / 'examples/findings.json').read_text())
+        page = renderer.render(data, Path(__file__).parent.parent)
+        self.assertNotIn('By plugin', page)
+        self.assertNotIn('class="nav-mode"', page)
+        self.assertIn('const pluginNav=false;', page)
+        self.assertRegex(page, r'const navListKey="[0-9a-f]{16}";')
+        single_key = re.search(r'const navListKey="([0-9a-f]{16})"', page).group(1)
+        mixed = json.loads((Path(__file__).parent.parent / 'examples/findings.json').read_text())
+        first = mixed['findings'][0]
+        mixed['findings'] = [dict(first, id='BCL-01', title='Ledger issue'),
+                             dict(first, id='ACU-01', title='Computer issue')]
+        other = renderer.render(mixed, Path(__file__).parent.parent)
+        other_key = re.search(r'const navListKey="([0-9a-f]{16})"', other).group(1)
+        self.assertNotEqual(single_key, other_key)
+        self.assertIn('By plugin', other)
+        template = (Path(__file__).parent.parent / 'templates/change-list.html').read_text()
+        choose = re.search(r"let navMode='plugin';try\{.*?\}catch\{\}", template).group(0)
+        program = r"""
+const store={};
+const localStorage={getItem(key){return Object.prototype.hasOwnProperty.call(store,key)?store[key]:null},setItem(key,value){store[key]=value}};
+function choose(pluginNav,navListKey){CHOOSE;return navMode}
+localStorage.setItem('change-list-nav-mode:'+OTHER,'plugin');
+localStorage.setItem('change-list-nav-mode','plugin');
+if(choose(false,SINGLE)!=='group')process.exit(1);
+if(choose(true,SINGLE)!=='plugin')process.exit(2);
+localStorage.setItem('change-list-nav-mode:'+SINGLE,'group');
+if(choose(true,OTHER)!=='plugin')process.exit(3);
+if(choose(true,SINGLE)!=='group')process.exit(4);
+if(choose(false,OTHER)!=='group')process.exit(5);
+""".replace('CHOOSE', choose).replace('SINGLE', json.dumps(single_key)).replace('OTHER', json.dumps(other_key))
+        subprocess.run(['node', '-e', program], check=True)
+
+    def test_owner_review_leads_with_the_issue_and_keeps_workflow_on_demand(self):
+        template = (Path(__file__).parent.parent / 'templates/change-list.html').read_text()
+        show = template.split('function show(){', 1)[1]
+        impact = show.index("part('Why it matters',selected.impact)")
+        done = show.index("part('Done when',selected.done_when)")
+        evidence = show.index("node('details',null,'evidence')")
+        self.assertLess(impact, evidence)
+        self.assertLess(done, evidence)
+        self.assertNotIn("part('Why it matters',selected.impact,detail)", show)
+        self.assertNotIn("part('Done when',selected.done_when,detail)", show)
+        self.assertNotIn('-webkit-line-clamp', template)
+        data = json.loads((Path(__file__).parent.parent / 'examples/findings.json').read_text())
+        data['tracking'] = {'workflow': {'stage': 'plan_fix', 'updated_at': '2026-11-28T10:00:00Z'},
+                            'plan': {'round': 1, 'groups': [
+                                {'id': 'A', 'name': 'Open item', 'finding_ids': ['ISSUE-01'], 'status': 'planned'}]}}
+        page = renderer.render(data, Path(__file__).parent.parent)
+        self.assertLess(page.index('id="issue"'), page.index('class="workflow-fold"'))
+        self.assertIn('<details class="workflow-fold"><summary>Workflow and plan</summary>', page)
+        self.assertIn('aria-label="Workflow progress"', page)
+        self.assertIn('<summary>Workflow and plan</summary>', page)
+        folded = page.split('<details class="workflow-fold">', 1)[1].split('</details>', 1)[0]
+        self.assertIn('class="plan-head"', folded)
+        self.assertIn('a.title=item.title', template)
 
     def test_review_is_one_step_in_the_workflow_strip(self):
         workflow = renderer.render_workflow('review', [], 0, 15, False, 0, 1)

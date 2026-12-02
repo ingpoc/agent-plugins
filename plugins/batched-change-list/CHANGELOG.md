@@ -1,3 +1,9 @@
+## 0.1.84
+
+- A single-app list opens on issue groups and remembers that choice only for this list; a list that names two plugins still offers By plugin (BCL-199).
+- The issue card leads with why it matters and what done looks like. Workflow and the plan stay under Workflow and plan, and issue titles wrap instead of being cut off (BCL-200).
+- `manage_findings.py add` keeps a stopped or completed verification run closed. A check is added only while that run is still active (BCL-203).
+
 ## 0.1.83
 
 - Concurrent job finishes no longer double-apply a landed receipt when a sibling snapshot races: finish-job is idempotent for the same exit code, and job writes retry snapshots without re-batching (BCL concurrent finish flake).
