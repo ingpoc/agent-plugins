@@ -85,6 +85,8 @@ To capture an explicitly launched Codex CLI job, run `bin/developer-observabilit
 
 Cursor CLI headless runs are captured by default. A plugin hook (`hooks/cursor-hooks.json` → `bin/developer-observability cursor-hook`) records model, status, duration and refusal errors for every Cursor session. Official tokens come from Cursor's own result `usage`, which only `-p --output-format json|stream-json` prints: run jobs through `bin/developer-observability cursor-capture --format json -- --trust -p --model <model> "prompt"` (the wrapper finds `agent` on PATH, so do not write `agent` after `--`; use `--model`, because Cursor CLI 2026.11.19 rejects `-m`), or record a saved output with `cursor-usage --ingest FILE`. Read runs back with `bin/developer-observability cursor-usage --run UUID` or `--since/--until`, or with `observability_cursor_runs`. Captured runs record `agent --version` as `cursor_version`. Cursor reports no cost or model version, so both stay null. Details: `skills/developer-observability/references/cursor-cli-runs.md`.
 
+Grok Build and Grok Bot job tokens come from `grok usage`, per job (session) and per round (turn). `hooks/hooks.json` records the current session on Stop, SubagentStop and SessionEnd. `bin/developer-observability grok-usage` records every discovered session. A field the ledger does not provide is the string `not_reported`. Read them back with `grok-usage show` or `observability_grok_runs`. Details: `skills/developer-observability/references/grok-job-tokens.md`.
+
 ## Interface
 
 Task tools: `observability_tasks` lists recent runs,

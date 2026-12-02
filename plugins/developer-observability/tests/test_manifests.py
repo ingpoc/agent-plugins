@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'runtime'))
 from collector import VERSION as COLLECTOR_VERSION  # noqa: E402
 
-VERSION = '0.1.40'
+VERSION = '0.1.41'
 PLACEHOLDERS = ('${PLUGIN_ROOT}', '${CURSOR_PLUGIN_ROOT}', '${CLAUDE_PLUGIN_ROOT}')
 
 
@@ -62,12 +62,22 @@ class ManifestTests(unittest.TestCase):
 
     def test_no_personal_paths_or_secrets_in_package(self):
         pattern = re.compile(r'/Users/[A-Za-z]|gurusharan|sk-[A-Za-z0-9]{20}|gh[pousr]_[A-Za-z0-9]{20}')
+        skip = {'node_modules', '__pycache__', '.ruff_cache', '.pytest_cache'}
         for path in ROOT.rglob('*'):
-            skip = {'node_modules', '__pycache__', '.ruff_cache', '.pytest_cache'}
-            if path.is_file() and not skip & set(path.parts) and path.suffix in {'.py', '.json', '.md', '.sh', ''}:
-                if 'tests' in path.relative_to(ROOT).parts:
-                    continue  # fixtures carry fake secrets and paths on purpose
-                self.assertIsNone(pattern.search(path.read_text(errors='ignore')), str(path))
+            # test_pr96 keeps scratch in the plugin root and removes it while this scan runs in parallel CI.
+            if any(part.startswith('.pr96-') for part in path.parts):
+                continue
+            try:
+                if not path.is_file():
+                    continue
+                text = path.read_text(errors='ignore')
+            except FileNotFoundError:
+                continue
+            if skip & set(path.parts) or path.suffix not in {'.py', '.json', '.md', '.sh', ''}:
+                continue
+            if 'tests' in path.relative_to(ROOT).parts:
+                continue  # fixtures carry fake secrets and paths on purpose
+            self.assertIsNone(pattern.search(text), str(path))
 
 
 if __name__ == '__main__':
