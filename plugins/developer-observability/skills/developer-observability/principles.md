@@ -9,7 +9,7 @@ Don't block on human. Decide reversible; ask only risky/ambiguous.
 Guard context. Read deltas, short outputs, no full rereads.
 Idempotent steps. Safe to rerun; no half-done state.
 Small verifiable units. One change, one check, next.
-Words=tokens. Min words; grammar optional; no extra/dup.
+Every word = token. Fewest high-signal words. Grammar optional.
 Use the MCP directly. Kindle and Decider own collection and repair.
 Task X: observability_tasks, then observability_task, then task_detail only if needed.
 One finding per failing test. Fix text is assertion- and kind-based.
