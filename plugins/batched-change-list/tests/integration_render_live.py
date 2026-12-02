@@ -61,16 +61,15 @@ class RenderedViewerTests(unittest.TestCase):
                 self.assertTrue(start.get("ok"), start)
                 started = True
                 actions = {"actions": [
-                    {"type": "locator", "locator": {"by": "css", "selector": ".nav-mode button", "first": True}, "operation": "is_visible"},
-                    {"type": "evaluate", "expression": "getComputedStyle(document.querySelector('.nav-mode button')).fontSize"},
-                    {"type": "evaluate", "expression": "document.querySelector('.plan-head').innerText"},
+                    {"type": "evaluate", "expression": "document.querySelector('.nav-mode')===null"},
+                    {"type": "evaluate", "expression": "getComputedStyle(document.querySelector('nav a')).fontSize"},
+                    {"type": "evaluate", "expression": "(()=>{const fold=document.querySelector('details.workflow-fold');fold.open=true;return document.querySelector('.plan-head').innerText})()"},
                 ]}
                 response = invoke("send", "--workdir", str(workdir), "--timeout", "30", json.dumps(actions))["response"]
                 self.assertTrue(response.get("success"), response)
-                visible = response["results"][0]["value"]
-                font, heading = [item["result"] for item in response["results"][1:]]
+                single_app, font, heading = [item["result"] for item in response["results"]]
                 with self.subTest("navigation text"):
-                    self.assertTrue(visible, "navigation button must be visible")
+                    self.assertTrue(single_app, "a single-app list has no plugin grouping control")
                     self.assertGreaterEqual(float(font.removesuffix("px")), 16)
                 with self.subTest("mixed lane heading"):
                     self.assertIn("2 open lanes", heading)
