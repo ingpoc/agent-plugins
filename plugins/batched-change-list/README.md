@@ -26,6 +26,10 @@ Portable [Agent Plugin](https://agent-plugins.org/specification). Install: [`AGE
 
 **License.** MIT (repository root [`LICENSE`](../../LICENSE)).
 
+## 0.1.87
+
+- See [the package changelog](CHANGELOG.md#0187) for recording a verified outcome on a merged list before rollover.
+
 ## 0.1.86
 
 - See [the package changelog](CHANGELOG.md#0186) for Grok identity, collect agent stamps, `bcl record`, and same-port rollover.

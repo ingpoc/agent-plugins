@@ -2028,7 +2028,11 @@ def _main():
     workflow = tracking.get("workflow") if isinstance(tracking.get("workflow"), dict) else {}
     merged_list = workflow.get("stage") == "merged"
     pending_rollover = bool(record.get("rollover_pending"))
-    if pending_rollover and not (begins_collect or post_merge_introspect or (args.stage == "rollover" and merged_list)):
+    # A merged list can still store outcomes and be read before rollover. status
+    # returns above; tracker get never enters this gate. Every other stage stays blocked.
+    merged_pending_ok = merged_list and args.stage in {"record", "status", "get"}
+    if pending_rollover and not (begins_collect or post_merge_introspect
+                                  or (args.stage == "rollover" and merged_list) or merged_pending_ok):
         if merged_list:
             parser.error("merged is terminal; run bcl rollover --new-pr N --new-url URL --worktree NAME")
         parser.error("run bcl start to begin Collect before using the new list")
