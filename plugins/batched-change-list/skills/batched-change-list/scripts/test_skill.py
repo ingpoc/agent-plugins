@@ -16,6 +16,8 @@ class SkillLayoutTests(unittest.TestCase):
         self.assertIn('bcl status --delta', body)
         self.assertIn('`references/standing-rules.md`', body)
         self.assertEqual(body.count("[principles.md](principles.md)"), 1)
+        self.assertIn("bcl verify-shots", body)
+        self.assertIn("bcl brief", body)
         for phrase in ('python3 scripts/statechart.py','python3 -m unittest discover'):
             self.assertIn(phrase,body)
         rules=(REFS/'standing-rules.md').read_text()
@@ -85,6 +87,29 @@ class SkillLayoutTests(unittest.TestCase):
             self.assertLess(compare_skill.score(regressed),compare_skill.score(ROOT))
             result=subprocess.run([sys.executable,str(ROOT/'scripts/compare_skill.py'),str(regressed),str(frozen)],capture_output=True,text=True)
             self.assertNotEqual(result.returncode,0,result.stdout+result.stderr)
+
+    def test_shape_keeps_when_load_tables_and_skill_root(self):
+        skill = SKILL.read_text()
+        named = set(re.findall(r"references/([\w.-]+\.md)", skill))
+        on_disk = {path.name for path in REFS.glob("*.md")}
+        self.assertEqual(named, on_disk)
+        self.assertIn("[principles.md](principles.md)", skill)
+        for path in [SKILL, *REFS.glob("*.md"), ROOT / "principles.md"]:
+            lines = path.read_text(encoding="utf-8").splitlines()
+            index = 0
+            while index < len(lines):
+                if not lines[index].startswith("|"):
+                    index += 1
+                    continue
+                block = []
+                while index < len(lines) and lines[index].startswith("|"):
+                    block.append(lines[index])
+                    index += 1
+                data_rows = [line for line in block if not re.match(r"^\|\s*:?-{3,}", line)]
+                self.assertLessEqual(len(data_rows) - 1, 5, path.name)
+        for path in ROOT.rglob("*.py"):
+            for match in re.finditer(r"parents\[\s*(\d+)\s*\]", path.read_text(encoding="utf-8")):
+                self.assertLess(int(match.group(1)), 2, path)
 
     def test_shape_tool_lookup_uses_skill_refine_install(self):
         tool=Path(os.environ.get('SKILL_SHAPE_PATH', Path.home()/'.agents/skills/skill-refine/scripts/skill_shape.py'))

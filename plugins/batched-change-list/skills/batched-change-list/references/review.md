@@ -11,3 +11,7 @@ Quota-out fallback: fixes and reviews run on Codex first; if the Codex quota run
 Run the repository's pre-push check once per lane, right before push, with `bcl job --phase presuite --ids ID [--ids ID] -- COMMAND`; lanes shipping together share one job. For agent-plugins, use `python3 scripts/prepush.py --files FILE...` on the reviewed diff (it drives `scripts/check.py`). Before that push on an open PR `N`, commit `docs/triage/pr-N-findings.json` (tracker `pull_request.url` → `/pull/N`) and `docs/triage/pr-N.html` from `render.py` with no `--live` (relative time anchors to `workflow.updated_at`), and put a `Closes:` line in the pull request body. CI requires both. When the pair is committed, CI still fails if the HTML drifts. Fix jobs run only the lane's tests. Required Origin CI tests the exact PR head and must pass before merge. Install still requires a passed pre-push check and independent review for each lane.
 
 `check_install_sessions.py` validates the selected lane and review receipts before Install.
+
+## Review brief
+
+Generate the reviewer prompt from stored state with `bcl brief --ids ID`. The first review gets the stored finding text and the lane verify command. A later review gets only what changed since the last verdict: log paths and the failing excerpt, plus token counts for the full resend and for this delta. Send that delta. Do not paste the earlier logs or verdicts again.
