@@ -3059,6 +3059,13 @@ def closing_ids(body):
     return list(dict.fromkeys(found))
 
 
+def pull_request_check(has_filed_finding, body):
+    """Pass a pull request that has a filed finding or a Closes line. Either one is enough."""
+    if has_filed_finding or closing_ids(body if isinstance(body, str) else ""):
+        return None
+    return "no matching current PR tracker found and the pull request has no Closes line"
+
+
 def _active_job_ids(document):
     tracking = document.get("tracking") if isinstance(document, dict) else None
     plan = tracking.get("plan") if isinstance(tracking, dict) else None

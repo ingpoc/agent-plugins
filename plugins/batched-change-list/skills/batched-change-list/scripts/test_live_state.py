@@ -1075,6 +1075,85 @@ class RepoViewerPortTests(unittest.TestCase):
             other = live_state._project_port('other/project')
             self.assertNotEqual(other, expected)
 
+    def test_start_adopts_the_repo_viewer_already_on_the_saved_port(self):
+        temp = tempfile.TemporaryDirectory(); self.addCleanup(temp.cleanup)
+        root = Path(temp.name); state = root / 'state'; home = root / 'home'
+        (home / 'report').mkdir(parents=True)
+        example = json.loads((Path(__file__).resolve().parents[1] / 'examples/findings.json').read_text())
+        live = state / 'owner--project' / '1.json'; live.parent.mkdir(parents=True)
+        live.write_text(json.dumps({**example, 'title': 'Adopted list marker'}))
+        record = {'repo': 'owner/project', 'id': '1', 'live': str(live), 'home': str(home),
+                  'snapshot': 'report/pr-1-findings.json', 'html': 'report/pr-1.html', 'viewer_port': 0}
+        proc = None
+        def cleanup():
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+            viewer_test_guard.stop_viewers(root, ())
+        self.addCleanup(cleanup)
+        with patch.object(live_state, 'STATE', state):
+            live_state.save_registry({'owner/project/1': record})
+            page, base = live_state.report_paths(record, live)
+            port = live_state._project_port('owner/project')
+            record['viewer_port'] = port
+            live_state.save_registry({'owner/project/1': record})
+            metadata = state / 'viewers' / 'adopt.viewer.json'
+            metadata.parent.mkdir(parents=True, exist_ok=True)
+            metadata.write_text(json.dumps({
+                'instance': 'adopt-instance', 'path': str(live.resolve()),
+                'version': 'v1', 'started': 'Dec 3, 2026, 3:00 PM IST',
+            }))
+            (state / 'viewers' / 'owner--project.json').write_text(json.dumps({'port': port, 'pid': None}))
+            proc = subprocess.Popen(
+                [sys.executable, str(live_state.SCRIPTS / 'serve.py'), str(page), '--port', str(port),
+                 '--data', str(live), '--base', str(base), '--viewer-metadata', str(metadata)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                try:
+                    with urlopen(f'http://127.0.0.1:{port}/__bcl_health', timeout=0.2) as response:
+                        if json.load(response)['pid'] == proc.pid:
+                            break
+                except (OSError, ValueError):
+                    time.sleep(0.05)
+            else:
+                self.fail('repo viewer did not answer health')
+            with patch.object(live_state.subprocess, 'Popen') as popen:
+                adopted = live_state.ensure_viewer('owner/project/1', record, live, 'v1')
+            popen.assert_not_called()
+            self.assertEqual(adopted['port'], port)
+            self.assertEqual(adopted['pid'], proc.pid)
+            self.assertEqual(Path(adopted['data']).resolve(), live.resolve())
+            self.assertEqual(live_state.registry()['owner/project/1']['viewer_port'], port)
+
+    def test_saved_port_held_by_another_process_is_not_adopted(self):
+        class Silent(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_error(404)
+            def log_message(self, *_args):
+                return
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Silent)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        port = server.server_address[1]
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp) / 'state'; home = Path(temp) / 'home'; (home / 'report').mkdir(parents=True)
+            (home / 'report/page.html').write_text('<html></html>')
+            live = Path(temp) / 'live.json'; live.write_text('{}')
+            record = {'home': str(home), 'snapshot': 'report/data.json', 'html': 'report/page.html',
+                      'repo': 'owner/project', 'id': '1', 'live': str(live), 'viewer_port': port}
+            with patch.object(live_state, 'STATE', state), \
+                    patch.object(live_state.subprocess, 'Popen') as popen:
+                live_state.save_registry({'owner/project/1': record})
+                with self.assertRaisesRegex(RuntimeError, f'port {port} is occupied'):
+                    live_state.ensure_viewer('owner/project/1', record, live, 'v1')
+                self.assertEqual(live_state.registry()['owner/project/1']['viewer_port'], port)
+            popen.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()
