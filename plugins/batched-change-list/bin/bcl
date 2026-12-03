@@ -663,6 +663,7 @@ def _merge_check(data, record, version):
     excluded = set(rollover.get("excluded_ids", []))
     omitted = {}
     pending = []
+    carried = []
     for issue in findings:
         issue_id = issue["id"]
         if issue["status"] == "verified_fixed":
@@ -671,6 +672,8 @@ def _merge_check(data, record, version):
                 reason = "current_check_does_not_preserve_verification"
             if reason:
                 omitted[issue_id] = reason
+        elif issue["status"] == "blocked":
+            carried.append(issue_id)
         elif issue["status"] not in manage_findings.CLOSED_STATUSES:
             pending.append(issue_id)
     remote = _merge_check_remote(pr.get("url") or "", record["home"])
@@ -701,6 +704,7 @@ def _merge_check(data, record, version):
         "pr": pr.get("label"), "remote": remote, "stage": stage,
         "successor_pr": successor,
         "gates": gates, "verified_exclusions": omitted, "pending_ids": pending,
+        "carried_ids": carried,
         "recorded_overrides": sorted({x["action"] for x in rollover.get("forced_gate_overrides", [])
                                       if x.get("cycle") == tracking.get("cycle")}),
         "next_action": next_action,
@@ -1814,6 +1818,8 @@ def _main():
     parser.add_argument("--dry-run", action="store_true"); parser.add_argument("--no-record", action="store_true")
     parser.add_argument("--shared", action="store_true")
     parser.add_argument("--open", action="store_true", help="status: show open issues and recorded costs without starting a viewer")
+    parser.add_argument("--full", action="store_true", help="status: include the long lane message for every lane")
+    parser.add_argument("--delta", action="store_true", help="status: print only finding and lane changes since the last delta")
     parser.add_argument("--new-pr", type=int); parser.add_argument("--new-url"); parser.add_argument("--worktree")
     parser.add_argument("--merge-commit"); parser.add_argument("--merged-at"); parser.add_argument("--base-branch")
     parser.add_argument("--force", action="store_true")
@@ -1837,8 +1843,10 @@ def _main():
         parser.error("unknown stage")
     if args.hook and args.stage != "sync":
         parser.error("--hook is only valid with sync")
-    if args.open and args.stage != "status":
-        parser.error("--open is only valid with status")
+    if (args.open or args.full or args.delta) and args.stage != "status":
+        parser.error("--open, --full, and --delta are only valid with status")
+    if sum((args.open, args.full, args.delta)) > 1:
+        parser.error("status accepts only one of --open, --full, or --delta")
     if args.install is not None and (args.stage != "verify" or not args.ids or args.shared or args.force or args.reason or args.dry_run):
         parser.error("--install requires lane verify with explicit --ids and no shared check or override")
     if args.stage == "closeout" and (not args.new_pr or args.new_pr < 1 or not args.worktree
@@ -1895,7 +1903,7 @@ def _main():
     resuming_hotfix = args.hotfix_resume or (args.stage == "rollover" and args.hotfix_id)
     if (record and record.get("home") and not record.get("rollover_pending")
             and args.stage not in ("closeout", "stop-viewer", "merged", "repair-merged", "snapshot", "release-check", "merge-check", "sync")
-            and not (args.open or drafting_introspect or resuming_hotfix)):
+            and not (args.open or args.full or args.delta or drafting_introspect or resuming_hotfix)):
         _ensure_viewer(parser, key, record, live, plugin_version, args.stage)
     if args.stage == "adopt":
         if not record: parser.error("could not register tracker")
@@ -2009,6 +2017,21 @@ def _main():
                               "rollover_pending": bool(record.get("rollover_pending")), "open": open_rows,
                               "costs": check_introspect.phase_costs(tracking)}, indent=2))
             return
+        if args.delta:
+            findings_map, lanes_map = manage_findings.check_gate_count.status_maps(data)
+            path = live_state.STATE / "status-delta" / (
+                live_state.safe_component(f"{record.get('repo', 'list')}--{record.get('id', 'list')}") + ".json")
+            previous = None
+            if path.is_file():
+                try:
+                    previous = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    previous = None
+            payload, baseline = manage_findings.check_gate_count.status_delta(findings_map, lanes_map, previous)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(baseline), encoding="utf-8")
+            print(json.dumps(payload, ensure_ascii=False))
+            return
         recorded_stage = tracking.get("workflow", {}).get("stage")
         plan = tracking.get("plan")
         groups = lane_render.plan_groups_for_round(plan, lane_render.rollover_round(tracking))
@@ -2016,7 +2039,26 @@ def _main():
         fixed, threshold, report_met = workflow_definition.run_check("gate", data)
         verified_fixed, verified_threshold, verified_met = manage_findings.check_gate_count.verified_gate_count(data)
         _, rollover_threshold, rollover_met = manage_findings.check_gate_count.rollover_gate_count(data)
-        print(json.dumps({"adopted": True, "live": str(live), "stage": current_stage, "recorded_stage": recorded_stage, "cycle": tracking.get("cycle", 1), "report_gate": {"fixed": fixed, "threshold": threshold, "met": report_met}, "verified_gate": {"fixed": verified_fixed, "threshold": verified_threshold, "met": verified_met}, "rollover_gate": {"fixed": fixed, "threshold": rollover_threshold, "met": rollover_met}, "plan": [{"id": g.get("id"), "status": g.get("status"), "message": lane_render.lane_issue_status(g, lane_render.rollover_round(tracking), (tracking.get("workflow") or {}).get("paused")).get("copy")} for g in tracking.get("plan", {}).get("groups", [])]}, indent=2)); return
+        lanes = []
+        for group in tracking.get("plan", {}).get("groups", []):
+            lane = {"id": group.get("id"), "status": group.get("status")}
+            if args.full:
+                lane["message"] = lane_render.lane_issue_status(
+                    group, lane_render.rollover_round(tracking),
+                    (tracking.get("workflow") or {}).get("paused")).get("copy")
+            lanes.append(lane)
+        blocked = [row["id"] for row in data.get("findings", [])
+                   if isinstance(row, dict) and row.get("status") == "blocked"]
+        open_count = sum(1 for row in data.get("findings", [])
+                         if isinstance(row, dict) and row.get("status") not in manage_findings.CLOSED_STATUSES)
+        print(json.dumps({"adopted": True, "live": str(live), "stage": current_stage,
+                          "recorded_stage": recorded_stage, "cycle": tracking.get("cycle", 1),
+                          "round": lane_render.rollover_round(tracking), "open": open_count, "blocked": blocked,
+                          "report_gate": {"fixed": fixed, "threshold": threshold, "met": report_met},
+                          "verified_gate": {"fixed": verified_fixed, "threshold": verified_threshold, "met": verified_met},
+                          "rollover_gate": {"fixed": fixed, "threshold": rollover_threshold, "met": rollover_met},
+                          "plan": lanes}, indent=2))
+        return
     if args.stage == "merge-check":
         print(json.dumps(_merge_check(data, record, plugin_version), separators=(",", ":")))
         return

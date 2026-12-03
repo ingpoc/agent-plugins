@@ -26,59 +26,9 @@ Portable [Agent Plugin](https://agent-plugins.org/specification). Install: [`AGE
 
 **License.** MIT (repository root [`LICENSE`](../../LICENSE)).
 
-## 0.1.91
+## Versions
 
-- See [the package changelog](CHANGELOG.md#0191) for readable text, secondary contrast, the trail, the Needs you queue, and expanded blocked and regressed rows.
-
-## 0.1.90
-
-- See [the package changelog](CHANGELOG.md#0190) for the pinned workflow strip, record and add failures, and the pull-request check that requires both a filed finding and a `Closes:` line.
-
-## 0.1.89
-
-- See [the package changelog](CHANGELOG.md#0189) for the pull-request check, adopting a viewer on the saved port, and header wrapping.
-
-## 0.1.88
-
-- See [the package changelog](CHANGELOG.md#0188) for the sticky stage bar on the change-list page.
-
-## 0.1.87
-
-- See [the package changelog](CHANGELOG.md#0187) for recording a verified outcome on a merged list before rollover.
-
-## 0.1.86
-
-- See [the package changelog](CHANGELOG.md#0186) for Grok identity, collect agent stamps, `bcl record`, and same-port rollover.
-
-## 0.1.85
-
-- See [the package changelog](CHANGELOG.md#0185) for merged-pull-request sync and the per-finding agent badge.
-
-## 0.1.84
-
-- See [the package changelog](CHANGELOG.md#0184) for single-app navigation, the owner review card, and stopped-run adds.
-
-## 0.1.83
-
-- See [the package changelog](CHANGELOG.md#0183) for concurrent finish snapshot retry hardening.
-
-## 0.1.82
-
-- See [the package changelog](CHANGELOG.md#0182) for the lean flow and BCL-195 fix.
-
-## 0.1.81
-
-- Adds direct hotfix admission with scoped evidence and exact-head authorization, resumable merge and rollover, and a bounded hotfix status card.
-
-## 0.1.80
-
-- Current-install checks no longer inherit historical verification; guarded recovery restores affected lane history (BCL-202).
-
-## 0.1.79
-
-- Concurrent jobs can reuse a healthy viewer without failing its ownership check (BCL-191).
-- The viewer shows open and settled lane counts and keeps navigation text readable (BCL-192).
-- A lane stops after two consecutive plan reviews request changes; an owner can unblock it to retry (BCL-197).
+Version-by-version notes are in [CHANGELOG.md](CHANGELOG.md). Read that file when you need a specific release.
 
 ## Benchmarks
 

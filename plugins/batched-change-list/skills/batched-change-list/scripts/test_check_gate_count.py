@@ -195,6 +195,50 @@ class GateCountTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(expected, result.stdout)
 
+    def test_blocked_finding_does_not_hold_verified_lanes(self):
+        def data(verified, blocked=0, untested=0):
+            findings = [{"id": f"V-{i}", "status": "verified_fixed"} for i in range(verified)]
+            findings += [{"id": f"B-{i}", "status": "blocked"} for i in range(blocked)]
+            findings += [{"id": f"U-{i}", "status": "untested"} for i in range(untested)]
+            return {"findings": findings, "tracking": {}}
+        self.assertEqual(check.rollover_gate_count(data(15, 1))[:3], (15, 16, True))
+        self.assertEqual(check.merge_gate_count(data(15, 1)), (15, 16, True))
+        self.assertFalse(check.rollover_gate_count(data(15))[2])
+        self.assertFalse(check.merge_gate_count(data(15))[2])
+        self.assertFalse(check.rollover_gate_count(data(14, 1))[2])
+        self.assertFalse(check.merge_gate_count(data(14, 1))[2])
+        self.assertFalse(check.rollover_gate_count(data(15, 1, 1))[2])
+        self.assertTrue(check.rollover_gate_count(data(16, 1))[2])
+
+    def test_blocked_lane_is_not_in_flight(self):
+        document = {"findings": [
+            {"id": "A", "status": "verified_fixed"},
+            {"id": "B", "status": "blocked"},
+        ], "tracking": {"plan": {"groups": [
+            {"id": "verified", "finding_ids": ["A"], "status": "verified"},
+            {"id": "stuck", "finding_ids": ["B"], "status": "blocked", "phase": "fix"},
+        ]}}}
+        self.assertTrue(manage_findings.release_check_payload(document)["clear"])
+        self.assertEqual(manage_findings.release_check_payload(document)["lanes"], [])
+        named = manage_findings.release_check_payload(document, included_ids=["B"])
+        self.assertFalse(named["clear"])
+        self.assertEqual([lane["id"] for lane in named["lanes"]], ["stuck"])
+        document["tracking"]["plan"]["groups"].append(
+            {"id": "busy", "finding_ids": ["A"], "status": "running", "phase": "fix"})
+        self.assertFalse(manage_findings.release_check_payload(document)["clear"])
+
+    def test_status_delta_prints_only_changes(self):
+        findings = {"ISSUE-01": "untested", "BLOCKED-01": "blocked"}
+        lanes = {"A": "planned"}
+        first, baseline = check.status_delta(findings, lanes, None)
+        self.assertFalse(first["delta"])
+        self.assertEqual(first["blocked"], ["BLOCKED-01"])
+        self.assertNotIn("ISSUE-01", json.dumps(first))
+        findings["ISSUE-01"] = "verified_fixed"
+        second, _ = check.status_delta(findings, lanes, baseline)
+        self.assertEqual(second["changed"], [
+            {"id": "ISSUE-01", "kind": "finding", "change": "status", "from": "untested", "to": "verified_fixed"}])
+
     def test_invalid_tracker_fails_loudly(self):
         with tempfile.TemporaryDirectory() as directory:
             data = Path(directory) / "tracker.json"

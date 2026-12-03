@@ -1019,7 +1019,8 @@ def gate_exclusion(item, excluded):
     return None
 
 
-def rollover_gate(findings, tracking):
+def gate_partition(findings, tracking):
+    """Split the counted list into verified work and blocked findings that are carried."""
     threshold = tracking.get("rollover_threshold", DEFAULT_ROLLOVER_THRESHOLD)
     if type(threshold) is not int or threshold < 1:
         raise ValueError("tracking.rollover_threshold must be a positive integer")
@@ -1036,10 +1037,30 @@ def rollover_gate(findings, tracking):
     def currently_fixed(item):
         check = checks.get(item["id"], {}) if isinstance(checks, dict) else {}
         return item.get("status") == "verified_fixed" and check_keeps_verified(check)
+    carried = [item for item in counted if item.get("status") == "blocked"]
     fixed = sum(currently_fixed(item) for item in counted)
+    # A blocked finding stays open for the report gate. Parking it is what removes it from that count.
     has_open = any(item.get("status") != "closed" and not currently_fixed(item) for item in counted)
+    others_open = any(item.get("status") != "closed" and not currently_fixed(item)
+                      for item in counted if item.get("status") != "blocked")
+    return fixed, threshold, has_open, carried, others_open
+
+
+def rollover_gate(findings, tracking):
+    fixed, threshold, has_open, _carried, _others_open = gate_partition(findings, tracking)
     # A count at or above the threshold is always met; never render N of 15 as not met when N >= 15.
     return fixed, threshold, fixed >= threshold or not has_open
+
+
+def carried_block_releases_gate(findings, tracking):
+    """Verified lanes may ship when a blocked finding is the only leftover and the report count is met.
+
+    The no-open report exception does not apply here. The report count itself must be met,
+    and every other counted finding must already be verified or closed. A blocked finding
+    still counts as open for the report gate until it is parked or resolved.
+    """
+    fixed, threshold, _has_open, carried, others_open = gate_partition(findings, tracking)
+    return bool(carried) and not others_open and fixed >= threshold
 
 
 def report_gate_state(findings, tracking):
@@ -1058,7 +1079,8 @@ def rollover_gate_state(findings, tracking):
 def merge_gate(findings, tracking):
     fixed, _, _ = rollover_gate(findings, tracking)
     threshold = WF.MERGE_PREVIOUS_PR_THRESHOLD
-    return fixed, threshold, fixed >= threshold
+    met = fixed >= threshold or carried_block_releases_gate(findings, tracking)
+    return fixed, threshold, met
 
 
 

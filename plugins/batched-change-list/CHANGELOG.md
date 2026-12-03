@@ -1,3 +1,9 @@
+## 0.1.92
+
+- The skill page is the loop and its commands. Standing rules load from `references/standing-rules.md`, and version notes stay in this changelog (BCL-212).
+- `bcl status` prints a short view. `bcl status --delta` prints only findings and lanes that changed. `bcl status --full` keeps the long lane text (BCL-212).
+- Verified lanes can merge and roll over while a blocked finding is carried to the next list. A blocked lane is not in flight. When every other counted finding is verified and the report count is met, that blocked finding does not hold the merge or rollover gate (BCL-213).
+
 ## 0.1.91
 
 - Change-list text stays at least 15px at every text-size setting. The Default, Larger, and Largest controls never go below that, and a smaller browser default is floored there too (BCL-220).
