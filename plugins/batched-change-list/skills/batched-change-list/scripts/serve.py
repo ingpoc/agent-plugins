@@ -59,14 +59,19 @@ def reload_renderer():
                 RENDERER, RENDERER_HASH = renderer, source_hash
 
 
-def response_state(page, data=None, inventory=None, viewer_metadata=None):
+def response_state(page, data=None, inventory=None, viewer_metadata=None, probe=False):
     if data is None:
         content = page.read_bytes()
         return hashlib.sha256(content).hexdigest(), content
     tracker_bytes = data.read_bytes()
     document = json.loads(tracker_bytes)
     current = datetime.now(timezone.utc)
-    if inventory:
+    if probe and not inventory:
+        # A liveness probe only checks that the tracker renders. Scanning every
+        # installed manifest is what a real page does to show current versions.
+        installed = None
+        inventory_fingerprint = b""
+    elif inventory:
         inventory_bytes = inventory.read_bytes()
         installed = json.loads(inventory_bytes)
         if not isinstance(installed, dict):
@@ -134,6 +139,7 @@ def handler_for(page, data=None, inventory=None, viewer_metadata=None, base=None
                 self.send_error(404)
                 return
             page_data, page_base = data, base
+            probe = self.headers.get("X-BCL-Probe") == "1"
             if data is not None:
                 try:
                     port = self.server.server_address[1]
@@ -143,10 +149,10 @@ def handler_for(page, data=None, inventory=None, viewer_metadata=None, base=None
                         page_base = live_state.evidence_base(page_data)
                 except (OSError, ValueError) as error:
                     print(f"viewer: newest list unavailable: {error}", file=sys.stderr, flush=True)
-                if body:
+                if body and not probe:
                     _sync_on_load(page_data)
             try:
-                fingerprint, state = response_state(page, page_data, inventory, viewer_metadata)
+                fingerprint, state = response_state(page, page_data, inventory, viewer_metadata, probe=probe)
                 if not body:
                     content = None
                 elif page_data is None:

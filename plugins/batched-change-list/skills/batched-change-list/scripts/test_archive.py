@@ -1,4 +1,5 @@
 import copy
+import io
 import json
 import os
 import subprocess
@@ -6,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -17,6 +19,27 @@ import workflow_definition
 
 SCRIPT = Path(__file__).with_name("manage_findings.py")
 EXAMPLE = Path(__file__).parents[1] / "examples/findings.json"
+
+
+def _run_manage(argv, env):
+    """In-process manage_findings. A fresh interpreter was spending the call on import."""
+    stdout, stderr = io.StringIO(), io.StringIO()
+    previous_env = dict(os.environ)
+    previous_state = live_state.STATE
+    try:
+        os.environ.clear()
+        os.environ.update(env)
+        live_state.STATE = Path(env.get("BCL_STATE_DIR", previous_state))
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            try:
+                code = manage_findings.main(list(argv))
+            except SystemExit as error:
+                code = 0 if error.code is None else (error.code if isinstance(error.code, int) else 1)
+    finally:
+        os.environ.clear()
+        os.environ.update(previous_env)
+        live_state.STATE = previous_state
+    return subprocess.CompletedProcess(list(argv), 0 if code is None else code, stdout.getvalue(), stderr.getvalue())
 
 
 class ArchiveTests(unittest.TestCase):
@@ -88,8 +111,8 @@ class ArchiveTests(unittest.TestCase):
             command.extend(["--render", str(self.page), "--base", str(self.root)])
         if force:
             command.extend(["--force", "--reason", "test override"])
-        return subprocess.run(command, text=True, capture_output=True,
-                              env={**os.environ, "BCL_STATE_DIR": str(self.state)})
+        child = {**os.environ, "BCL_STATE_DIR": str(self.state)}
+        return _run_manage(command[2:], child)
 
     def register_live(self, document, identifier="115"):
         live = self.state / "example--repo" / f"{identifier}.json"

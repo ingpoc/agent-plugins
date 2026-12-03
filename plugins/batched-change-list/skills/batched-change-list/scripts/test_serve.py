@@ -185,7 +185,9 @@ class ServerTests(unittest.TestCase):
                         self.assertFalse(server_module.live_state._viewer_responds(server.server_port, expected))
                         self.assertEqual(request.call_count, 2)
                         self.assertEqual(request.call_args_list[0].args[0], health_url)
-                        self.assertEqual(request.call_args_list[1].args[0], f'http://127.0.0.1:{server.server_port}/')
+                        probe = request.call_args_list[1].args[0]
+                        self.assertEqual(probe.full_url, f'http://127.0.0.1:{server.server_port}/')
+                        self.assertEqual(probe.get_header('X-bcl-probe'), '1')
                     assert_healthy()
                 finally:
                     stop_server(server, thread)

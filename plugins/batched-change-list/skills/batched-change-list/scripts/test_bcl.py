@@ -1219,14 +1219,14 @@ elif args[:2] != ['pr', 'edit']:
     def test_job_write_retry_does_not_rebatch_after_snapshot_failure(self):
         batches = []
 
-        def fake_run(command, input=None, text=False, capture_output=False):
-            batches.append(input)
-            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+        def fake_batch(live, report, base, operations, extra=()):
+            batches.append(operations)
+            return subprocess.CompletedProcess(["batch"], 0, stdout="", stderr="")
 
         def boom(*_args, **_kwargs):
             raise RuntimeError("live tracker changed during snapshot; retry")
 
-        with patch.object(bcl_entrypoint.subprocess, "run", side_effect=fake_run), \
+        with patch.object(bcl_entrypoint, "_manage_batch", side_effect=fake_batch), \
              patch.object(bcl_entrypoint.live_state, "snapshot", side_effect=boom):
             with self.assertRaisesRegex(RuntimeError, "job tracker write applied; snapshot failed"):
                 bcl_entrypoint._job_write_retry({"home": str(self.home)}, self.data, self.page, self.root, [{"action": "noop"}])
