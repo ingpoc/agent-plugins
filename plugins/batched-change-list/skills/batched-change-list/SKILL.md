@@ -21,7 +21,7 @@ Load one reference for the step you are in. Standing rules and version notes sta
 | Before a release or after shipping | `references/release.md` |
 | Observe/Introspect/Trim | `references/observe.md`, `references/introspect.md`, `references/trim.md` |
 | Recovery | `references/tracker.md` |
-| Proof, viewer, and the rest | `references/batched-change-list.md` |
+| Proof and viewer | `references/review.md`, `references/install.md`, `references/gate.md`, `references/viewer.md` |
 
 `bcl status` is the short view. `bcl status --delta` prints only what changed. `bcl status --full` is the long lane text.
 
