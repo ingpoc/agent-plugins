@@ -1129,6 +1129,52 @@ class RepoViewerPortTests(unittest.TestCase):
             self.assertEqual(Path(adopted['data']).resolve(), live.resolve())
             self.assertEqual(live_state.registry()['owner/project/1']['viewer_port'], port)
 
+    def test_saved_port_binds_again_immediately_after_the_viewer_is_signalled(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            state = root / 'state'
+            home = root / 'home'
+            (home / 'report').mkdir(parents=True)
+            example = json.loads((Path(__file__).resolve().parents[1] / 'examples/findings.json').read_text())
+            live = state / 'owner--project' / '1.json'
+            live.parent.mkdir(parents=True)
+            live.write_text(json.dumps(example))
+            record = {'repo': 'owner/project', 'id': '1', 'live': str(live), 'home': str(home),
+                      'snapshot': 'report/pr-1-findings.json', 'html': 'report/pr-1.html', 'viewer_port': 0}
+            second = None
+            try:
+                with patch.object(live_state, 'STATE', state):
+                    live_state.save_registry({'owner/project/1': record})
+                    port = live_state._project_port('owner/project')
+                    record['viewer_port'] = port
+                    live_state.save_registry({'owner/project/1': record})
+                    first = live_state.ensure_viewer('owner/project/1', record, live, 'v1')
+                    with urlopen(f'http://127.0.0.1:{port}/', timeout=2) as response:
+                        response.read()
+                    os.kill(first['pid'], 15)
+                    try:
+                        os.waitpid(first['pid'], 0)
+                    except ChildProcessError:
+                        pass
+                    self.assertFalse(live_state._pid_is_running(first['pid']))
+                    (state / 'viewers' / 'owner--project.json').unlink()
+                    second = live_state.ensure_viewer('owner/project/1', record, live, 'v1')
+                    self.assertEqual(second['port'], port)
+                    self.assertNotEqual(second['pid'], first['pid'])
+                    with urlopen(f'http://127.0.0.1:{port}/__bcl_health', timeout=2) as response:
+                        self.assertEqual(json.load(response)['pid'], second['pid'])
+            finally:
+                if second is not None:
+                    try:
+                        os.kill(second['pid'], 15)
+                    except ProcessLookupError:
+                        pass
+                    try:
+                        os.waitpid(second['pid'], 0)
+                    except ChildProcessError:
+                        pass
+                viewer_test_guard.stop_viewers(root, ())
+
     def test_saved_port_held_by_another_process_is_not_adopted(self):
         class Silent(BaseHTTPRequestHandler):
             def do_GET(self):

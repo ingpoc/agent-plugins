@@ -633,20 +633,36 @@ def _ensure_viewer_locked(key, record, live, plugin_version, reject_unverifiable
         raise RuntimeError(f"viewer report missing: {page}; render the report and retry")
     started = datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%b %-d, %Y, %-I:%M %p IST")
     metadata = state.with_suffix(".viewer.json")
-    instance = uuid.uuid4().hex
-    metadata.write_text(json.dumps({"path": str(live), "version": plugin_version, "started": started, "instance": instance}))
     log = state.with_suffix(".log")
-    with log.open("a") as errors:
-        proc = subprocess.Popen([sys.executable, str(SCRIPTS / "serve.py"), str(page),
-                                 "--port", str(port), "--data", str(live), "--base", str(base), "--viewer-metadata", str(metadata)],
-                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors,
-                               start_new_session=True)
-    expected = {"pid": proc.pid, "data": str(Path(live).resolve()), "instance": instance}
-    if not _viewer_ready(proc, port, expected):
-        if proc.poll() is None:
+    proc = instance = None
+    cause = ""
+    ready = False
+    for attempt in range(4):
+        instance = uuid.uuid4().hex
+        metadata.write_text(json.dumps({"path": str(live), "version": plugin_version, "started": started, "instance": instance}))
+        log.write_bytes(b"")
+        with log.open("a") as errors:
+            proc = subprocess.Popen([sys.executable, str(SCRIPTS / "serve.py"), str(page),
+                                     "--port", str(port), "--data", str(live), "--base", str(base), "--viewer-metadata", str(metadata)],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors,
+                                   start_new_session=True)
+        expected = {"pid": proc.pid, "data": str(Path(live).resolve()), "instance": instance}
+        if _viewer_ready(proc, port, expected):
+            ready = True
+            break
+        poll = getattr(proc, "poll", None)
+        if poll is not None and poll() is None:
             proc.terminate()
-            proc.wait(timeout=5)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
         cause = log.read_text().strip()
+        if "address already in use" not in cause.lower() or attempt == 3:
+            break
+        time.sleep(0.2)
+    if not ready:
         detail = f": {cause}" if cause else ""
         raise RuntimeError(f"viewer failed to start on port {port}{detail}; check {log} and retry")
     if not record.get("viewer_port"):
@@ -702,6 +718,19 @@ def _process_arguments(pid):
         return Path(f"/proc/{pid}/cmdline").read_bytes().rstrip(b"\0").split(b"\0")
     return None
 
+def _ask_viewer_to_exit(port, instance):
+    """Graceful shutdown. False means the caller should still signal the process."""
+    if not port or not isinstance(instance, str) or not instance.strip():
+        return False
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/__bcl_shutdown", method="POST",
+        headers={"X-BCL-Instance": instance})
+    try:
+        with urllib.request.urlopen(request, timeout=2) as response:
+            return response.status == 204
+    except (OSError, urllib.error.URLError):
+        return False
+
 def stop_viewer(key, record):
     project = record.get("repo")
     state = STATE / "viewers" / (safe_component(project.replace("/", "--") if project else key.replace("/", "--")) + ".json")
@@ -714,10 +743,14 @@ def stop_viewer(key, record):
         if (Path(viewer.get("data", "")).resolve() != Path(record["live"]).resolve() or
                 not isinstance(report, str) or not report or not _viewer_process(pid, report)):
             raise RuntimeError(f"cannot verify viewer PID {pid} for its recorded report")
-        try:
-            os.kill(pid, 15)
-        except ProcessLookupError as error:
-            raise RuntimeError(f"viewer process {pid} exited before it could be stopped") from error
+        # Ask first. A signal alone leaves the listen socket in a state macOS
+        # will not rebind, so the saved port looks taken to the next list.
+        _ask_viewer_to_exit(int(viewer.get("port", 0) or 0), viewer.get("instance"))
+        if _pid_is_running(pid):
+            try:
+                os.kill(pid, 15)
+            except ProcessLookupError as error:
+                raise RuntimeError(f"viewer process {pid} exited before it could be stopped") from error
         if not _wait_for_pid(pid):
             raise RuntimeError(f"viewer process {pid} did not stop")
     guard_live_state_write(state)

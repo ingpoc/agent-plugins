@@ -3,7 +3,7 @@ import importlib.util
 import contextlib
 import io
 from importlib.machinery import SourceFileLoader
-import errno, json, os, shlex, shutil, socket, subprocess, sys, tempfile, threading, time, unittest
+import errno, json, os, shlex, shutil, socket, subprocess, sys, tempfile, threading, time, unittest, urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import call, patch
@@ -4161,7 +4161,7 @@ elif args[:2] != ['pr', 'edit']:
             [sys.executable, str(live_state.SCRIPTS / "serve.py"), str(page),
              "--port", str(self.viewer_port), "--data", str(live), "--base", str(base),
              "--viewer-metadata", str(metadata)],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log)
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log, env=self.env)
         def reap():
             try:
                 proc.wait()
@@ -4180,9 +4180,11 @@ elif args[:2] != ['pr', 'edit']:
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             try:
-                with socket.create_connection(("127.0.0.1", self.viewer_port), timeout=0.2):
-                    break
-            except OSError:
+                with urllib.request.urlopen(
+                        f"http://127.0.0.1:{self.viewer_port}/__bcl_health", timeout=0.2) as response:
+                    if json.load(response).get("pid") == proc.pid:
+                        break
+            except (OSError, ValueError):
                 time.sleep(0.05)
         else:
             self.fail(f"prestarted viewer did not bind: {stderr.read_text() if stderr.exists() else ''}")
