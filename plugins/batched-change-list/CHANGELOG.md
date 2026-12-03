@@ -1,3 +1,7 @@
+## 0.1.96
+
+- Filed findings that can be stated as a property now have a forall-style test. Screenshot identity, review-brief deltas, status deltas, blocked carry, the Closes line, record's exit code, add during verification, the sticky strip, type size, contrast, trails, and the needs-you queue are covered. Findings that are a single live session or a one-time repair stay listed as skipped.
+
 ## 0.1.95
 
 - Removed dead code only. The page still shows stage time, not the unused plan-duration helper.
