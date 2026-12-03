@@ -2,7 +2,7 @@
 
 For an existing list, run `bcl --data LIVE.json status --open` first. Choose only an ID returned under `open`; use [tracker get](tracker.md) if you need that finding's evidence. If the command fails or the requested ID is absent, report the blocker. Keep the tracker JSON out of context.
 
-Run `bcl start` when authorized to record Collect. After rollover, this starts Collect and switches the viewer to the successor. Carried `in_progress` findings start as `untested`. Identify the product, build or revision, scope, expected behavior, and authorization. Preserve existing work, IDs, evidence, priorities, and verification history. Test the real artifact with the appropriate platform tools.
+Run `bcl start` when authorized to record Collect. After rollover, this starts Collect and switches the viewer to the successor. `bcl start` and a newly added finding record the agent that collected them. Carried `in_progress` findings start as `untested`. Identify the product, build or revision, scope, expected behavior, and authorization. Preserve existing work, IDs, evidence, priorities, and verification history. Test the real artifact with the appropriate platform tools. Record a finished check with `bcl record FINDING-ID --outcome verified|wont-fix|blocked --note TEXT` instead of editing the tracker by hand.
 
 Record each finding once with an ID, affected state, expected and actual behavior, severity, status, and concrete evidence. Attach screenshots, logs, reproduction steps, or links when available. Mark missing evidence, uncertainty, and untested paths explicitly; observability events are supporting evidence, not proof of cause. Keep unrelated work separate.
 

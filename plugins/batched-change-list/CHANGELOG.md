@@ -1,3 +1,10 @@
+## 0.1.86
+
+- Grok Build's session id and agent name win when both Grok and Cursor session variables are set.
+- Collect and a newly added finding record the agent. A fixed or blocked finding still clears that record.
+- `bcl record FINDING-ID --outcome verified|wont-fix|blocked --note TEXT` stores a verification outcome.
+- `bcl rollover` accepts a merged list whose registry has `rollover_pending`. Stage commands keep the repo viewer on the active list at the same port.
+
 ## 0.1.85
 
 - `bcl sync` reads merged pull requests and marks findings named on a `Closes: BCL-1 / DO-2` line fixed, recording the pull request and merge commit. The same pull requests do not write again. A page load, session start or stop, and the git hook run it. There is no timer.

@@ -108,31 +108,53 @@ def repo_id(path, provider="gh"):
     common = (common if common.is_absolute() else root / common).resolve()
     return "local/" + hashlib.sha256(str(common).encode()).hexdigest()[:16]
 
+def _list_number(record):
+    try:
+        return int(record.get("id"))
+    except (TypeError, ValueError):
+        return -1
+
+
+def _record_stage(record):
+    live = record.get("live")
+    if not isinstance(live, str):
+        return None
+    try:
+        tracking = json.loads(Path(live).read_text()).get("tracking") or {}
+    except (OSError, ValueError):
+        return None
+    workflow = tracking.get("workflow") if isinstance(tracking, dict) else None
+    return workflow.get("stage") if isinstance(workflow, dict) else None
+
+
 def newest_live(port, fallback):
-    """Highest numeric list id registered on this viewer port, else the file the process was started with."""
+    """The list this repo viewer should serve, else the file the process was started with.
+
+    An open list beats a merged one. A rollover that has not started beats a merged
+    source. Otherwise the highest numeric id on this port wins. The port itself
+    never changes.
+    """
     fallback = Path(fallback)
     try:
         records = registry()
     except (OSError, ValueError):
         return fallback
-    best = None
-    best_id = -1
+    on_port = []
     for record in records.values():
         if not isinstance(record, dict) or record.get("viewer_port") != port:
             continue
         live = record.get("live")
-        if not isinstance(live, str):
+        if not isinstance(live, str) or not Path(live).is_file():
             continue
-        path = Path(live)
-        if not path.is_file():
-            continue
-        try:
-            number = int(record.get("id"))
-        except (TypeError, ValueError):
-            number = -1
-        if best is None or number >= best_id:
-            best, best_id = path, number
-    return best if best is not None else fallback
+        on_port.append(record)
+    if not on_port:
+        return fallback
+    open_rows = [record for record in on_port
+                 if not record.get("rollover_pending") and _record_stage(record) != "merged"]
+    pending = [record for record in on_port
+               if record.get("rollover_pending") and _record_stage(record) != "merged"]
+    pool = open_rows or pending or on_port
+    return Path(max(pool, key=_list_number)["live"])
 
 
 def list_id(doc, source):
