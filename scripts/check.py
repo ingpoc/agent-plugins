@@ -951,6 +951,7 @@ def run_jobs(jobs: list[Job], workers: int) -> int:
         return 1
     timings: list[tuple[float, str]] = []
     failed: list[tuple[str, int]] = []
+    failed_detail: list[tuple[str, str]] = []
     if workers <= 1:
         for job in jobs:
             print(job.label, flush=True)
@@ -986,7 +987,9 @@ def run_jobs(jobs: list[Job], workers: int) -> int:
                     if code:
                         lines = output.splitlines()
                         headers = [line for line in lines if line.startswith(("FAIL:", "ERROR:"))]
-                        print("\n".join([*headers, *lines[-20:]]), flush=True)
+                        excerpt = "\n".join([*headers, *lines[-40:]])
+                        failed_detail.append((job.label, excerpt))
+                        print(excerpt, flush=True)
                     else:
                         print(output, end="" if output.endswith("\n") else "\n", flush=True)
                 if code != 0:
@@ -997,6 +1000,13 @@ def run_jobs(jobs: list[Job], workers: int) -> int:
                             for seconds, label in sorted(timings, reverse=True)[:3])
         print(f"check: ran {len(timings)} test processes, {workers} at a time; slowest: {slowest}",
               flush=True)
+    if failed_detail:
+        # Successful jobs print their full output and the stored check text keeps
+        # only the tail, which used to drop these lines. Repeat them at the end.
+        print("failed-detail:", flush=True)
+        for label, excerpt in failed_detail:
+            print(f"--- {label} ---", flush=True)
+            print(excerpt, flush=True)
     if failed:
         print("failed: " + ", ".join(f"{label} (exit {code})" for label, code in failed),
               file=sys.stderr)
