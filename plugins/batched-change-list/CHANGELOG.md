@@ -1,6 +1,7 @@
 ## 0.1.97
 
 - Lane moves, the gate count, stage prerequisites, and the checked-in statechart are now checked as foralls. Three holes stay recorded: raw status `done` skips the move table, changing a lane's finding ids skips that check, and duplicate job ids already in history stay.
+- A page load scans installed plugins at package roots only. It no longer walks inside those trees, which held the first byte past the live viewer's read.
 
 ## 0.1.96
 

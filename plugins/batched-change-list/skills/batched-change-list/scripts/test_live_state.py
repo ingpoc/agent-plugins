@@ -1092,7 +1092,7 @@ class RepoViewerPortTests(unittest.TestCase):
                     proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     proc.kill()
-            viewer_test_guard.stop_viewers(root, ())
+            viewer_test_guard.stop_viewers(root, () if proc is None else (proc.pid,))
         self.addCleanup(cleanup)
         with patch.object(live_state, 'STATE', state):
             live_state.save_registry({'owner/project/1': record})
@@ -1141,7 +1141,7 @@ class RepoViewerPortTests(unittest.TestCase):
             live.write_text(json.dumps(example))
             record = {'repo': 'owner/project', 'id': '1', 'live': str(live), 'home': str(home),
                       'snapshot': 'report/pr-1-findings.json', 'html': 'report/pr-1.html', 'viewer_port': 0}
-            second = None
+            first = second = None
             try:
                 with patch.object(live_state, 'STATE', state):
                     live_state.save_registry({'owner/project/1': record})
@@ -1164,16 +1164,17 @@ class RepoViewerPortTests(unittest.TestCase):
                     with urlopen(f'http://127.0.0.1:{port}/__bcl_health', timeout=2) as response:
                         self.assertEqual(json.load(response)['pid'], second['pid'])
             finally:
-                if second is not None:
+                started = [info['pid'] for info in (first, second) if info is not None]
+                for pid in started:
                     try:
-                        os.kill(second['pid'], 15)
+                        os.kill(pid, 15)
                     except ProcessLookupError:
                         pass
                     try:
-                        os.waitpid(second['pid'], 0)
+                        os.waitpid(pid, 0)
                     except ChildProcessError:
                         pass
-                viewer_test_guard.stop_viewers(root, ())
+                viewer_test_guard.stop_viewers(root, started)
 
     def test_saved_port_held_by_another_process_is_not_adopted(self):
         class Silent(BaseHTTPRequestHandler):

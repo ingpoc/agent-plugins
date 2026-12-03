@@ -1149,9 +1149,15 @@ def discover_installed_plugins(roots=None, now=None):
         elif key == "codex_cache":
             manifests = root.glob("*/*/*/plugin.json")
         elif key == "cursor_cache":
-            manifests = root.glob("**/plugin.json")
+            # Package roots sit at a fixed depth. A recursive walk enters
+            # node_modules and skill trees and holds the page open until it ends.
+            manifests = (path for pattern in ("*/plugin.json", "*/*/plugin.json", "*/*/*/plugin.json")
+                         for path in root.glob(pattern))
         elif key == "cursor_marketplaces":
-            manifests = root.glob("**/plugins/*/plugin.json")
+            manifests = (path for pattern in (
+                "plugins/*/plugin.json", "*/plugins/*/plugin.json",
+                "*/*/plugins/*/plugin.json", "*/*/*/plugins/*/plugin.json")
+                         for path in root.glob(pattern))
         for manifest in manifests:
             try:
                 if manifest.parent.name in (".cursor-plugin", ".claude-plugin"):
