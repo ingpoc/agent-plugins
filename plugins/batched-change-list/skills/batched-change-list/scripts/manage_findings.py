@@ -1191,6 +1191,17 @@ def job_transition(document, operation):
                 {"cycle": cycle, "round": round_number, "phase": phase, "reason": reason, "at": stamp})
         if job.get("plan_sha256") != plan_candidate_sha256(plan):
             raise ValueError("job reservation belongs to a stale plan candidate")
+        # Same reservation already recorded (batch landed, render retry re-sent start).
+        already = bool(groups)
+        for group in groups:
+            active = (group.get("codex") or {}).get("job")
+            if not (isinstance(active, dict) and active.get("id") == job["id"]
+                    and active.get("phase") == phase and "exit_code" not in active
+                    and active.get("cycle") == cycle and active.get("round") == round_number):
+                already = False
+                break
+        if already:
+            return
         worktree = job.get("worktree")
         if isinstance(worktree, str) and worktree.strip():
             for group in groups:

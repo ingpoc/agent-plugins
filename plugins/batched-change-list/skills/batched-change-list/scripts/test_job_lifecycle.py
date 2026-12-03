@@ -45,6 +45,15 @@ class JobLifecycleTests(unittest.TestCase):
         jobs = [group["codex"]["job"] for group in doc["tracking"]["plan"]["groups"]]
         self.assertEqual([job["exit_code"] for job in jobs], [0, 0])
 
+    def test_same_start_receipt_is_idempotent_before_pid(self):
+        doc = document()
+        transition(doc, "start-job", "fix", "job-a")
+        reserved = json.dumps(doc, sort_keys=True)
+        transition(doc, "start-job", "fix", "job-a")
+        self.assertEqual(json.dumps(doc, sort_keys=True), reserved)
+        with self.assertRaisesRegex(ValueError, "already has a running"):
+            transition(doc, "start-job", "fix", "job-b")
+
     def test_identical_finish_receipt_is_idempotent(self):
         doc = document()
         transition(doc, "start-job", "fix", "job-a")

@@ -1,6 +1,7 @@
 ## 0.1.95
 
-- Removed dead code only. The page still shows stage time, not the unused plan-duration helper. Nothing a command does is different.
+- Removed dead code only. The page still shows stage time, not the unused plan-duration helper.
+- Two jobs started together wait while a snapshot is still copying the live tracker back to the in-repo file. A start that already reserved the lane is accepted again instead of failing that lane as already running.
 
 ## 0.1.94
 
