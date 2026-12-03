@@ -764,6 +764,31 @@ def _job_write_retry(record, live, report, base, operations):
                 raise
             time.sleep(0.05 * (attempt + 1))
 
+def _in_repo_matches_live(source, live, *, timeout=10.0):
+    """True when the in-repo copy matches live, including a snapshot still copying.
+
+    The batch writes live first and copies those bytes back under the snapshot
+    lock. A waiter must not take the tracker lock: snapshot finalize takes it.
+    Bytes that differ with no unsnapshotted marker are a real split and return
+    immediately.
+    """
+    source, live = Path(source).resolve(), Path(live).resolve()
+    if source == live:
+        return True
+    deadline = time.monotonic() + timeout
+    marker = live.with_suffix(".unsnapshotted")
+    while True:
+        if source.read_bytes() == live.read_bytes():
+            return True
+        pending = marker.exists()
+        if source.read_bytes() == live.read_bytes():
+            return True
+        if not pending:
+            return False
+        if time.monotonic() >= deadline:
+            return source.read_bytes() == live.read_bytes()
+        time.sleep(0.05)
+
 REVIEWER_FALLBACK_MODELS = ("gpt-6.2-astra",)
 GROK_BOT_REVIEW = "Grok Bot subagent review (Astra 6.2 and Terra 6.1 unavailable)"
 
@@ -1932,7 +1957,7 @@ def _main():
                 sys.exit(2)  # an unknown lane state is never a clear release
             return
         parser.error("tracker is not adopted; run bcl adopt <tracker-in-repo>")
-    if source != live and source.read_bytes() != live.read_bytes():
+    if not _in_repo_matches_live(source, live):
         parser.error(f"in-repo tracker differs from live state; read the authority with "
                      f"bcl --data {shlex.quote(str(live))} status --open")
     data = json.loads(live.read_text())

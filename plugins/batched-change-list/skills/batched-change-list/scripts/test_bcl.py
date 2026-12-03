@@ -1216,6 +1216,33 @@ elif args[:2] != ['pr', 'edit']:
         self.assertEqual([groups[key]["codex"]["job"]["exit_code"] for key in ("A", "B")], [0, 7])
         self.assertEqual([groups[key]["status"] for key in ("A", "B")], ["review", "failed"])
 
+    def test_in_repo_waits_while_snapshot_is_copying(self):
+        source = self.root / "snap-wait.json"
+        live = self.root / "live-wait.json"
+        source.write_text("old")
+        live.write_text("new")
+        marker = live.with_suffix(".unsnapshotted")
+        marker.write_text("pending\n")
+
+        def land():
+            time.sleep(0.25)
+            source.write_bytes(live.read_bytes())
+            marker.unlink()
+
+        threading.Thread(target=land).start()
+        started = time.monotonic()
+        self.assertTrue(bcl_entrypoint._in_repo_matches_live(source, live, timeout=2))
+        self.assertGreaterEqual(time.monotonic() - started, 0.2)
+
+    def test_in_repo_split_without_marker_returns_immediately(self):
+        source = self.root / "snap-split.json"
+        live = self.root / "live-split.json"
+        source.write_text("old")
+        live.write_text("new")
+        started = time.monotonic()
+        self.assertFalse(bcl_entrypoint._in_repo_matches_live(source, live, timeout=5))
+        self.assertLess(time.monotonic() - started, 0.4)
+
     def test_job_write_retry_does_not_rebatch_after_snapshot_failure(self):
         batches = []
 

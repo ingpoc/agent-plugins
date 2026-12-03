@@ -1084,7 +1084,7 @@ def release_check_payload(document, included_ids=None, require_presuite=False):
          "attempts": [row.get("attempt_id") for row in matches],
          "reasons": [row.get("reason") for row in matches],
          "ambiguous": [row.get("attempt_id") for row in ambiguous]}
-        for group, matches, rows, ambiguous in resort_failure_candidates(document)
+        for group, matches, ambiguous in resort_failure_candidates(document)
     ]
     return payload
 
@@ -1123,7 +1123,7 @@ def resort_failure_candidates(document):
         matches = [row for row in counted if _looks_like_tool_fault(row)]
         ambiguous = [row for row in counted if _ambiguous_legacy_incomplete(row)]
         if matches or ambiguous:
-            found.append((group, matches, rows, ambiguous))
+            found.append((group, matches, ambiguous))
     return found
 
 
@@ -1191,6 +1191,17 @@ def job_transition(document, operation):
                 {"cycle": cycle, "round": round_number, "phase": phase, "reason": reason, "at": stamp})
         if job.get("plan_sha256") != plan_candidate_sha256(plan):
             raise ValueError("job reservation belongs to a stale plan candidate")
+        # Same reservation already recorded (batch landed, render retry re-sent start).
+        already = bool(groups)
+        for group in groups:
+            active = (group.get("codex") or {}).get("job")
+            if not (isinstance(active, dict) and active.get("id") == job["id"]
+                    and active.get("phase") == phase and "exit_code" not in active
+                    and active.get("cycle") == cycle and active.get("round") == round_number):
+                already = False
+                break
+        if already:
+            return
         worktree = job.get("worktree")
         if isinstance(worktree, str) and worktree.strip():
             for group in groups:
@@ -2825,7 +2836,7 @@ def finish_verification(document, operation):
         raise ValueError("finish-verification requires unique finding IDs")
     tracking = document.get("tracking", {})
     plan = tracking.get("plan") if isinstance(tracking.get("plan"), dict) else {}
-    cycle, round_number = plan.get("cycle", 1), plan.get("round", 1)
+    round_number = plan.get("round", 1)
     if operation.get("plan_sha256") != plan_candidate_sha256(plan):
         raise ValueError("verification finish belongs to a stale plan candidate")
     command, stamp = operation.get("command"), operation.get("timestamp")

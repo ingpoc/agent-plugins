@@ -2,7 +2,6 @@
 import importlib
 import argparse
 import json
-import sys
 from pathlib import Path
 
 DEFINITION = json.loads(Path(__file__).with_name("workflow_definition.json").read_text(encoding="utf-8"))

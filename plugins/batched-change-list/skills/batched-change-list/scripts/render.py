@@ -42,7 +42,6 @@ LANE_GROUPS = LANE["groups"]
 PLAN_STATUSES = frozenset(LANE["statuses"])
 PLAN_STATUS_ALIASES = LANE["status_aliases"]
 PLAN_PHASES = frozenset(LANE["phases"])
-PLAN_PHASE_ALIASES = LANE["phase_aliases"]
 LANE_PHASES = LANE["phase_labels"]
 STALE_LANE_STATUSES = LANE_GROUPS["stale"]
 LANE_JOB_PHASES = frozenset(LANE["job_phases"])
@@ -249,22 +248,6 @@ def quota_wait_time(group, now):
     return wait if wait and now and wait > now else None
 
 
-def plan_duration(group, now):
-    codex = group.get("codex", {}) if isinstance(group.get("codex"), dict) else {}
-    verify = group.get("verify", {}) if isinstance(group.get("verify"), dict) else {}
-    status = plan_status(group)
-    started = parse_instant(codex.get("started_at"))
-    ended = parse_instant(codex.get("ended_at"))
-    seconds = group.get("duration_s", codex.get("duration_s", verify.get("duration_s")))
-    if status in STALE_LANE_STATUSES and started and now and not ended:
-        seconds = max(0, (now - started).total_seconds())
-    elif seconds is None and started and ended:
-        seconds = max(0, (ended - started).total_seconds())
-    if not isinstance(seconds, (int, float)) or isinstance(seconds, bool):
-        return "—"
-    return f"{max(1, round(seconds / 60))} min"
-
-
 def stage_duration(group, now):
     entered = parse_instant(group.get("stage_entered_at"))
     if not entered or not now:
@@ -406,7 +389,6 @@ def render_job_timeline(group, now=None):
     return f'<ol class="job-timeline" aria-label="Lane job timeline">{"".join(rows)}</ol>'
 
 
-TRAIL_LABELS = {"failed_first": "Failed first", "fix_verified": "Fix verified"}
 REGRESSION_CAUSES = {
     "verification_check": "A later check failed",
     "owner_rejected": "The owner rejected the fix",
@@ -1570,7 +1552,6 @@ def render(data, base, inventory_override=None, now=None, viewer=None):
                 details = {**details, "Check corrections": json.dumps(check["corrections"], ensure_ascii=False)}
             item["details"] = details
         records = item.get("verification_evidence", [])
-        fields = ("check", "outcome", "build", "session", "timestamp", "reference")
         structured = {"checked", "expected", "observed", "verdict", "build", "session", "timestamp", "reference"}
         identified = structured | {"check_id"}
         legacy = {"check", "outcome", "build", "session", "timestamp", "reference"}
