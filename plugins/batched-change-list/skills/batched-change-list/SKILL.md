@@ -11,6 +11,7 @@ description: Use when collecting findings one at a time, build-install-test cycl
 - Every “already present” item needs its own named test.
 - Show one fix total with no product/process split, so the gate count is the number the owner sees.
 - A repo's viewer keeps its first port, so one bookmark shows the newest list; a taken port fails, never moves.
+- The change-list page keeps one thin sticky stage bar under the header — Collect, Plan and fix, Review, Verify, Merge, Rollover — and highlights the current stage. Issues sit directly under that bar. Workflow detail stays in Workflow and plan.
 - Record a verification outcome with `bcl record FINDING-ID --outcome verified, wont-fix, or blocked --note TEXT`.
 - A merged list with `rollover_pending` still accepts that `bcl record`, plus read-only `bcl status` and tracker `get`. Other stages stay blocked until `bcl rollover`.
 - Pull request bodies carry `Closes: BCL-1, DO-2`. `bcl sync` marks those findings fixed from merged pull requests. A page load and the session hooks run it. See [viewer.md](references/viewer.md).

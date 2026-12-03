@@ -992,9 +992,15 @@ class ManageFindingsTests(unittest.TestCase):
             expected = None if stage == 'None' else stage
             self.assertEqual(doc['tracking']['workflow']['stage'], expected)
             html = page.read_text()
-            current_steps = 1 if stage == 'collect' else 0
+            bar = html.split('class="stage-bar"', 1)[1].split('</div>', 1)[0]
+            fold = html.split('<details class="workflow-fold">', 1)[1].split('</details>', 1)[0]
             with self.subTest(stage=stage):
-                self.assertEqual(html.count('aria-current="step"'), current_steps)
+                self.assertEqual(fold.count('aria-current="step"'), 1 if stage == 'collect' else 0)
+                self.assertEqual(bar.count('aria-current="step"'), 1)
+                owner = 'collect' if stage == 'collect' else 'plan_fix'
+                label = 'Collect' if stage == 'collect' else 'Plan and fix'
+                self.assertIn(
+                    f'data-owner-stage="{owner}" class="stage-step current" aria-current="step">{label}', bar)
             self.assertNotIn('class="workflow-now"', html)
 
     def test_workflow_stage_guard_and_clear(self):
@@ -1030,7 +1036,11 @@ class ManageFindingsTests(unittest.TestCase):
         self.assertNotEqual(run({'action':'set-stage','stage':'made-up'}).returncode, 0)
         self.assertEqual(self.data.read_bytes(), before)
         self.assertEqual(run({'action':'set-stage','stage':None}).returncode, 0)
-        self.assertNotIn('aria-current="step"', page.read_text())
+        cleared = page.read_text()
+        bar = cleared.split('class="stage-bar"', 1)[1].split('</div>', 1)[0]
+        fold = cleared.split('<details class="workflow-fold">', 1)[1].split('</details>', 1)[0]
+        self.assertNotIn('aria-current="step"', fold)
+        self.assertIn('data-owner-stage="plan_fix" class="stage-step current" aria-current="step">Plan and fix', bar)
 
     def test_fix_stages_reject_empty_activity_or_unstarted_tracker(self):
         for stage in ('plan_fix', 'review', 'install', 'verify'):

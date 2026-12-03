@@ -64,16 +64,28 @@ class RenderedViewerTests(unittest.TestCase):
                     {"type": "evaluate", "expression": "document.querySelector('.nav-mode')===null"},
                     {"type": "evaluate", "expression": "getComputedStyle(document.querySelector('nav a')).fontSize"},
                     {"type": "evaluate", "expression": "(()=>{const fold=document.querySelector('details.workflow-fold');fold.open=true;return document.querySelector('.plan-head').innerText})()"},
+                    {"type": "evaluate", "expression": "(()=>{const bar=document.querySelector('.stage-bar');const step=bar.querySelector('.stage-step');const issue=document.getElementById('issue');const fold=document.querySelector('details.workflow-fold');const row=getComputedStyle(bar.querySelector('ol'));const box=bar.getBoundingClientRect();const labels=[...bar.querySelectorAll('.stage-step')].map(item=>item.textContent);return JSON.stringify({position:getComputedStyle(bar).position,font:getComputedStyle(step).fontSize,wrap:row.flexWrap,height:box.height,beforeIssue:(bar.compareDocumentPosition(issue)&Node.DOCUMENT_POSITION_FOLLOWING)!==0,foldAfter:(issue.compareDocumentPosition(fold)&Node.DOCUMENT_POSITION_FOLLOWING)!==0,inDetails:!!bar.closest('details'),current:bar.querySelector('[aria-current=step]').textContent,labels})})()"},
                 ]}
                 response = invoke("send", "--workdir", str(workdir), "--timeout", "30", json.dumps(actions))["response"]
                 self.assertTrue(response.get("success"), response)
-                single_app, font, heading = [item["result"] for item in response["results"]]
+                single_app, font, heading, stage_bar = [item["result"] for item in response["results"]]
                 with self.subTest("navigation text"):
                     self.assertTrue(single_app, "a single-app list has no plugin grouping control")
                     self.assertGreaterEqual(float(font.removesuffix("px")), 16)
                 with self.subTest("mixed lane heading"):
                     self.assertIn("2 open lanes", heading)
                     self.assertIn("4 settled", heading)
+                with self.subTest("sticky stage bar"):
+                    measured = json.loads(stage_bar)
+                    self.assertEqual(measured["position"], "sticky")
+                    self.assertGreaterEqual(float(measured["font"].removesuffix("px")), 16)
+                    self.assertEqual(measured["wrap"], "nowrap")
+                    self.assertLess(measured["height"], 80)
+                    self.assertTrue(measured["beforeIssue"])
+                    self.assertTrue(measured["foldAfter"])
+                    self.assertFalse(measured["inDetails"])
+                    self.assertEqual(measured["labels"], ["Collect", "Plan and fix", "Review", "Verify", "Merge", "Rollover"])
+                    self.assertEqual(measured["current"], "Plan and fix")
             finally:
                 try:
                     if started:
