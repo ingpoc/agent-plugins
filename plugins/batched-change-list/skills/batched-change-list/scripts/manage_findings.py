@@ -4,6 +4,7 @@ import argparse
 import copy
 import fnmatch
 import hashlib
+import shlex
 from datetime import datetime, timezone
 import importlib.util
 import json
@@ -1947,6 +1948,22 @@ def atomic_write(path, original, content, *, tracker=True):
         raise
 
 
+def render_saved_page(document, source, render_path, base=None):
+    """Write the change-list page after a JSON mutation. The JSON is already saved."""
+    render_path = Path(render_path)
+    if render_path.resolve() == Path(source).resolve() or render_path.resolve() == RENDERER.TEMPLATE.resolve():
+        raise ValueError("render output must differ from input and template")
+    rendered = RENDERER.render(document, base or live_state.evidence_base(source))
+    html_original = render_path.read_bytes() if render_path.exists() else None
+    tracking = document.get("tracking") if isinstance(document, dict) else None
+    run = tracking.get("verification_run") if isinstance(tracking, dict) else None
+    try:
+        (live_write if isinstance(run, dict) else report_write)(
+            render_path, html_original, rendered.encode("utf-8"))
+    except (OSError, ValueError) as error:
+        raise ValueError(f"JSON updated but render failed: {error}") from error
+
+
 def report_write(path, original, content):
     return atomic_write(path, original, content, tracker=False)
 
@@ -3060,10 +3077,26 @@ def closing_ids(body):
 
 
 def pull_request_check(has_filed_finding, body):
-    """Pass a pull request that has a filed finding or a Closes line. Either one is enough."""
-    if has_filed_finding or closing_ids(body if isinstance(body, str) else ""):
+    """Pass only when a filed finding and a Closes line are both present."""
+    closes = closing_ids(body if isinstance(body, str) else "")
+    if has_filed_finding and closes:
         return None
-    return "no matching current PR tracker found and the pull request has no Closes line"
+    missing = []
+    if not has_filed_finding:
+        missing.append("no matching current PR tracker found")
+    if not closes:
+        missing.append("the pull request has no Closes line")
+    return " and ".join(missing)
+
+
+def active_add_command(data, entry, render, new=False, into=None):
+    """Exact command that adds one finding and refreshes the page during verification."""
+    parts = [sys.executable, str(Path(__file__).resolve()), "add", str(data), str(entry), "--render", str(render)]
+    if new:
+        parts.append("--new")
+    if into:
+        parts.extend(["--into", into])
+    return shlex.join(parts)
 
 
 def _active_job_ids(document):
@@ -3515,6 +3548,8 @@ def parser_for():
     add.add_argument("--collection", default="findings")
     add.add_argument("--new", action="store_true", help="add even when an open finding looks the same")
     add.add_argument("--into", help="append the report to this open finding instead of adding one")
+    add.add_argument("--render", type=Path, help="render the tracker to this HTML file; required while verification is active")
+    add.add_argument("--base", type=Path, help="resolve relative evidence paths from this directory")
 
     update = commands.add_parser("update", help="merge a JSON patch into one finding")
     update.add_argument("data", type=Path)
@@ -4309,7 +4344,16 @@ def run(args, parser):
                         stamp_loop_agent(store["document"], [item.get("id")])
                     continue
                 if action == "record-outcome":
-                    record_finding_outcome(store["document"], findings[find_index(findings, operation.get("id"))], operation)
+                    identifier = operation.get("id")
+                    try:
+                        item = findings[find_index(findings, identifier)]
+                    except ValueError:
+                        raise ValueError(
+                            f"finding-not-found: {identifier}; add it first with "
+                            "manage_findings.py add DATA ENTRY.json, then bcl record "
+                            f"{identifier} --outcome verified|wont-fix|blocked --note TEXT"
+                        ) from None
+                    record_finding_outcome(store["document"], item, operation)
                     continue
                 if action == "merge":
                     merge_findings(store["document"], operation, datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"))
@@ -4461,7 +4505,9 @@ def run(args, parser):
             else:
                 print(f"Applied {len(operations)} operations" + (f"; rendered {args.render}" if args.render else ""))
             return 0
-        if store["kind"] == "json" and store["document"].get("tracking", {}).get("verification_run", {}).get("status") == "active":
+        verification_active = (store["kind"] == "json"
+                               and store["document"].get("tracking", {}).get("verification_run", {}).get("status") == "active")
+        if verification_active and args.command != "add":
             raise ValueError("use batch with --render while verification is active")
         if args.command in ("record-evidence", "rewrite-evidence"):
             if store["kind"] != "json":
@@ -4489,6 +4535,13 @@ def run(args, parser):
             print(f"Recorded evidence for {args.id}")
             return 0
         if args.command == "add":
+            if args.render and store["kind"] != "json":
+                raise ValueError("add --render requires authoritative JSON")
+            if verification_active and not args.render:
+                command = active_add_command(
+                    path, args.entry, path.with_suffix(".html"), bool(args.new), args.into)
+                raise ValueError(
+                    "verification is active; rerun this command so the page stays current: " + command)
             item = read_json(args.entry)
             if not isinstance(item, dict):
                 raise ValueError("entry must be a JSON object")
@@ -4497,17 +4550,22 @@ def run(args, parser):
             trim_verification_evidence(item)
             if store["kind"] == "json":
                 run = store["document"].get("tracking", {}).get("verification_run", {})
-            if not place_new_finding(findings, item, args.new, args.into):
+
+            def finish_add(message):
                 write(path, original, store, findings)
-                print(f"Appended {item.get('id', 'entry')} to {args.into}")
+                if args.render:
+                    render_saved_page(store["document"], path, args.render, args.base)
+                    message += f"; rendered {args.render}"
+                print(message)
                 return 0
+
+            if not place_new_finding(findings, item, args.new, args.into):
+                return finish_add(f"Appended {item.get('id', 'entry')} to {args.into}")
             if store["kind"] == "json" and run.get("status") == "active":
                 run.setdefault("checks", {})[item["id"]] = {"state": "pending"}
             if store["kind"] == "json":
                 stamp_loop_agent(store["document"], [item["id"]])
-            write(path, original, store, findings)
-            print(f"Added {item['id']}")
-            return 0
+            return finish_add(f"Added {item['id']}")
         if args.command == "update":
             patch = read_json(args.patch)
             if not isinstance(patch, dict):

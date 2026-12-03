@@ -3967,6 +3967,13 @@ elif args[:2] != ['pr', 'edit']:
         self.assertIn("record", listed.stdout)
         self.assertIn("wont-fix", listed.stdout)
         _record, live = self._live_record()
+        unknown = self.call_job_without_viewer(
+            live, "record", "NEVER-ADDED", "--outcome", "blocked", "--note", "not on the list")
+        self.assertNotEqual(unknown.returncode, 0)
+        self.assertIn("finding-not-found", unknown.stderr)
+        self.assertIn("manage_findings.py add", unknown.stderr)
+        self.assertIn(str(live), unknown.stderr)
+        self.assertIn("bcl record NEVER-ADDED", unknown.stderr)
         document = json.loads(live.read_text())
         document["findings"].append({
             "id": "ISSUE-03", "title": "The export button stays disabled", "source": "User reported",

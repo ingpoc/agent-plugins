@@ -140,7 +140,7 @@ main{max-width:none;padding:0;margin:0}.issue{background:#fff;border:1px solid v
 @media(prefers-reduced-motion:reduce){.spinner{animation:none;border-right-color:currentColor}.chev{transition:none}}
 
 /* ---------- Mobile < 640: vertical stepper ---------- */
-.stage-bar{position:sticky;top:0;z-index:6;max-width:100%;min-width:0;padding:0 0 8px;background:var(--page)}.stage-bar ol{max-width:100%;display:flex;flex-wrap:nowrap;align-items:stretch;margin:0;padding:0;list-style:none;overflow-x:auto;background:var(--panel);border:1px solid var(--line);border-radius:12px}.stage-step{flex:1 0 auto;margin:0;padding:10px 16px;border-left:1px solid var(--line);font-size:16px;line-height:20px;font-weight:650;color:var(--muted);text-align:center;white-space:nowrap}.stage-step:first-child{border-left:0}.stage-step.current{color:#123826;font-weight:750;background:var(--halo);box-shadow:inset 0 -3px 0 var(--active)}.layout>nav{top:56px}
+.workflow-pin{position:sticky;top:0;z-index:8;max-width:100%;min-width:0;padding:0 0 8px;background:var(--page)}.workflow-pin .workflow-strip{margin:0}.pin-compact{display:none}.stage-bar{max-width:100%;min-width:0;padding:0 0 8px;background:var(--page)}.stage-bar ol{max-width:100%;display:flex;flex-wrap:nowrap;align-items:stretch;margin:0;padding:0;list-style:none;overflow-x:auto;background:var(--panel);border:1px solid var(--line);border-radius:12px}.stage-step{flex:1 0 auto;margin:0;padding:10px 16px;border-left:1px solid var(--line);font-size:16px;line-height:20px;font-weight:650;color:var(--muted);text-align:center;white-space:nowrap}.stage-step:first-child{border-left:0}.stage-step.current{color:#123826;font-weight:750;background:var(--halo);box-shadow:inset 0 -3px 0 var(--active)}.layout>nav{top:calc(var(--pin-h, 168px) + 8px)}
 @media(max-width:639px){
  .workflow{padding:10px 12px 12px}
  .workflow-heading{flex-direction:column;align-items:flex-start;gap:4px}
@@ -172,6 +172,28 @@ main{max-width:none;padding:0;margin:0}.issue{background:#fff;border:1px solid v
  .wf-exit{display:none}
  .wf-post .wf-label small:not(.sr){display:block;font-size: 16px;color:var(--muted)}
  .gate-met~.wf-post .wf-label small{color:var(--green);font-weight:650}
+ .workflow-pin .stage-step{padding:8px 6px}
+ .workflow-pin .pin-compact{display:flex;justify-content:space-between;gap:8px;align-items:baseline;margin:0 0 6px;padding:8px 10px;background:var(--panel);border:1px solid var(--line);border-radius:10px;font-size:16px;line-height:20px;font-weight:650;color:var(--ink)}
+ .workflow-pin .workflow{padding:6px 8px 8px}
+ .workflow-pin .wf{display:flex;overflow-x:auto;margin-top:4px;gap:6px}
+ .workflow-pin .wf-pre,.workflow-pin .wf-post,.workflow-pin .wf-band{flex:0 0 auto;margin:0}
+ .workflow-pin .wf-pre>ol,.workflow-pin .wf-band-steps{display:flex;flex-wrap:nowrap}
+ .workflow-pin .wf-step{flex-direction:column;align-items:center;text-align:center;min-height:0;min-width:52px;padding:0 4px}
+ .workflow-pin .wf-dot{position:relative;left:auto;top:auto;width:auto;height:18px}
+ .workflow-pin .wf-label{height:auto;margin:2px 0 0;padding:0 2px;font-size:16px;line-height:18px}
+ .workflow-pin .wf-label small{display:none}
+ .workflow-pin .wf-step::before,.workflow-pin .wf-step::after{left:auto;right:auto;top:8px;bottom:auto;width:auto;height:1.5px}
+ .workflow-pin .wf-step::before{left:0;right:50%}
+ .workflow-pin .wf-step::after{left:50%;right:0}
+ .workflow-pin .wf-band{padding:4px 6px 6px}
+ .workflow-pin .wf-band .wf-step{padding-left:4px;display:flex;grid-template-columns:none;min-height:0}
+ .workflow-pin .wf-band .wf-dot{left:auto}
+ .workflow-pin .wf-band .wf-step::before,.workflow-pin .wf-band .wf-step::after{left:auto}
+ .workflow-pin .wf-band-steps .wf-step:first-child::before{left:0;top:8px}
+ .workflow-pin .wf-band-steps .wf-step:last-child::after{right:0;bottom:auto}
+ .workflow-pin .wf-band-head{height:auto;margin:0 0 2px;font-size:16px;flex-wrap:nowrap}
+ .workflow-pin .wf-band-head svg{display:inline}
+ .workflow-pin .lanes,.workflow-pin .wf-loop,.workflow-pin .gate-note,.workflow-pin .wf-exit{display:none}
  .grp>summary{grid-template-columns:minmax(0,1fr) auto 14px;grid-template-areas:"name pill chev" "chips chips chips" "track min model" "note note note";height:auto;padding:8px 10px;gap:6px 10px}
  .g-name{grid-area:name}.pill{grid-area:pill}.chev{grid-area:chev}.g-chips{grid-area:chips;max-width:100%;flex-wrap:wrap}
  .track{grid-area:track}.g-min{grid-area:min}.g-model{grid-area:model;text-align:right}.g-note{grid-area:note;white-space:normal}
@@ -234,7 +256,7 @@ function show(){
  article.append(detail);panel.replaceChildren(article)
 }
 search.addEventListener('input',event=>{const q=event.target.value.trim().toLowerCase();let visible=0;for(const li of nav.querySelectorAll('li.nav-item')){const match=li.textContent.toLowerCase().includes(q)||li.firstChild.hash.toLowerCase().includes(q);li.hidden=!match;if(match)visible++}for(const group of nav.querySelectorAll('li.nav-group')){const shown=[...group.querySelectorAll('li.nav-item')].some(li=>!li.hidden);group.hidden=!shown;if(q)group.firstChild.open=shown}document.getElementById('empty-search').hidden=visible>0;const selected=nav.querySelector('a[aria-current=page]');document.getElementById('selection-filtered').hidden=!selected?.parentElement.hidden});
-window.addEventListener('hashchange',()=>{show();search.dispatchEvent(new Event('input'))});show();const currentStage=document.querySelector('.stage-step.current');if(currentStage)currentStage.scrollIntoView({block:'nearest',inline:'nearest'});const modeButtons=[...document.querySelectorAll('.nav-mode button')];const markMode=()=>{for(const button of modeButtons)button.setAttribute('aria-pressed',String(button.dataset.mode===navMode))};markMode();for(const button of modeButtons)button.addEventListener('click',()=>{if(button.dataset.mode===navMode)return;navMode=button.dataset.mode;try{localStorage.setItem('change-list-nav-mode:'+(typeof navListKey==='string'?navListKey:''),navMode)}catch{}nav.replaceChildren();buildNav(navMode);markMode();show();search.dispatchEvent(new Event('input'))});
+window.addEventListener('hashchange',()=>{show();search.dispatchEvent(new Event('input'))});show();const currentStage=document.querySelector('.stage-step.current');if(currentStage)currentStage.scrollIntoView({block:'nearest',inline:'nearest'});const pin=document.querySelector('.workflow-pin');const syncPin=()=>{if(pin)document.documentElement.style.setProperty('--pin-h',pin.offsetHeight+'px')};syncPin();addEventListener('resize',syncPin);const modeButtons=[...document.querySelectorAll('.nav-mode button')];const markMode=()=>{for(const button of modeButtons)button.setAttribute('aria-pressed',String(button.dataset.mode===navMode))};markMode();for(const button of modeButtons)button.addEventListener('click',()=>{if(button.dataset.mode===navMode)return;navMode=button.dataset.mode;try{localStorage.setItem('change-list-nav-mode:'+(typeof navListKey==='string'?navListKey:''),navMode)}catch{}nav.replaceChildren();buildNav(navMode);markMode();show();search.dispatchEvent(new Event('input'))});
 try{const saved=JSON.parse(sessionStorage.getItem('change-list-view')||'null');sessionStorage.removeItem('change-list-view');if(saved){search.value=saved.query||'';search.dispatchEvent(new Event('input'));const detail=panel.querySelector('.evidence');if(detail)detail.open=!!saved.details;if(saved.focus==='search'){search.focus();search.setSelectionRange(saved.start,saved.end)}else if(saved.focus==='details')detail?.querySelector('summary')?.focus();window.scrollTo(saved.x||0,saved.y||0)}}catch{}
 const saveView=()=>{try{const selected=nav.querySelector('a[aria-current=page]');if(selected&&!location.hash)history.replaceState(null,'',selected.hash);const active=document.activeElement;sessionStorage.setItem('change-list-view',JSON.stringify({query:search.value,details:!!panel.querySelector('.evidence')?.open,focus:active===search?'search':active===panel.querySelector('.evidence summary')?'details':'',start:search.selectionStart,end:search.selectionEnd,x:window.scrollX,y:window.scrollY}))}catch{}};
 if(location.protocol==='http:'||location.protocol==='https:'){let fingerprint=null,busy=false;const warning=document.getElementById('refresh-status');const refresh=async()=>{if(document.hidden||busy)return;busy=true;try{const response=await fetch(location.href,{method:'HEAD',cache:'no-store'});const next=response.ok&&(response.headers.get('etag')||response.headers.get('last-modified'));if(!next)throw new Error('Refresh unavailable');warning.hidden=true;if(fingerprint!==null&&next!==fingerprint){fingerprint=next;saveView();location.reload();return}fingerprint=next}catch{warning.hidden=false}finally{busy=false}};refresh();setInterval(refresh,5000)}else if(run?.status==='active'){document.getElementById('verification-progress').append(' · Refresh this file to see updates')}

@@ -1214,8 +1214,8 @@ def check_triage_renders() -> list[str]:
 
     For each docs/triage/pr-N-findings.json whose tracker URL is also pull N, the page
     docs/triage/pr-N.html must be byte-identical to render.py's output. Earlier PR pages
-    are frozen snapshots and are not re-rendered. A current pull request with no filed
-    tracker still passes when its body has a Closes line. Either one is enough.
+    are frozen snapshots and are not re-rendered. The current pull request passes only
+    when both a filed tracker and a Closes line are present.
     """
     import tempfile
 
@@ -1264,10 +1264,9 @@ def check_triage_renders() -> list[str]:
     if current_pr is None:
         return errors
     current = [(data, report) for data, report in pairs if report.stem == f"pr-{current_pr}"]
-    if not current:
-        message = _pull_request_check(False, current_pr_body())
-        if message:
-            errors.append(f"docs/triage/pr-{current_pr}.html: {message}")
+    message = _pull_request_check(bool(current), current_pr_body())
+    if message:
+        errors.append(f"docs/triage/pr-{current_pr}.html: {message}")
     for data, report in current:
         if seen.get(report) != data:
             continue
