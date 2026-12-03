@@ -406,19 +406,174 @@ def render_job_timeline(group, now=None):
     return f'<ol class="job-timeline" aria-label="Lane job timeline">{"".join(rows)}</ol>'
 
 
-TRAIL_LABELS = {"failed_first": "Failed first", "root_cause": "Root cause", "fix_verified": "Fix verified"}
+TRAIL_LABELS = {"failed_first": "Failed first", "fix_verified": "Fix verified"}
+REGRESSION_CAUSES = {
+    "verification_check": "A later check failed",
+    "owner_rejected": "The owner rejected the fix",
+    "owner_report": "The owner reported it again",
+    "lane_failure": "The lane failed again",
+    "review": "Review found it again",
+}
+
+
+def one_line(value, limit=16):
+    words = str(value or "").split()
+    if not words:
+        return ""
+    if len(words) <= limit:
+        return " ".join(words)
+    return " ".join(words[:limit]) + "…"
+
+
+def _failure_history_rows(group):
+    history = group.get("failure_history")
+    rows = []
+    if isinstance(history, list):
+        rows.extend(history)
+    elif isinstance(history, dict):
+        for value in history.values():
+            if isinstance(value, list):
+                rows.extend(value)
+    return [row for row in rows if isinstance(row, dict)]
+
+
+def _job_failures(group):
+    codex = group.get("codex") if isinstance(group.get("codex"), dict) else {}
+    jobs = []
+    if isinstance(codex.get("job"), dict):
+        jobs.append(codex["job"])
+    if isinstance(codex.get("jobs"), list):
+        jobs.extend(job for job in codex["jobs"] if isinstance(job, dict))
+    failures = []
+    for job in jobs:
+        for step in job.get("steps") or []:
+            if not isinstance(step, dict):
+                continue
+            name = str(step.get("step") or "")
+            if name in {"root_cause", "fix_verified"}:
+                continue
+            if name == "failed_first" or "fail" in name.lower():
+                failures.append(("Failed first" if name == "failed_first" else "Failed",
+                                 step.get("at"), step.get("result") or name))
+        failed = job.get("exit_code") not in (None, 0) or str(job.get("finished_phase_status") or "") == "failed"
+        if failed:
+            detail = job.get("first_error_line") or job.get("finished_phase_status") or f"exit {job.get('exit_code')}"
+            failures.append(("Failed", job.get("finished_at") or job.get("heartbeat_at"), detail))
+    return failures
 
 
 def lane_trail(group):
-    """BCL-179: failed-first, root-cause and fix-verified steps in order, with IST times."""
-    trail = [row for row in (group.get("trail") or []) if isinstance(row, dict) and row.get("step") in TRAIL_LABELS]
-    parts = [" · ".join(filter(None, (TRAIL_LABELS[row["step"]], ist_time(row.get("at")), str(row.get("result") or ""))))
-             for row in trail]
-    if plan_phase(group) in ("review", "install", "verify") or plan_status(group) == "verified":
-        seen = {row["step"] for row in trail}
-        parts += [f"{label}: not recorded" for step, label in TRAIL_LABELS.items()
-                  if step not in seen and step != "fix_verified"]
+    """Failures the lane has events for, then a verified fix. Never claims a root cause."""
+    if not isinstance(group, dict):
+        return ""
+    parts = []
+
+    def add(label, at, result):
+        text = " · ".join(part for part in (label, ist_time(at) if at else "", str(result or "").strip()) if part)
+        if text and text not in parts:
+            parts.append(text)
+
+    for row in group.get("trail") or []:
+        if not isinstance(row, dict) or row.get("step") == "root_cause":
+            continue
+        step = row.get("step")
+        if step == "failed_first":
+            add("Failed first", row.get("at"), row.get("result"))
+        elif step and step != "fix_verified" and "fail" in str(step).lower():
+            add("Failed", row.get("at"), row.get("result") or step)
+    for row in _failure_history_rows(group):
+        add("Failed", row.get("at"), row.get("reason") or row.get("result") or row.get("source") or row.get("attempt_id"))
+    for label, at, result in _job_failures(group):
+        add(label, at, result)
+    for row in group.get("trail") or []:
+        if isinstance(row, dict) and row.get("step") == "fix_verified":
+            add("Fix verified", row.get("at"), row.get("result"))
     return "; ".join(parts)
+
+
+def lifecycle_to(finding):
+    changes = [row for row in (finding.get("state_changes") or []) if isinstance(row, dict) and row.get("to")]
+    return changes[-1].get("to") if changes else None
+
+
+def cause_line(finding, group, kind):
+    """One line a person can read without opening anything else."""
+    finding = finding if isinstance(finding, dict) else {}
+    group = group if isinstance(group, dict) else {}
+    if kind == "blocked":
+        for value in (group.get("blocked_reason"), finding.get("blocked_reason")):
+            line = one_line(value)
+            if line:
+                return line
+    if kind == "regressed":
+        changes = [row for row in finding.get("state_changes") or [] if isinstance(row, dict)]
+        source = str(changes[-1].get("source") or "") if changes else ""
+        if source in REGRESSION_CAUSES:
+            return REGRESSION_CAUSES[source]
+        if source:
+            return one_line(f"Regressed after {source.replace('_', ' ')}")
+    details = finding.get("details") if isinstance(finding.get("details"), dict) else {}
+    for key, value in details.items():
+        if str(key).casefold() in {"cause", "reason", "blocked reason", "blocked_reason"}:
+            line = one_line(value)
+            if line:
+                return line
+    for value in (finding.get("needs") if isinstance(finding.get("needs"), str) else None,
+                  finding.get("summary"), finding.get("impact")):
+        line = one_line(value)
+        if line:
+            return line
+    return {"blocked": "Blocked", "regressed": "Regressed", "needs_you": "Waiting on you"}.get(kind, "")
+
+
+def finding_attention(finding, group=None):
+    """Blocked, regressed, or waiting on the reader. None for ordinary findings."""
+    if not isinstance(finding, dict):
+        return None
+    if lifecycle_to(finding) == "regressed":
+        kind = "regressed"
+    elif finding.get("status") == "blocked":
+        kind = "blocked"
+    elif group and plan_status(group) == "blocked" and not checks_pending_reason(group):
+        kind = "blocked"
+    elif finding.get("status") == "awaiting_user_test":
+        kind = "needs_you"
+    else:
+        return None
+    return {"kind": kind, "cause": cause_line(finding, group, kind)}
+
+
+def render_needs_you(findings, groups):
+    """Queue of work that needs a person. Each row leads with the title, or the cause when there is no title."""
+    group_by = {}
+    for group in groups:
+        for identifier in group.get("finding_ids") or []:
+            if isinstance(identifier, str):
+                group_by.setdefault(identifier, group)
+    items = []
+    for finding in findings:
+        if not isinstance(finding, dict):
+            continue
+        attention = finding_attention(finding, group_by.get(finding.get("id")))
+        if not attention:
+            continue
+        title = " ".join(str(finding.get("title") or "").split())
+        cause = attention["cause"]
+        lead = title or cause
+        if not lead:
+            continue
+        secondary = cause if title and cause and cause.casefold() != title.casefold() else ""
+        identifier = html.escape(str(finding.get("id") or ""))
+        href = html.escape("#" + quote(str(finding.get("id") or ""), safe=""), quote=True)
+        bits = f'<span class="needs-lead">{html.escape(lead)}</span>'
+        if secondary:
+            bits += f'<span class="needs-cause">{html.escape(secondary)}</span>'
+        bits += f'<span class="needs-id">{identifier}</span>'
+        items.append(f'<li><a href="{href}">{bits}</a></li>')
+    if not items:
+        return ""
+    return ('<section class="needs-you" aria-label="Needs you"><h2>Needs you</h2>'
+            f'<ol>{"".join(items)}</ol></section>')
 
 
 def lane_model(group, codex):
@@ -691,13 +846,23 @@ def render_plan(data, tracking, plan, round_number, now, displays=None):
         spinner = '<span class="spinner" aria-hidden="true"></span>' if state in LANE_GROUPS["busy"] else ""
         icon = ('<svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><rect x="1" y="1" width="2" height="6" fill="currentColor"/><rect x="5" y="1" width="2" height="6" fill="currentColor"/></svg>'
                 if state == "blocked" else "")
-        rows.append(f'<details class="grp {state}"><summary><span class="g-name"><code>{group_id}</code><span>{name}{dependency}</span></span>'
+        regressed = [finding_attention(findings.get(finding_id), group) for finding_id in ids]
+        regressed = [item["cause"] for item in regressed if item and item["kind"] == "regressed"]
+        expand = state == "blocked" or bool(regressed)
+        cause = ""
+        if expand:
+            cause = cause_line(findings.get(ids[0]) if ids else {}, group, "blocked") if state == "blocked" else (regressed[0] if regressed else "")
+            if not cause:
+                cause = "Blocked" if state == "blocked" else "Regressed"
+        open_attr = " open" if expand else ""
+        cause_html = f'<p class="cause-line">{html.escape(cause)}</p>' if cause else ""
+        rows.append(f'<details class="grp {state}"{open_attr}><summary><span class="g-name"><code>{group_id}</code><span>{name}{dependency}</span></span>'
                     f'<span class="g-chips">{"".join(chips)}</span>{row_phase_track(group, plan_status(group))}'
                     f'<span class="g-min">{html.escape(stage_duration(group, now))}</span>'
                     f'<span class="g-model">{html.escape(model or "—")}</span><span class="g-note">{html.escape(note)}</span>'
                     f'<span class="pill {state}">{spinner}{icon}{html.escape(pill_label)}</span>'
                     '<svg class="chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 3l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>'
-                    f'</summary><div class="g-detail"><ul>{"".join(detail_rows)}</ul>{f"<dl>{dl}</dl>" if dl else ""}'
+                    f'</summary><div class="g-detail">{cause_html}<ul>{"".join(detail_rows)}</ul>{f"<dl>{dl}</dl>" if dl else ""}'
                     f'{render_job_timeline(group, now)}</div></details>')
     parked_groups = [group for group in groups if states[group.get("id")] == "parked"]
     parked_by_round = {}
@@ -1474,11 +1639,16 @@ def render(data, base, inventory_override=None, now=None, viewer=None):
                 f'{latest_html}{plan_view}{viewer_html}</section></details>' + render_hotfix(tracking_data))
     group_of = {identifier: {"id": str(group.get("id")), "name": str(group.get("name") or group.get("label") or group.get("id"))}
                 for group in groups for identifier in group.get("finding_ids", []) if isinstance(identifier, str)}
+    group_by_finding = {identifier: group for group in groups for identifier in group.get("finding_ids", [])
+                        if isinstance(identifier, str)}
     for item in output:
         item["_lane_status"] = lanes.get(item["id"], finding_lane_status(item, None, round_number))
         if item["id"] in group_of:
             item["_group"] = group_of[item["id"]]
         item["_plugin"] = plugin_of(item)
+        attention = finding_attention(item, group_by_finding.get(item["id"]))
+        if attention:
+            item["_attention"] = attention
     order = tracking_data.get("fix_order") if isinstance(tracking_data.get("fix_order"), dict) else {}
     rank = {identifier: index for index, identifier in enumerate(order.get("ids") or []) if isinstance(identifier, str)}
     output.sort(key=lambda item: rank.get(item["id"], len(rank)))
@@ -1487,15 +1657,17 @@ def render(data, base, inventory_override=None, now=None, viewer=None):
     run_view = {key: run[key] for key in ("id", "build", "revision", "installed_at", "status")} if run else None
     list_key = nav_list_key(title, visible)
     plugin_nav = plugin_nav_applies(visible)
+    needs_you = render_needs_you(visible, groups)
     replacements = {"{{TITLE}}": html.escape(title), "{{FINDINGS_JSON}}": serialized,
                     "{{TRACKING}}": tracking, "{{BUILD_CARD}}": build_card, "{{STAGE_BAR}}": stage_bar,
                     "{{TIMELINE}}": timeline,
                     "{{VERIFICATION_PROGRESS}}": progress,
+                    "{{NEEDS_YOU}}": needs_you,
                     "{{RUN_JSON}}": json.dumps(run_view, ensure_ascii=True).replace("<", "\\u003c"),
                     "{{NAV_MODE}}": nav_mode_html(plugin_nav, list_key),
                     "{{PLUGIN_NAV}}": "true" if plugin_nav else "false",
                     "{{NAV_LIST_KEY}}": json.dumps(list_key)}
-    return re.sub(r"\{\{TITLE\}\}|\{\{FINDINGS_JSON\}\}|\{\{TRACKING\}\}|\{\{BUILD_CARD\}\}|\{\{STAGE_BAR\}\}|\{\{TIMELINE\}\}|\{\{VERIFICATION_PROGRESS\}\}|\{\{RUN_JSON\}\}|\{\{NAV_MODE\}\}|\{\{PLUGIN_NAV\}\}|\{\{NAV_LIST_KEY\}\}",
+    return re.sub(r"\{\{TITLE\}\}|\{\{FINDINGS_JSON\}\}|\{\{TRACKING\}\}|\{\{BUILD_CARD\}\}|\{\{STAGE_BAR\}\}|\{\{TIMELINE\}\}|\{\{VERIFICATION_PROGRESS\}\}|\{\{NEEDS_YOU\}\}|\{\{RUN_JSON\}\}|\{\{NAV_MODE\}\}|\{\{PLUGIN_NAV\}\}|\{\{NAV_LIST_KEY\}\}",
                   lambda match: replacements[match.group()], template)
 
 

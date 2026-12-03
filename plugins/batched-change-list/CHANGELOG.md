@@ -1,3 +1,11 @@
+## 0.1.91
+
+- Change-list text stays at least 15px at every text-size setting. The Default, Larger, and Largest controls never go below that, and a smaller browser default is floored there too (BCL-220).
+- Secondary text, including the muted color, the eyebrow, and issue ids, meets a 4.5:1 contrast ratio on the surfaces it sits on (BCL-221).
+- A lane trail shows a failure it has events for and does not label anything as the root cause (BCL-222).
+- The Needs you queue leads with the finding title, or with the one-line cause when the title is empty (BCL-223).
+- Blocked and regressed lanes and issue cards start expanded with a cause line (BCL-224).
+
 ## 0.1.90
 
 - The workflow strip stays pinned with the stage tabs, including the current stage, the round, and the fixes count. On a narrow width the round and the fixes count stay on screen while the steps scroll sideways (BCL-209).
