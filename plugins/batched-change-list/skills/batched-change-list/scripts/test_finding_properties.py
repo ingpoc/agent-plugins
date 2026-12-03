@@ -801,7 +801,9 @@ class RecordAndAddProperties(unittest.TestCase):
             if into:
                 argv.extend(["--into", into])
             refused = self.cli(*argv)
-            expected = manage_findings.active_add_command(self.data, entry, self.data.with_suffix(".html"), new, into)
+            # load() resolves the tracker. macOS tempfile paths use the /var symlink.
+            loaded = self.data.resolve()
+            expected = manage_findings.active_add_command(loaded, entry, loaded.with_suffix(".html"), new, into)
             with self.subTest(new=new, into=into):
                 self.assertNotEqual(refused.returncode, 0)
                 self.assertIn(expected, refused.stderr)
