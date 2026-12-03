@@ -1052,6 +1052,11 @@ def in_flight_lanes(document, included_ids=None, require_presuite=False):
         if _included_for_release(group, included_ids, require_presuite):
             continue
         status, phase = group.get("status"), group.get("phase")
+        finding_ids = set(group.get("finding_ids") or [])
+        named = bool(included_ids) and bool(finding_ids) and finding_ids.issubset(included_ids)
+        # A carried blocked lane does not hold release-check. Naming that lane keeps it in flight.
+        if status == "blocked" and not named:
+            continue
         if status in SETTLED_STATUSES or phase in SETTLED_STATUSES:
             continue
         if status in IN_FLIGHT_STATUSES or phase in IN_FLIGHT_PHASES:
@@ -2736,7 +2741,7 @@ def _current_round_lanes_are_settled(document):
     groups = RENDERER.plan_groups_for_round(plan, plan.get("round", 1)) if isinstance(plan, dict) else []
     if not groups:
         return False
-    settled = {"verified", "parked", "failed", "deferred"}
+    settled = {"verified", "parked", "failed", "deferred", "blocked"}
     for group in groups:
         if group.get("status") in settled:
             continue
@@ -3325,6 +3330,7 @@ def prepare_rollover(document, operation, force=False):
     rollover["source_pr"] = source_pr
     excluded = set(excluded) | {item["id"] for item in findings if item.get("status") in CLOSED_STATUSES}
     rollover["unresolved_ids"] = [item["id"] for item in findings if item.get("status") not in CLOSED_STATUSES]
+    rollover["carried_blocked_ids"] = [item["id"] for item in findings if item.get("status") == "blocked"]
     rollover.pop("source_introspect", None)
     rollover.pop("source_merge", None)
     rollover.pop("source_hotfix_id", None)
@@ -3886,6 +3892,8 @@ def run(args, parser):
                         rollover["excluded_ids"] = sorted(excluded & current_ids)
                         rollover["unresolved_ids"] = [item["id"] for item in findings
                                                        if item.get("status") not in CLOSED_STATUSES]
+                        rollover["carried_blocked_ids"] = [item["id"] for item in findings
+                                                           if item.get("status") == "blocked"]
                     run = tracking.get("verification_run")
                     if isinstance(run, dict) and isinstance(run.get("checks"), dict):
                         run["checks"] = {identifier: check for identifier, check in run["checks"].items()

@@ -77,7 +77,7 @@
     "mobile_loop_label": "under {threshold} verified · repeat",
     "exit_label": "Report at {threshold}+ verified",
     "merge_label": "{threshold}+ verified for Merge previous PR",
-    "note": "Report at {threshold}+ verified or when no counted findings remain open. Rollover requires at least {merge_threshold}+ verified and the rollover threshold. Merge previous PR requires {merge_threshold}+ verified. No-open exception applies only to report. Each round ships its verified fixes as a patch. The merge and rollover threshold does not hold a round from shipping."
+    "note": "Report at {threshold}+ verified or when no counted findings remain open. Rollover requires at least {merge_threshold}+ verified and the rollover threshold. Merge previous PR requires {merge_threshold}+ verified. No-open exception applies only to report. Each round ships its verified fixes as a patch. The merge and rollover threshold does not hold a round from shipping. A blocked finding is carried to the next list and does not hold merge or rollover when every other counted finding is verified and the report count is met."
   },
   "suggested_verdicts": {
     "collect": "keep",

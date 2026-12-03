@@ -258,7 +258,7 @@ class BclTests(unittest.TestCase):
                     "codex":{"job":{"pid":987654321,"phase":phase,"started_at":"2026-11-18T08:00:00Z"}}}]}
                 live.write_text(json.dumps(data))
                 self.data.write_text(json.dumps(data))
-                result = subprocess.run([sys.executable, str(BCL), "--data", str(self.data), "status"],
+                result = subprocess.run([sys.executable, str(BCL), "--data", str(self.data), "--full", "status"],
                                         env=self.env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 lane = json.loads(result.stdout)["plan"][0]
@@ -282,7 +282,7 @@ class BclTests(unittest.TestCase):
                 tracking["plan"] = {"round": 1, "groups": [group]}
                 live.write_text(json.dumps(data))
                 self.data.write_text(json.dumps(data))
-                result = subprocess.run([sys.executable, str(BCL), "--data", str(self.data), "status"],
+                result = subprocess.run([sys.executable, str(BCL), "--data", str(self.data), "--full", "status"],
                                         env=self.env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 lane = json.loads(result.stdout)["plan"][0]
@@ -2416,6 +2416,79 @@ elif args[:2] != ['pr', 'edit']:
         self.assertNotIn('class="workflow-now"', new_html)
         self.assertTrue("ISSUE-01" in new_html)
         self.assertEqual(self.page.read_bytes(), old_page)
+
+    def test_real_list_rolls_verified_lanes_with_one_blocked_finding(self):
+        source_path = Path(__file__).resolve().parents[5] / "docs/triage/pr-87-findings.json"
+        source = json.loads(source_path.read_text())
+        self.assertEqual(len(source["findings"]), 91)
+        verified = [item for item in source["findings"] if item.get("status") == "verified_fixed"][:15]
+        blocked = next(item for item in source["findings"] if item.get("status") == "blocked")
+        keep = ("id", "title", "source", "status", "observed", "recommendation", "summary",
+                "impact", "done_when", "details", "verification", "verification_refs")
+
+        def slim(item, status):
+            kept = {key: item[key] for key in keep if key in item}
+            kept["status"] = status
+            kept["evidence"] = []
+            if status == "verified_fixed":
+                kept["verification"] = kept.get("verification") or "Verified on the real list"
+                kept["verification_refs"] = kept.get("verification_refs") or ["pr-87"]
+            return kept
+
+        findings = [slim(item, "verified_fixed") for item in verified] + [slim(blocked, "blocked")]
+        live = Path(json.loads((self.state / "registry.json").read_text())["example/project/123"]["live"])
+        doc = json.loads(live.read_text())
+        doc["findings"] = findings
+        tracking = doc.setdefault("tracking", {})
+        tracking["stages_reached"] = ["report_rollover"]
+        tracking["rollover_threshold"] = 15
+        tracking.pop("verification_run", None)
+        tracking["plan"] = {"round": 1, "groups": [
+            {"id": "verified-lanes", "finding_ids": [item["id"] for item in findings[:-1]],
+             "status": "verified", "phase": "verify"},
+            {"id": "blocked-lane", "finding_ids": [blocked["id"]], "status": "blocked",
+             "phase": "fix", "blocked_reason": "carried"},
+        ]}
+        raw = json.dumps(doc)
+        live.write_text(raw)
+        self.data.write_text(raw)
+        release = self.call_without_viewer("release-check")
+        self.assertEqual(release.returncode, 0, release.stdout + release.stderr)
+        self.assertTrue(json.loads(release.stdout)["clear"])
+        self.git(self.home, "worktree", "add", "-qb", "feature-124", str(self.root / "feature-124"))
+        result = self.call("rollover", "--new-pr", "124", "--worktree", "feature-124")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        new_live = Path(json.loads((self.state / "registry.json").read_text())["example/project/124"]["live"])
+        saved = json.loads(new_live.read_text())
+        carried = {item["id"]: item["status"] for item in saved["findings"]}
+        self.assertEqual(carried, {blocked["id"]: "blocked"})
+        self.assertEqual(saved["tracking"]["rollover"]["carried_blocked_ids"], [blocked["id"]])
+        self.assertNotIn(verified[0]["id"], carried)
+
+    def test_status_delta_reports_one_change_on_the_live_list(self):
+        live = Path(json.loads((self.state / "registry.json").read_text())["example/project/123"]["live"])
+        doc = json.loads(live.read_text())
+        doc["tracking"]["plan"] = {"round": 1, "groups": [
+            {"id": "A", "finding_ids": [doc["findings"][0]["id"]], "status": "review", "phase": "review"}]}
+        raw = json.dumps(doc)
+        live.write_text(raw)
+        self.data.write_text(raw)
+        brief = json.loads(self.call_without_viewer("status").stdout)
+        full = json.loads(self.call_without_viewer("status", "--full").stdout)
+        self.assertNotIn("message", brief["plan"][0])
+        self.assertIn("message", full["plan"][0])
+        self.assertLess(len(json.dumps(brief)), len(json.dumps(full)))
+        first = json.loads(self.call_without_viewer("status", "--delta").stdout)
+        self.assertFalse(first["delta"])
+        self.assertNotIn(doc["findings"][0]["id"], json.dumps(first))
+        before = doc["findings"][0]["status"]
+        doc["findings"][0]["status"] = "failing"
+        raw = json.dumps(doc)
+        live.write_text(raw)
+        self.data.write_text(raw)
+        second = json.loads(self.call_without_viewer("status", "--delta").stdout)
+        self.assertEqual(second["changed"], [
+            {"id": doc["findings"][0]["id"], "kind": "finding", "change": "status", "from": before, "to": "failing"}])
 
     def test_rollover_sets_new_home_from_worktree(self):
         self.git(self.home, "worktree", "add", "-qb", "feature-124", str(self.root / "feature-124"))

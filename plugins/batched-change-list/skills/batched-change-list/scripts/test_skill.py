@@ -7,13 +7,20 @@ SKILL=Path(__file__).resolve().parents[1]/'SKILL.md'; ROOT=SKILL.parent; REFS=RO
 STEPS = ["Collect", "Plan & fix", "Install & verify", "Ship & closeout"]
 
 class SkillLayoutTests(unittest.TestCase):
-    def test_skill_body_contains_only_always_rules_router_and_validation(self):
+    def test_skill_body_is_the_loop_and_commands(self):
         text=SKILL.read_text(); body=text.split('---',2)[2]
+        self.assertLessEqual(len(body.splitlines()), 32)
         self.assertNotRegex(body,r'(?m)^Workflow:|^\d+\. '); self.assertNotRegex(body,r'\b(?:15|16)\b')
         self.assertEqual(sum(line=='| Step | When | Load | Run |' for line in body.splitlines()),1); self.assertEqual(sum(line=='| When | Load |' for line in body.splitlines()),1)
         self.assertIn('\n\nSelf-validate:',body)
-        for phrase in ('so the fix and its review stay separate','so model and effort stay in one place','so the list and its history have one writer','Editing this skill? Read [principles.md](principles.md) first','Every “already present” item needs its own named test','so the gate count is the number the owner sees','keeps its first port','python3 scripts/statechart.py','python3 -m unittest discover'):
+        self.assertIn('bcl status --delta', body)
+        self.assertIn('`references/standing-rules.md`', body)
+        for phrase in ('python3 scripts/statechart.py','python3 -m unittest discover'):
             self.assertIn(phrase,body)
+        rules=(REFS/'standing-rules.md').read_text()
+        for phrase in ('so the fix and its review stay separate','so model and effort stay in one place','so the list and its history have one writer','Editing this skill? Read [principles.md](../principles.md) first','Every “already present” item needs its own named test','so the gate count is the number the owner sees','keeps its first port'):
+            self.assertNotIn(phrase, body)
+            self.assertIn(phrase, rules)
 
     def test_router_ignores_spaced_markdown_separators(self):
         text='| Step | When | Load | Run |\n| --- | --- | --- | --- |\n| Collect | x | `references/collect.md` | `bcl` |\n'
