@@ -1,7 +1,7 @@
 ## 0.1.89
 
 - The repository check passes a pull request that has either a filed finding or a `Closes:` line. It does not require both (BCL-205).
-- `bcl start` adopts a viewer already listening on the repo's saved port. A port held by anything else still fails, and the port never moves. Merge shuts that viewer down before signalling it. An exited viewer is not treated as still running, and the next serve waits until that port stops accepting connections, then binds it immediately. The suite walks start, collect, record, merge, rollover, and the viewer following the new list (BCL-206).
+- `bcl start` adopts a viewer already listening on the repo's saved port. A port held by anything else still fails, and the port never moves. Merge shuts that viewer down before signalling it, and the next serve waits until that port stops accepting connections, then binds it immediately. The suite walks start, collect, record, merge, rollover, and the viewer following the new list (BCL-206).
 - The change-list header and its pull-request line wrap at 390px. The stage bar stays one scrolling row (BCL-207).
 
 ## 0.1.88

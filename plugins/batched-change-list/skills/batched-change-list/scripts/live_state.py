@@ -77,16 +77,6 @@ def _pid_is_running(pid, reject_unverifiable_pid=False):
                 raise ViewerPIDProbeError("[Errno 1] Operation not permitted")
             return True
         return running
-    if isinstance(pid, int) and pid > 0:
-        try:
-            waited, _status = os.waitpid(pid, os.WNOHANG)
-        except ChildProcessError:
-            pass
-        else:
-            # A zombie is not a listener. Reaping it here is what lets the next
-            # list bind the saved port when this process still owns the child.
-            if waited == pid:
-                return False
     try:
         os.kill(pid, 0)
         return True

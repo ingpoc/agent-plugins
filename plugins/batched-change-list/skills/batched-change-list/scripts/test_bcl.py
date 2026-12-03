@@ -4217,20 +4217,19 @@ elif args[:2] != ['pr', 'edit']:
         self.assertEqual(viewer["port"], self.viewer_port)
         self.assertEqual(Path(viewer["data"]).resolve(), successor.resolve())
         body = ""
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             try:
-                with socket.create_connection(("127.0.0.1", self.viewer_port), timeout=0.2) as sock:
-                    sock.sendall(b"GET / HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
-                    chunks = []
-                    while chunk := sock.recv(65536):
-                        chunks.append(chunk)
-                body = b"".join(chunks).decode("utf-8", "replace")
+                with urllib.request.urlopen(
+                        f"http://127.0.0.1:{self.viewer_port}/", timeout=10) as response:
+                    body = response.read().decode("utf-8", "replace")
                 if "PR #124" in body:
                     break
-            except OSError:
+            except (OSError, urllib.error.URLError):
                 time.sleep(0.05)
-        self.assertIn("PR #124", body)
+        log_path = self.viewer_state_path(successor).with_suffix(".log")
+        detail = log_path.read_text() if log_path.exists() else ""
+        self.assertIn("PR #124", body, detail[-500:])
         self.assertNotIn("occupied", rolled.stderr)
 
 

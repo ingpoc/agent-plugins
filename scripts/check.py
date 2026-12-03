@@ -987,7 +987,7 @@ def run_jobs(jobs: list[Job], workers: int) -> int:
                     if code:
                         lines = output.splitlines()
                         headers = [line for line in lines if line.startswith(("FAIL:", "ERROR:"))]
-                        excerpt = "\n".join([*headers, *lines[-40:]])
+                        excerpt = "\n".join([*headers, *lines[-20:]])
                         failed_detail.append((job.label, excerpt))
                         print(excerpt, flush=True)
                     else:
