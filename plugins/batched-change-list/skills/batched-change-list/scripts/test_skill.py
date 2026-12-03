@@ -15,6 +15,7 @@ class SkillLayoutTests(unittest.TestCase):
         self.assertIn('\n\nSelf-validate:',body)
         self.assertIn('bcl status --delta', body)
         self.assertIn('`references/standing-rules.md`', body)
+        self.assertEqual(body.count("[principles.md](principles.md)"), 1)
         for phrase in ('python3 scripts/statechart.py','python3 -m unittest discover'):
             self.assertIn(phrase,body)
         rules=(REFS/'standing-rules.md').read_text()

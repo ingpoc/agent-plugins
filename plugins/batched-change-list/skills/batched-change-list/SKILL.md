@@ -4,6 +4,8 @@ description: Use when collecting findings one at a time, build-install-test cycl
 ---
 # Batched change list
 
+Editing this skill? Read [principles.md](principles.md) first so edits pass it.
+
 Load one reference for the step you are in. Standing rules and version notes stay out of this page.
 
 | Step | When | Load | Run |
@@ -19,8 +21,7 @@ Load one reference for the step you are in. Standing rules and version notes sta
 | Before a release or after shipping | `references/release.md` |
 | Observe/Introspect/Trim | `references/observe.md`, `references/introspect.md`, `references/trim.md` |
 | Recovery | `references/tracker.md` |
-| Required proof before install or ship | `references/review.md`, `references/install.md`, `references/gate.md` |
-| Viewer use | `references/viewer.md` |
+| Proof, viewer, and the rest | `references/batched-change-list.md` |
 
 `bcl status` is the short view. `bcl status --delta` prints only what changed. `bcl status --full` is the long lane text.
 

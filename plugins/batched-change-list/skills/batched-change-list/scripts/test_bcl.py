@@ -2418,7 +2418,13 @@ elif args[:2] != ['pr', 'edit']:
         self.assertEqual(self.page.read_bytes(), old_page)
 
     def test_real_list_rolls_verified_lanes_with_one_blocked_finding(self):
-        source_path = Path(__file__).resolve().parents[5] / "docs/triage/pr-87-findings.json"
+        marker = Path("docs/triage/pr-87-findings.json")
+        root = PLUGIN
+        while not (root / marker).is_file():
+            if root.parent == root:
+                self.fail(f"{marker} is not above the plugin")
+            root = root.parent
+        source_path = root / marker
         source = json.loads(source_path.read_text())
         self.assertEqual(len(source["findings"]), 91)
         verified = [item for item in source["findings"] if item.get("status") == "verified_fixed"][:15]
