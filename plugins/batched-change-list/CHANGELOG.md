@@ -1,3 +1,8 @@
+## 0.1.94
+
+- `bcl status`, `bcl start`, and `bcl record` check the viewer with one byte of the page and do not run `git ls-remote` or scan installed plugins to do it. A real page load still syncs.
+- `bcl` applies tracker edits in the current process. The separate `manage_findings.py` process was spending the call on import.
+
 ## 0.1.93
 
 - Verify rejects a screenshot that matches an earlier one. A passing recheck needs a before and after pair, the before shot must be the earlier one when a shot is already stored, and the after shot is checked against that finding's done_when (BCL-214).

@@ -793,7 +793,12 @@ def _viewer_responds(port, expected, *, raise_on_identity_mismatch=False):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return False
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=remaining) as response:
+            # One byte of the page proves the report renders. The probe must not
+            # sync (git ls-remote) or walk the installed-plugin cache; a real page
+            # load still does both. That walk and that remote call were the status wait.
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{port}/", headers={"X-BCL-Probe": "1"})
+            with urllib.request.urlopen(request, timeout=remaining) as response:
                 if response.status == 200 and response.read(1):
                     return True
         except urllib.error.HTTPError:

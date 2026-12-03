@@ -120,7 +120,7 @@ class LaneStateTests(unittest.TestCase):
         output = SimpleNamespace(returncode=0, stderr="", stdout="")
         with patch.object(test_bcl.bcl_entrypoint.subprocess, "Popen", return_value=process), \
              patch.object(test_bcl.bcl_entrypoint, "_group_pids", return_value=set()), \
-             patch.object(test_bcl.bcl_entrypoint.subprocess, "run", return_value=output), \
+             patch.object(test_bcl.bcl_entrypoint, "_manage_batch", return_value=output), \
              patch.object(test_bcl.bcl_entrypoint.live_state, "snapshot",
                           side_effect=snaps) as snapshot, \
              patch.object(test_bcl.bcl_entrypoint.time, "sleep"), \

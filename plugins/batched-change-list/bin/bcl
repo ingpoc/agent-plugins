@@ -746,8 +746,7 @@ def _snapshot_after_job_write(record, live):
             time.sleep(0.05 * (attempt + 1))
 
 def _job_write(record, live, report, base, operations):
-    command = [sys.executable, str(MANAGE), "batch", str(live), "-", "--render", str(report), "--base", str(base)]
-    result = subprocess.run(command, input=json.dumps(operations), text=True, capture_output=True)
+    result = _manage_batch(live, report, base, operations)
     if result.returncode:
         raise RuntimeError(result.stderr or result.stdout)
     _snapshot_after_job_write(record, live)
@@ -1419,6 +1418,15 @@ def _manage_in_process(argv, stdin_text=None):
         sys.stdin = previous
     return argparse.Namespace(returncode=code or 0, stdout=stdout.getvalue(), stderr=stderr.getvalue())
 
+def _manage_batch(live, report, base, operations, extra=()):
+    """Apply a findings batch in this process.
+
+    A second interpreter spent almost all of its time importing the modules
+    this process already holds. The batch itself is the small part.
+    """
+    argv = ["batch", str(live), "-", "--render", str(report), "--base", str(base), *map(str, extra)]
+    return _manage_in_process(argv, json.dumps(operations))
+
 def _git(cwd, *args):
     return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
 
@@ -1987,8 +1995,7 @@ def _main():
         else:
             operation = {"action": "archive-history", "through_cycle": lane_render.rollover_cycle(tracking) - 1 if args.through_cycle is None else args.through_cycle}
         report, base = live_state.report_paths(record, live)
-        command = [sys.executable, str(MANAGE), "batch", str(live), "-", "--render", str(report), "--base", str(base)]
-        result = subprocess.run(command, input=json.dumps([operation]), text=True, capture_output=True)
+        result = _manage_batch(live, report, base, [operation])
         if result.returncode:
             sys.stderr.write(result.stderr or result.stdout)
             raise SystemExit(result.returncode)
@@ -2004,8 +2011,7 @@ def _main():
         else:
             operation = {"action": "resume", "timestamp": stamp}
         report, base = live_state.report_paths(record, live)
-        command = [sys.executable, str(MANAGE), "batch", str(live), "-", "--render", str(report), "--base", str(base)]
-        result = subprocess.run(command, input=json.dumps([operation]), text=True, capture_output=True)
+        result = _manage_batch(live, report, base, [operation])
         if result.returncode:
             sys.stderr.write(result.stderr or result.stdout)
             raise SystemExit(result.returncode)
@@ -2131,8 +2137,7 @@ def _main():
                 "--outcome verified|wont-fix|blocked --note TEXT")
         operation = {"action": "record-outcome", "id": identifier, "outcome": args.outcome, "note": note}
         report, base = live_state.report_paths(record, live)
-        command = [sys.executable, str(MANAGE), "batch", str(live), "-", "--render", str(report), "--base", str(base)]
-        result = subprocess.run(command, input=json.dumps([operation]), text=True, capture_output=True)
+        result = _manage_batch(live, report, base, [operation])
         if result.returncode:
             sys.stderr.write(result.stderr or result.stdout)
             raise SystemExit(result.returncode)
@@ -2390,15 +2395,15 @@ def _main():
         stacked = _retarget_stacked(provider, repo, branch, match.group(1) if match else None)
         merged = {"commit_sha":commit, "merged_at":merged_at, "stacked_prs":stacked}
         report, base = live_state.report_paths(record, live)
-        command = [sys.executable, str(MANAGE), "batch", str(live), "-", "--render", str(report), "--base", str(base)]
         operation = {"action":"set-stage", "stage":"merged", "merged":merged}
         if args.hotfix_id:
             operation.update(hotfix_id=args.hotfix_id, hotfix_head=hotfix_head)
+        extra = []
         if args.force:
             operation["override_reason"] = args.reason.strip()
-            command.append("--force")
+            extra = ["--force"]
         operations = ([link] if link else []) + [operation]
-        result = subprocess.run(command, input=json.dumps(operations), text=True, capture_output=True)
+        result = _manage_batch(live, report, base, operations, extra)
         if result.returncode: sys.stderr.write(result.stderr or result.stdout); raise SystemExit(result.returncode)
         live_state.snapshot(record, live)
         try: live_state.stop_viewer(key, record)
@@ -2418,10 +2423,8 @@ def _main():
             parser.error(str(error))
         if link:
             report, base = live_state.report_paths(record, live)
-            command = [sys.executable, str(MANAGE), "batch", str(live), "-", "--render", str(report), "--base", str(base)]
-            if args.force:
-                command += ["--force", "--reason", args.reason]
-            result = subprocess.run(command, input=json.dumps([link]), text=True, capture_output=True)
+            extra = ["--force", "--reason", args.reason] if args.force else []
+            result = _manage_batch(live, report, base, [link], extra)
             if result.returncode: sys.stderr.write(result.stderr or result.stdout); raise SystemExit(result.returncode)
         print(json.dumps({"pull_request": json.loads(live.read_text()).get("tracking", {}).get("pull_request"),
                           "changed": bool(link)}))
@@ -2442,9 +2445,7 @@ def _main():
             return
         if running or active:
             _, base = live_state.report_paths(record, live)
-            command = [sys.executable, str(MANAGE), "batch", str(live), "-", "--render", str(live.with_suffix(".html")),
-                       "--base", str(base)]
-            result = subprocess.run(command, input=json.dumps([{"action": "repair-merged"}]), text=True, capture_output=True)
+            result = _manage_batch(live, live.with_suffix(".html"), base, [{"action": "repair-merged"}])
             if result.returncode: sys.stderr.write(result.stderr or result.stdout); raise SystemExit(result.returncode)
             repair = json.loads(live.read_text())["tracking"]["repairs"][-1]
             running, active = repair["install_running_cleared"], repair["verification_run_closed"]
@@ -2639,8 +2640,7 @@ def _main():
         operations = [operation]
     else: parser.error("unknown stage")
     report, base = live_state.report_paths(record, live)
-    command = [sys.executable, str(MANAGE), "batch", str(live), "-", "--render", str(report), "--base", str(base)]
-    if stage == "report" and args.force: command.append("--force")
+    batch_extra = ["--force"] if stage == "report" and args.force else []
     verification_claim = None
     if stage == "verify":
         try:
@@ -2680,7 +2680,7 @@ def _main():
 
     try:
         bcl_events.stage_event(live.resolve(), stage, "start", state_dir=os.environ.get("BCL_STATE_DIR"), ids=args.ids)
-        result = subprocess.run(command, input=json.dumps(operations), text=True, capture_output=True)
+        result = _manage_batch(live, report, base, operations, batch_extra)
         if result.returncode: sys.stderr.write(result.stderr or result.stdout); raise SystemExit(result.returncode)
         live_state.snapshot(record, live)
         bcl_events.stage_event(live.resolve(), stage, "finish", state_dir=os.environ.get("BCL_STATE_DIR"), ids=args.ids, outcome="completed")
@@ -2693,7 +2693,7 @@ def _main():
             code = check.exit_code
             report_cleanup_failure(cleanup_code)
             finished = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-            saved = subprocess.run(command, input=json.dumps([{"action":"finish-shared-check", "run_id":tracking['verification_run']['id'], "exit_code":code, "finished_at":finished}]), text=True, capture_output=True)
+            saved = _manage_batch(live, report, base, [{"action":"finish-shared-check", "run_id":tracking['verification_run']['id'], "exit_code":code, "finished_at":finished}], batch_extra)
             if saved.returncode:
                 sys.stderr.write(saved.stderr or saved.stdout)
                 raise SystemExit(saved.returncode)
@@ -2770,10 +2770,10 @@ def _main():
                             failed.append({"action":"finish-check", "run_id":run['id'], "id":identifier,
                                            "outcome":"inconclusive", "evidence":reason,
                                            "details":f"Command: {expected}\n{reason}" + (f"\nSpawn error: {spawn_error}" if spawn_error else "")})
-                    saved = subprocess.run(command, input=json.dumps(failed), text=True, capture_output=True)
+                    saved = _manage_batch(live, report, base, failed, batch_extra)
                     if saved.returncode and len(failed) > 1:
                         sys.stderr.write(f"Could not update verification findings for {group['id']}: " + (saved.stderr or saved.stdout))
-                        saved = subprocess.run(command, input=json.dumps([lane]), text=True, capture_output=True)
+                        saved = _manage_batch(live, report, base, [lane], batch_extra)
                     if saved.returncode:
                         sys.stderr.write(f"Could not record failed lanes ({group['id']}): " + (saved.stderr or saved.stdout))
                     else:
@@ -2782,11 +2782,11 @@ def _main():
                     live_state.snapshot(record, live)
                 raise SystemExit(code if code > 0 else 128 - code)
             finished = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-            result = subprocess.run(command, input=json.dumps([{
+            result = _manage_batch(live, report, base, [{
                 "action": "finish-verification", "ids": ids,
                 "plan_sha256": expected_verify_plan_sha256,
                 "command": expected, "timestamp": finished,
-            }]), text=True, capture_output=True)
+            }], batch_extra)
             if result.returncode:
                 sys.stderr.write(result.stderr or result.stdout)
                 raise SystemExit(result.returncode)

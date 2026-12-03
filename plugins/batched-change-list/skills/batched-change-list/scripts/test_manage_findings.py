@@ -7,10 +7,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 import check_introspect
+import live_state
 import manage_findings
 import workflow_definition
 import render
@@ -23,6 +24,27 @@ except ImportError:
 
 SCRIPT = Path(__file__).with_name("manage_findings.py")
 EXAMPLE = Path(__file__).parents[1] / "examples/findings.json"
+
+
+def _run_manage(argv, env):
+    """In-process manage_findings. A fresh interpreter was spending the call on import."""
+    stdout, stderr = io.StringIO(), io.StringIO()
+    previous_env = dict(os.environ)
+    previous_state = live_state.STATE
+    try:
+        os.environ.clear()
+        os.environ.update(env)
+        live_state.STATE = Path(env.get("BCL_STATE_DIR", previous_state))
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            try:
+                code = manage_findings.main(list(argv))
+            except SystemExit as error:
+                code = 0 if error.code is None else (error.code if isinstance(error.code, int) else 1)
+    finally:
+        os.environ.clear()
+        os.environ.update(previous_env)
+        live_state.STATE = previous_state
+    return subprocess.CompletedProcess(list(argv), 0 if code is None else code, stdout.getvalue(), stderr.getvalue())
 RENDERER = Path(__file__).with_name("render.py")
 
 
@@ -2205,10 +2227,10 @@ class ManageFindingsTests(unittest.TestCase):
             operations_path.write_text(json.dumps(operations))
         session_keys = ("CURSOR_CONVERSATION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID",
                         "CLAUDE_SESSION_ID", "GROK_SESSION_ID", "GROK_AGENT", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE")
+        # Drop the parent session, then apply the test's own. A fresh interpreter
+        # spent the call on import; main runs here with STATE pointed at the temp dir.
         cleaned = {key: value for key, value in os.environ.items() if key not in session_keys}
-        return subprocess.run([sys.executable, str(SCRIPT), *map(str, args)],
-                              text=True, capture_output=True,
-                              env={**cleaned, "BCL_STATE_DIR": str(self.state), **(env or {})})
+        return _run_manage([*map(str, args)], {**cleaned, "BCL_STATE_DIR": str(self.state), **(env or {})})
 
     def test_only_registered_live_mutations_create_unsnapshotted_marker(self):
         self.state.mkdir()
