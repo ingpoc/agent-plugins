@@ -951,6 +951,7 @@ def run_jobs(jobs: list[Job], workers: int) -> int:
         return 1
     timings: list[tuple[float, str]] = []
     failed: list[tuple[str, int]] = []
+    failed_detail: list[tuple[str, str]] = []
     if workers <= 1:
         for job in jobs:
             print(job.label, flush=True)
@@ -986,7 +987,9 @@ def run_jobs(jobs: list[Job], workers: int) -> int:
                     if code:
                         lines = output.splitlines()
                         headers = [line for line in lines if line.startswith(("FAIL:", "ERROR:"))]
-                        print("\n".join([*headers, *lines[-20:]]), flush=True)
+                        excerpt = "\n".join([*headers, *lines[-20:]])
+                        failed_detail.append((job.label, excerpt))
+                        print(excerpt, flush=True)
                     else:
                         print(output, end="" if output.endswith("\n") else "\n", flush=True)
                 if code != 0:
@@ -997,6 +1000,13 @@ def run_jobs(jobs: list[Job], workers: int) -> int:
                             for seconds, label in sorted(timings, reverse=True)[:3])
         print(f"check: ran {len(timings)} test processes, {workers} at a time; slowest: {slowest}",
               flush=True)
+    if failed_detail:
+        # Successful jobs print their full output and the stored check text keeps
+        # only the tail, which used to drop these lines. Repeat them at the end.
+        print("failed-detail:", flush=True)
+        for label, excerpt in failed_detail:
+            print(f"--- {label} ---", flush=True)
+            print(excerpt, flush=True)
     if failed:
         print("failed: " + ", ".join(f"{label} (exit {code})" for label, code in failed),
               file=sys.stderr)
@@ -1156,12 +1166,56 @@ def current_triage_pr() -> int | None:
     return int(match.group(1)) if match else None
 
 
+def current_pr_body() -> str | None:
+    """Body of the current pull request, or None when this run cannot read it."""
+    event = os.environ.get("GITHUB_EVENT_PATH", "")
+    if event:
+        try:
+            payload = json.loads(Path(event).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            payload = None
+        if isinstance(payload, dict) and isinstance(payload.get("pull_request"), dict):
+            body = payload["pull_request"].get("body")
+            return body if isinstance(body, str) else ""
+    if "AGENT_PLUGINS_PR_BODY" in os.environ:
+        return os.environ["AGENT_PLUGINS_PR_BODY"]
+    if not os.environ.get("CI"):
+        return None
+    number = current_triage_pr()
+    if number is None:
+        return None
+    try:
+        proc = subprocess.run(
+            ["origin", "pr", "view", str(number), "--json", "body"],
+            cwd=ROOT, capture_output=True, text=True, timeout=8, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        payload = json.loads(proc.stdout)
+    except ValueError:
+        return None
+    body = payload.get("body") if isinstance(payload, dict) else None
+    return body if isinstance(body, str) else None
+
+
+def _pull_request_check(has_filed_finding: bool, body: str | None) -> str | None:
+    scripts = Path(__file__).resolve().parents[1] / "plugins/batched-change-list/skills/batched-change-list/scripts"
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    import manage_findings
+    return manage_findings.pull_request_check(has_filed_finding, body)
+
+
 def check_triage_renders() -> list[str]:
     """The current change-list page must be a fresh, untouched render of its tracker JSON.
 
     For each docs/triage/pr-N-findings.json whose tracker URL is also pull N, the page
     docs/triage/pr-N.html must be byte-identical to render.py's output. Earlier PR pages
-    are frozen snapshots and are not re-rendered.
+    are frozen snapshots and are not re-rendered. A current pull request with no filed
+    tracker still passes when its body has a Closes line. Either one is enough.
     """
     import tempfile
 
@@ -1211,7 +1265,9 @@ def check_triage_renders() -> list[str]:
         return errors
     current = [(data, report) for data, report in pairs if report.stem == f"pr-{current_pr}"]
     if not current:
-        errors.append(f"docs/triage/pr-{current_pr}.html: no matching current PR tracker found")
+        message = _pull_request_check(False, current_pr_body())
+        if message:
+            errors.append(f"docs/triage/pr-{current_pr}.html: {message}")
     for data, report in current:
         if seen.get(report) != data:
             continue

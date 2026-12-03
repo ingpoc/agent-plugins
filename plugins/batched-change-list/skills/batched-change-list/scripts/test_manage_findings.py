@@ -3505,5 +3505,15 @@ class HotfixTests(ManageFindingsTests):
                 'timestamp': '2026-11-24T18:40:00Z'})
 
 
+class PullRequestCheckTests(unittest.TestCase):
+    def test_either_a_filed_finding_or_a_closes_line_is_enough(self):
+        self.assertIsNone(manage_findings.pull_request_check(True, ""))
+        self.assertIsNone(manage_findings.pull_request_check(False, "Closes: BCL-205, BCL-206"))
+        self.assertIsNone(manage_findings.pull_request_check(True, "Closes: BCL-205"))
+        message = manage_findings.pull_request_check(False, "This pull request names no findings.")
+        self.assertIn("no Closes line", message)
+        self.assertIn("no matching current PR tracker", message)
+
+
 if __name__ == "__main__":
     unittest.main()

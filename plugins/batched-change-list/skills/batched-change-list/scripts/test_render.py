@@ -462,6 +462,33 @@ if(choose(false,OTHER)!=='group')process.exit(5);
         self.assertIn('data-stage="install"', folded)
         self.assertIn('<summary>Workflow and plan</summary>', page)
 
+    def test_header_and_pr_line_wrap_within_a_narrow_width(self):
+        template = renderer.TEMPLATE.read_text()
+        self.assertIn(
+            '.header-meta{align-items:stretch;min-width:0;max-width:100%;text-align:left}',
+            template)
+        self.assertIn(
+            '.masthead h1,.header-context,.header-pr{min-width:0;max-width:100%;overflow-wrap:anywhere}',
+            template)
+        self.assertNotIn('.header-meta{align-items:flex-start', template)
+        bar = re.search(r'\.stage-bar ol\{([^}]+)\}', template)
+        self.assertIsNotNone(bar)
+        self.assertIn('flex-wrap:nowrap', bar.group(1))
+        self.assertNotIn('flex-wrap:wrap', bar.group(1))
+        data = json.loads((Path(__file__).parent.parent / 'examples/findings.json').read_text())
+        data['title'] = 'A header long enough to wrap on a 390px phone width'
+        data['tracking'] = {
+            'pull_request': {
+                'label': 'PR #189 cursor/bcl-0-1-89-0449 very long pull request title that must wrap',
+                'url': 'https://cursor.com/codebase/example/project/pull/189',
+            },
+            'worktree': 'cursor/bcl-0-1-89-0449',
+        }
+        page = renderer.render(data, Path(__file__).parent.parent)
+        self.assertIn('class="header-pr"', page)
+        self.assertIn('very long pull request title that must wrap', page)
+        self.assertLess(page.index('class="masthead"'), page.index('class="header-pr"'))
+
     def test_owner_stage_bar_maps_internal_stages_and_open_lanes(self):
         expected = {
             'collect': 'collect', 'present': 'collect', 'plan_fix': 'plan_fix', 'review': 'review',

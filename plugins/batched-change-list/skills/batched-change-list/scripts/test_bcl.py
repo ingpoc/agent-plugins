@@ -3,7 +3,7 @@ import importlib.util
 import contextlib
 import io
 from importlib.machinery import SourceFileLoader
-import errno, json, os, shlex, shutil, socket, subprocess, sys, tempfile, threading, time, unittest
+import errno, json, os, shlex, shutil, socket, subprocess, sys, tempfile, threading, time, unittest, urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import call, patch
@@ -4145,6 +4145,92 @@ elif args[:2] != ['pr', 'edit']:
         live.write_text(json.dumps(merged_source))
         with patch.object(live_state, "STATE", self.state):
             self.assertEqual(live_state.newest_live(record["viewer_port"], live).resolve(), pending.resolve())
+
+    def test_start_adopts_saved_port_then_record_merge_rollover_repoints_viewer(self):
+        record, live = self._live_record()
+        page, base = live_state.report_paths(record, live)
+        metadata = self.state / "viewers" / "adopt.viewer.json"
+        metadata.write_text(json.dumps({
+            "instance": "adopt-instance", "path": str(live.resolve()),
+            "version": "0.1.89", "started": "Dec 3, 2026, 3:00 PM IST",
+        }))
+        stderr = self.root / "adopt-viewer.log"
+        log = stderr.open("ab")
+        self.addCleanup(log.close)
+        proc = subprocess.Popen(
+            [sys.executable, str(live_state.SCRIPTS / "serve.py"), str(page),
+             "--port", str(self.viewer_port), "--data", str(live), "--base", str(base),
+             "--viewer-metadata", str(metadata)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log, env=self.env)
+        def reap():
+            try:
+                proc.wait()
+            except Exception:
+                pass
+        threading.Thread(target=reap, daemon=True).start()
+        def stop_prestarted():
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+        self.addCleanup(stop_prestarted)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                with urllib.request.urlopen(
+                        f"http://127.0.0.1:{self.viewer_port}/__bcl_health", timeout=0.2) as response:
+                    if json.load(response).get("pid") == proc.pid:
+                        break
+            except (OSError, ValueError):
+                time.sleep(0.05)
+        else:
+            self.fail(f"prestarted viewer did not bind: {stderr.read_text() if stderr.exists() else ''}")
+        started = self.call("start", "--ids", "ISSUE-01")
+        self.assertEqual(started.returncode, 0, started.stderr)
+        self.assertNotIn("occupied", started.stderr)
+        state = json.loads(self.viewer_state_path(live).read_text())
+        self.assertEqual(state["port"], self.viewer_port)
+        self.assertEqual(state["pid"], proc.pid)
+        recorded = subprocess.run(
+            [sys.executable, str(BCL), "--data", str(self.data), "record", "ISSUE-01",
+             "--outcome", "verified", "--note", "adopted the saved port"],
+            env=self.env, capture_output=True, text=True)
+        self.assertEqual(recorded.returncode, 0, recorded.stderr)
+        issue = next(item for item in json.loads(live.read_text())["findings"] if item["id"] == "ISSUE-01")
+        self.assertEqual(issue["status"], "verified_fixed")
+        reported = self.call("report", "--force", "--reason", "ship the adopted list")
+        self.assertEqual(reported.returncode, 0, reported.stderr)
+        merged = self.call("merged", "--force", "--reason", "close the adopted list")
+        self.assertEqual(merged.returncode, 0, merged.stderr)
+        self.assertEqual(json.loads(live.read_text())["tracking"]["workflow"]["stage"], "merged")
+        self.git(self.home, "worktree", "add", "-qb", "feature-124", str(self.root / "feature-124"))
+        rolled = self.call(
+            "rollover", "--new-pr", "124", "--new-url", "https://github.com/example/project/pull/124",
+            "--worktree", "feature-124", "--force", "--reason", "successor after the adopted list")
+        self.assertEqual(rolled.returncode, 0, rolled.stderr)
+        registry = json.loads((self.state / "registry.json").read_text())
+        successor = Path(registry["example/project/124"]["live"])
+        viewer = json.loads(self.viewer_state_path(successor).read_text())
+        self.assertEqual(viewer["port"], self.viewer_port)
+        self.assertEqual(Path(viewer["data"]).resolve(), successor.resolve())
+        body = ""
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            try:
+                with urllib.request.urlopen(
+                        f"http://127.0.0.1:{self.viewer_port}/", timeout=10) as response:
+                    body = response.read().decode("utf-8", "replace")
+                if "PR #124" in body:
+                    break
+            except (OSError, urllib.error.URLError):
+                time.sleep(0.05)
+        log_path = self.viewer_state_path(successor).with_suffix(".log")
+        detail = log_path.read_text() if log_path.exists() else ""
+        self.assertIn("PR #124", body, detail[-500:])
+        self.assertNotIn("occupied", rolled.stderr)
 
 
 if __name__ == "__main__": unittest.main()

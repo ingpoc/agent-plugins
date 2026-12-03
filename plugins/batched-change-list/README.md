@@ -26,6 +26,10 @@ Portable [Agent Plugin](https://agent-plugins.org/specification). Install: [`AGE
 
 **License.** MIT (repository root [`LICENSE`](../../LICENSE)).
 
+## 0.1.89
+
+- See [the package changelog](CHANGELOG.md#0189) for the pull-request check, adopting a viewer on the saved port, and header wrapping.
+
 ## 0.1.88
 
 - See [the package changelog](CHANGELOG.md#0188) for the sticky stage bar on the change-list page.

@@ -171,6 +171,17 @@ def handler_for(page, data=None, inventory=None, viewer_metadata=None, base=None
     return Handler
 
 
+class ViewerServer(ThreadingHTTPServer):
+    """Bind with SO_REUSEADDR, the same probe `_port_is_free` uses.
+
+    A port that just closed still looks free to that probe. Without reuse,
+    macOS then refuses the new listen with EADDRINUSE and the saved port
+    cannot come back.
+    """
+
+    allow_reuse_address = True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('report', type=Path)
@@ -196,7 +207,7 @@ def main():
     viewer_metadata = args.viewer_metadata.resolve(strict=True) if args.viewer_metadata else None
     base = args.base.resolve(strict=True) if args.base else None
     base = base or (live_state.evidence_base(data) if data else None)
-    with ThreadingHTTPServer(('127.0.0.1', args.port), handler_for(page, data, inventory, viewer_metadata, base)) as server:
+    with ViewerServer(('127.0.0.1', args.port), handler_for(page, data, inventory, viewer_metadata, base)) as server:
         print(f'http://127.0.0.1:{server.server_port}/', flush=True)
         try:
             server.serve_forever()

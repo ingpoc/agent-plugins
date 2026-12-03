@@ -395,9 +395,17 @@ def _port_is_free(port):
             raise
     return True
 
+def _port_accepts(port):
+    """True when a process is still accepting connections on the saved port."""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+            return True
+    except OSError:
+        return False
+
 def _wait_for_port(port):
-    deadline = time.monotonic() + 1
-    while not _port_is_free(port):
+    deadline = time.monotonic() + 2
+    while _port_accepts(port) or not _port_is_free(port):
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.05)
@@ -457,6 +465,92 @@ def _viewer_state_lock(state, timeout=None):
             if time.monotonic() >= deadline:
                 raise RuntimeError(f"timed out waiting for viewer state lock: {lock_path}")
             time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+
+def _health_payload(port):
+    """Identity from a viewer already bound to `port`, or None when it is not ours."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/__bcl_health", timeout=0.4) as response:
+            if response.status != 200:
+                return None
+            payload = json.load(response)
+    except (OSError, urllib.error.URLError, ValueError, TimeoutError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    pid, path, instance = payload.get("pid"), payload.get("path"), payload.get("instance")
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return None
+    if not isinstance(path, str) or not path.strip() or not isinstance(instance, str) or not instance.strip():
+        return None
+    return {"pid": pid, "path": path, "instance": instance}
+
+def _paths_match(left, right):
+    try:
+        return Path(left).resolve() == Path(right).resolve()
+    except OSError:
+        return False
+
+def _viewer_belongs_to_repo(project, data_path, live):
+    if _paths_match(data_path, live):
+        return True
+    if not isinstance(project, str) or not project:
+        return False
+    for item in registry().values():
+        if not isinstance(item, dict) or item.get("repo") != project:
+            continue
+        recorded = item.get("live")
+        if isinstance(recorded, str) and _paths_match(recorded, data_path):
+            return True
+    return False
+
+def _flag_value(args, flag):
+    try:
+        index = args.index(flag)
+    except ValueError:
+        return None
+    if index + 1 >= len(args):
+        return None
+    return args[index + 1]
+
+def _adopt_repo_viewer(port, project, live, plugin_version, page, base, scripts, state):
+    """Record a viewer that already holds this repo's saved port. None leaves the occupied error in place."""
+    payload = _health_payload(port)
+    if payload is None or not _pid_is_running(payload["pid"]):
+        return None
+    try:
+        raw = _process_arguments(payload["pid"])
+    except (OSError, ValueError):
+        return None
+    if not raw or len(raw) < 3:
+        return None
+    args = [os.fsdecode(arg) for arg in raw]
+    if not Path(args[0]).name.startswith("python") or Path(args[1]).name != "serve.py":
+        return None
+    if not _viewer_belongs_to_repo(project, payload["path"], live):
+        return None
+    data_arg = _flag_value(args, "--data")
+    if data_arg is None or not _paths_match(data_arg, payload["path"]):
+        return None
+    try:
+        data_path = Path(payload["path"]).resolve()
+        report = str(Path(args[2]).resolve())
+        serve_script = Path(args[1]).resolve()
+    except OSError:
+        return None
+    base_arg = _flag_value(args, "--base")
+    try:
+        adopted_base = Path(base_arg).resolve() if base_arg else Path(base).resolve()
+    except OSError:
+        return None
+    same_package = serve_script == (SCRIPTS / "serve.py").resolve()
+    started = datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%b %-d, %Y, %-I:%M %p IST")
+    value = {"port": port, "pid": payload["pid"], "version": plugin_version if same_package else "",
+             "instance": payload["instance"], "data": str(data_path), "report": report,
+             "base": str(adopted_base), "scripts": str(SCRIPTS.resolve()) if same_package else str(serve_script.parent),
+             "scripts_identity": scripts if same_package else "", "started_at": started}
+    guard_live_state_write(state)
+    state.write_text(json.dumps(value, indent=2) + "\n")
+    return value
 
 def ensure_viewer(key, record, live, plugin_version, reject_unverifiable_pid=False):
     state = _viewer_state_path(key, record)
@@ -536,25 +630,47 @@ def _ensure_viewer_locked(key, record, live, plugin_version, reject_unverifiable
     port = int(record.get("viewer_port") or _project_port(project or key))
     if not _port_is_free(port):
         if not running or port != old_port:
-            raise RuntimeError(f"project viewer port {port} is occupied; a repo keeps its one saved port, so free it and retry")
+            adopted = _adopt_repo_viewer(port, project, live, plugin_version, page, base, scripts, state)
+            if adopted is None:
+                raise RuntimeError(f"project viewer port {port} is occupied; a repo keeps its one saved port, so free it and retry")
+            if not record.get("viewer_port"):
+                _save_project_port(key, port)
+                record["viewer_port"] = port
+            return adopted
     if not page.exists():
         raise RuntimeError(f"viewer report missing: {page}; render the report and retry")
     started = datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%b %-d, %Y, %-I:%M %p IST")
     metadata = state.with_suffix(".viewer.json")
-    instance = uuid.uuid4().hex
-    metadata.write_text(json.dumps({"path": str(live), "version": plugin_version, "started": started, "instance": instance}))
     log = state.with_suffix(".log")
-    with log.open("a") as errors:
-        proc = subprocess.Popen([sys.executable, str(SCRIPTS / "serve.py"), str(page),
-                                 "--port", str(port), "--data", str(live), "--base", str(base), "--viewer-metadata", str(metadata)],
-                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors,
-                               start_new_session=True)
-    expected = {"pid": proc.pid, "data": str(Path(live).resolve()), "instance": instance}
-    if not _viewer_ready(proc, port, expected):
-        if proc.poll() is None:
+    proc = instance = None
+    cause = ""
+    ready = False
+    for attempt in range(4):
+        instance = uuid.uuid4().hex
+        metadata.write_text(json.dumps({"path": str(live), "version": plugin_version, "started": started, "instance": instance}))
+        log.write_bytes(b"")
+        with log.open("a") as errors:
+            proc = subprocess.Popen([sys.executable, str(SCRIPTS / "serve.py"), str(page),
+                                     "--port", str(port), "--data", str(live), "--base", str(base), "--viewer-metadata", str(metadata)],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors,
+                                   start_new_session=True)
+        expected = {"pid": proc.pid, "data": str(Path(live).resolve()), "instance": instance}
+        if _viewer_ready(proc, port, expected):
+            ready = True
+            break
+        poll = getattr(proc, "poll", None)
+        if poll is not None and poll() is None:
             proc.terminate()
-            proc.wait(timeout=5)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
         cause = log.read_text().strip()
+        if "address already in use" not in cause.lower() or attempt == 3:
+            break
+        time.sleep(0.2)
+    if not ready:
         detail = f": {cause}" if cause else ""
         raise RuntimeError(f"viewer failed to start on port {port}{detail}; check {log} and retry")
     if not record.get("viewer_port"):
@@ -610,6 +726,19 @@ def _process_arguments(pid):
         return Path(f"/proc/{pid}/cmdline").read_bytes().rstrip(b"\0").split(b"\0")
     return None
 
+def _ask_viewer_to_exit(port, instance):
+    """Graceful shutdown. False means the caller should still signal the process."""
+    if not port or not isinstance(instance, str) or not instance.strip():
+        return False
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/__bcl_shutdown", method="POST",
+        headers={"X-BCL-Instance": instance})
+    try:
+        with urllib.request.urlopen(request, timeout=2) as response:
+            return response.status == 204
+    except (OSError, urllib.error.URLError):
+        return False
+
 def stop_viewer(key, record):
     project = record.get("repo")
     state = STATE / "viewers" / (safe_component(project.replace("/", "--") if project else key.replace("/", "--")) + ".json")
@@ -622,10 +751,14 @@ def stop_viewer(key, record):
         if (Path(viewer.get("data", "")).resolve() != Path(record["live"]).resolve() or
                 not isinstance(report, str) or not report or not _viewer_process(pid, report)):
             raise RuntimeError(f"cannot verify viewer PID {pid} for its recorded report")
-        try:
-            os.kill(pid, 15)
-        except ProcessLookupError as error:
-            raise RuntimeError(f"viewer process {pid} exited before it could be stopped") from error
+        # Ask first. A signal alone leaves the listen socket in a state macOS
+        # will not rebind, so the saved port looks taken to the next list.
+        _ask_viewer_to_exit(int(viewer.get("port", 0) or 0), viewer.get("instance"))
+        if _pid_is_running(pid):
+            try:
+                os.kill(pid, 15)
+            except ProcessLookupError as error:
+                raise RuntimeError(f"viewer process {pid} exited before it could be stopped") from error
         if not _wait_for_pid(pid):
             raise RuntimeError(f"viewer process {pid} did not stop")
     guard_live_state_write(state)

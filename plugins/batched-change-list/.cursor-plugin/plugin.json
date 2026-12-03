@@ -1,6 +1,6 @@
 {
   "name": "batched-change-list",
-  "version": "0.1.88",
+  "version": "0.1.89",
   "description": "Collect related product findings in one JSON tracker, render a reviewable HTML change list, and drive fix, install and verification through a batched workflow.",
   "hooks": "./hooks/cursor-hooks.json"
 }
