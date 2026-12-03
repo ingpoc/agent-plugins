@@ -26,6 +26,10 @@ Portable [Agent Plugin](https://agent-plugins.org/specification). Install: [`AGE
 
 **License.** MIT (repository root [`LICENSE`](../../LICENSE)).
 
+## 0.1.90
+
+- See [the package changelog](CHANGELOG.md#0190) for the pinned workflow strip, record and add failures, and the pull-request check that requires both a filed finding and a `Closes:` line.
+
 ## 0.1.89
 
 - See [the package changelog](CHANGELOG.md#0189) for the pull-request check, adopting a viewer on the saved port, and header wrapping.

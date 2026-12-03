@@ -2041,7 +2041,14 @@ def _main():
         if (args.outcome not in {"verified", "wont-fix", "blocked"} or len(command_args) != 1
                 or not command_args[0].strip() or not note or "\n" in note or "\r" in note):
             parser.error("record requires one finding id, --outcome verified|wont-fix|blocked, and --note TEXT")
-        operation = {"action": "record-outcome", "id": command_args[0], "outcome": args.outcome, "note": note}
+        identifier = command_args[0]
+        known = {row.get("id") for row in data.get("findings", []) if isinstance(row, dict)}
+        if identifier not in known:
+            parser.error(
+                f"finding-not-found: {identifier}; add it first with "
+                f"python3 {MANAGE} add {live} ENTRY.json, then bcl record {identifier} "
+                "--outcome verified|wont-fix|blocked --note TEXT")
+        operation = {"action": "record-outcome", "id": identifier, "outcome": args.outcome, "note": note}
         report, base = live_state.report_paths(record, live)
         command = [sys.executable, str(MANAGE), "batch", str(live), "-", "--render", str(report), "--base", str(base)]
         result = subprocess.run(command, input=json.dumps([operation]), text=True, capture_output=True)
@@ -2049,7 +2056,7 @@ def _main():
             sys.stderr.write(result.stderr or result.stdout)
             raise SystemExit(result.returncode)
         live_state.snapshot(record, live)
-        saved = next(row for row in json.loads(live.read_text())["findings"] if row.get("id") == command_args[0])
+        saved = next(row for row in json.loads(live.read_text())["findings"] if row.get("id") == identifier)
         print(json.dumps({"id": saved["id"], "status": saved["status"], "verification": saved.get("verification")},
                          ensure_ascii=False))
         return

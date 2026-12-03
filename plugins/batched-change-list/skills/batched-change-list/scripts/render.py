@@ -1439,10 +1439,15 @@ def render(data, base, inventory_override=None, now=None, viewer=None):
     fresh_html = (f'<span class="fresh">Updated {time_html} · {relative_html}{merge_html}{stale_tag}</span>'
                   if time_html else '<span class="fresh">No update recorded</span>')
     resolved_stage = current_workflow_stage(active, groups)
-    stage_bar = render_owner_stage_bar(resolved_stage)
     timeline_steps = render_workflow(active, groups, fixed_count, threshold, gate_met, in_progress, round_number,
                                     tracking_data.get("stages_reached") or [], rollover_cycle(tracking_data),
                                     report_exception=report_exception)
+    merge_threshold = max(threshold, WF.MERGE_PREVIOUS_PR_THRESHOLD)
+    compact = (f'<p class="pin-compact"><span>Round {round_number}</span>'
+               f'<span>Fixes <b>{fixed_count}/{merge_threshold}</b> verified</span></p>')
+    stage_bar = ('<div class="workflow-pin">' + render_owner_stage_bar(resolved_stage)
+                 + '<section class="workflow workflow-strip" aria-label="Workflow progress">'
+                 + compact + timeline_steps + '</section></div>')
     plan_view = render_plan(data, tracking_data, plan, round_number, render_now, displays)
     fix_order = tracking_data.get("fix_order") if isinstance(tracking_data.get("fix_order"), dict) else None
     if fix_order and fix_order.get("ids"):
@@ -1465,8 +1470,8 @@ def render(data, base, inventory_override=None, now=None, viewer=None):
         when = ist_time(latest_step.get("at")) or ""
         latest_html = f'<p class="now-line">{html.escape(" · ".join(part for part in (when, label) if part))}</p>'
     timeline = ('<details class="workflow-fold"><summary>Workflow and plan</summary>'
-                f'<section class="workflow" aria-label="Workflow progress"><div class="workflow-heading"><strong>Workflow · last recorded</strong>{fresh_html}</div>'
-                f'{latest_html}{timeline_steps}{plan_view}{viewer_html}</section></details>' + render_hotfix(tracking_data))
+                f'<section class="workflow" aria-label="Workflow plan"><div class="workflow-heading"><strong>Workflow · last recorded</strong>{fresh_html}</div>'
+                f'{latest_html}{plan_view}{viewer_html}</section></details>' + render_hotfix(tracking_data))
     group_of = {identifier: {"id": str(group.get("id")), "name": str(group.get("name") or group.get("label") or group.get("id"))}
                 for group in groups for identifier in group.get("finding_ids", []) if isinstance(identifier, str)}
     for item in output:

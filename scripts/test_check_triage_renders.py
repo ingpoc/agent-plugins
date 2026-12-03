@@ -129,7 +129,7 @@ class TriageRenderPairsTests(unittest.TestCase):
             self.assertTrue(any("pr-112.html" in error and "missing from the index" in error
                                 for error in errors), errors)
 
-    def test_closes_line_passes_without_a_filed_finding(self) -> None:
+    def test_closes_line_without_a_filed_finding_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             triage = root / "docs" / "triage"
@@ -140,7 +140,8 @@ class TriageRenderPairsTests(unittest.TestCase):
                     patch.object(check, "current_triage_pr", return_value=112), \
                     patch.dict(os.environ, {"AGENT_PLUGINS_PR_BODY": "Closes: BCL-205, BCL-206"}, clear=False):
                 errors = check.check_triage_renders()
-            self.assertFalse(any("pr-112.html" in error for error in errors), errors)
+            self.assertTrue(any("no matching current PR tracker" in error for error in errors), errors)
+            self.assertFalse(any("no Closes line" in error for error in errors), errors)
 
     def test_missing_finding_and_closes_line_still_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -155,7 +156,7 @@ class TriageRenderPairsTests(unittest.TestCase):
                 errors = check.check_triage_renders()
             self.assertTrue(any("no Closes line" in error for error in errors), errors)
 
-    def test_filed_finding_passes_without_a_closes_line(self) -> None:
+    def test_filed_finding_without_a_closes_line_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             triage = root / "docs" / "triage"
@@ -167,6 +168,22 @@ class TriageRenderPairsTests(unittest.TestCase):
             with patch.object(check, "ROOT", root), patch.object(check, "TRIAGE_RENDERER", renderer), \
                     patch.object(check, "current_triage_pr", return_value=112), \
                     patch.dict(os.environ, {"AGENT_PLUGINS_PR_BODY": ""}, clear=False):
+                errors = check.check_triage_renders()
+            self.assertTrue(any("no Closes line" in error for error in errors), errors)
+            self.assertFalse(any("no matching current PR tracker" in error for error in errors), errors)
+
+    def test_filed_finding_and_closes_line_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            triage = root / "docs" / "triage"
+            triage.mkdir(parents=True)
+            _write(triage, "pr-112-findings.json", 112)
+            (triage / "pr-112.html").write_bytes(b"fresh")
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            renderer = self._checker_fixture(root)
+            with patch.object(check, "ROOT", root), patch.object(check, "TRIAGE_RENDERER", renderer), \
+                    patch.object(check, "current_triage_pr", return_value=112), \
+                    patch.dict(os.environ, {"AGENT_PLUGINS_PR_BODY": "Closes: BCL-205"}, clear=False):
                 errors = check.check_triage_renders()
             self.assertFalse(any("no Closes line" in error or "no matching" in error for error in errors), errors)
 

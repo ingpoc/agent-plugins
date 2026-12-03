@@ -1,3 +1,10 @@
+## 0.1.90
+
+- The workflow strip stays pinned with the stage tabs, including the current stage, the round, and the fixes count. On a narrow width the round and the fixes count stay on screen while the steps scroll sideways (BCL-209).
+- `bcl record` for a finding that was never added exits non-zero, prints `finding-not-found`, and names `manage_findings.py add` (BCL-210).
+- Adding a finding while verification is active renders the page when `--render` is set. Without it, the error names the exact `add --render` command (BCL-211).
+- The repository check now requires both a filed finding and a `Closes:` line. Either one alone fails (BCL-205).
+
 ## 0.1.89
 
 - The repository check passes a pull request that has either a filed finding or a `Closes:` line. It does not require both (BCL-205).

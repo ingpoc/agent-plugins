@@ -993,9 +993,9 @@ class ManageFindingsTests(unittest.TestCase):
             self.assertEqual(doc['tracking']['workflow']['stage'], expected)
             html = page.read_text()
             bar = html.split('class="stage-bar"', 1)[1].split('</div>', 1)[0]
-            fold = html.split('<details class="workflow-fold">', 1)[1].split('</details>', 1)[0]
+            strip = html.split('class="workflow workflow-strip"', 1)[1].split('</section>', 1)[0]
             with self.subTest(stage=stage):
-                self.assertEqual(fold.count('aria-current="step"'), 1 if stage == 'collect' else 0)
+                self.assertEqual(strip.count('aria-current="step"'), 1 if stage == 'collect' else 0)
                 self.assertEqual(bar.count('aria-current="step"'), 1)
                 owner = 'collect' if stage == 'collect' else 'plan_fix'
                 label = 'Collect' if stage == 'collect' else 'Plan and fix'
@@ -1643,6 +1643,48 @@ class ManageFindingsTests(unittest.TestCase):
         self.assertEqual(tracking['verification_run']['status'], 'complete')
         self.assertNotIn('ISSUE-03', tracking['verification_run']['checks'])
         self.assertIn('Not checked this install', page.read_text())
+
+    def test_add_during_active_verification_names_the_render_command(self):
+        ops, page = self.root / 'active-add.json', self.root / 'active-add.html'
+        ops.write_text(json.dumps([{'action': 'start-verification', 'run': {
+            'id': 'active-add', 'build': '0.1.90', 'revision': 'abc',
+            'installed_at': '2026-12-03T10:00:00Z', 'install_evidence': 'receipt'}}]))
+        self.assertEqual(self.cli('batch', self.data, ops, '--render', page).returncode, 0)
+        before = self.data.read_bytes()
+        entry = self.root / 'during-verify.json'
+        entry.write_text(json.dumps({
+            'id': 'BCL-211', 'title': 'Add while verification is active',
+            'source': 'Agent reported', 'status': 'untested',
+            'observed': 'The add command stopped without naming the working command.',
+            'recommendation': 'Name the command that adds and renders.',
+        }))
+        refused = self.cli('add', self.data, entry, '--new')
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn('verification is active', refused.stderr)
+        self.assertIn('add', refused.stderr)
+        self.assertIn('--render', refused.stderr)
+        self.assertIn(str(self.data), refused.stderr)
+        self.assertIn(str(entry), refused.stderr)
+        self.assertIn(str(self.data.with_suffix('.html')), refused.stderr)
+        self.assertEqual(self.data.read_bytes(), before)
+        accepted = self.cli('add', self.data, entry, '--new', '--render', page)
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        saved = json.loads(self.data.read_text())
+        self.assertEqual(saved['tracking']['verification_run']['status'], 'active')
+        self.assertEqual(saved['tracking']['verification_run']['checks']['BCL-211']['state'], 'pending')
+        self.assertIn('BCL-211', page.read_text())
+
+    def test_record_outcome_for_a_missing_finding_names_add(self):
+        ops, page = self.root / 'missing-record.json', self.root / 'missing-record.html'
+        before = self.data.read_bytes()
+        ops.write_text(json.dumps([{'action': 'record-outcome', 'id': 'NEVER-ADDED',
+                                    'outcome': 'blocked', 'note': 'not on the list'}]))
+        result = self.cli('batch', self.data, ops, '--render', page)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('finding-not-found', result.stderr)
+        self.assertIn('manage_findings.py add', result.stderr)
+        self.assertIn('bcl record NEVER-ADDED', result.stderr)
+        self.assertEqual(self.data.read_bytes(), before)
 
     def test_cli_add_keeps_a_stopped_run_complete(self):
         document = json.loads(self.data.read_text())
@@ -3506,10 +3548,14 @@ class HotfixTests(ManageFindingsTests):
 
 
 class PullRequestCheckTests(unittest.TestCase):
-    def test_either_a_filed_finding_or_a_closes_line_is_enough(self):
-        self.assertIsNone(manage_findings.pull_request_check(True, ""))
-        self.assertIsNone(manage_findings.pull_request_check(False, "Closes: BCL-205, BCL-206"))
+    def test_a_filed_finding_and_a_closes_line_are_both_required(self):
         self.assertIsNone(manage_findings.pull_request_check(True, "Closes: BCL-205"))
+        filed_only = manage_findings.pull_request_check(True, "")
+        self.assertIn("no Closes line", filed_only)
+        self.assertNotIn("no matching current PR tracker", filed_only)
+        closes_only = manage_findings.pull_request_check(False, "Closes: BCL-205, BCL-206")
+        self.assertIn("no matching current PR tracker", closes_only)
+        self.assertNotIn("no Closes line", closes_only)
         message = manage_findings.pull_request_check(False, "This pull request names no findings.")
         self.assertIn("no Closes line", message)
         self.assertIn("no matching current PR tracker", message)
