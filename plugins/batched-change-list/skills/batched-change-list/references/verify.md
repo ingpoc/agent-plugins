@@ -35,3 +35,7 @@ Pass `--model NAME` to `bcl install` or `bcl verify` when a model or agent runs 
 Before starting a shared or lane verification, `bcl verify` runs the in-place self-test for `scripts/verify_driver.py`. The self-test requires observable evidence from the shared command itself, so a runner that skips the command but reports success fails the self-test. The tested driver owns check execution and exit-code judging. Cleanup is recorded separately (`passed`, `failed`, or `not_run`) and cannot change a lane verdict; a cleanup failure after a passing check leaves that check passed.
 
 To stop a run (for example on a rollover), use `bcl stop-verify --reason "why"`: finished verdicts are kept, unfinished checks become stopped-inconclusive, and an issue already verified fixed stays counted, so the gate is not zeroed. Never stop a run by marking checks inconclusive by hand. Record teardown with `bcl cleanup --run-id ID --outcome passed|failed|not_run`; it never changes a check's verdict.
+
+## Screenshot recheck
+
+A passing recheck that already has a screenshot needs a before and after pair. Run `bcl verify-shots --ids ID --before BEFORE.png --after AFTER.png --shows "the finding done_when"`. The command hashes both files. It rejects an after shot that matches the before shot or any earlier shot, and it rejects a shot whose `--shows` text is not that finding's done_when. When an earlier shot exists, the before file must be that shot. The pair is stored as hashes. A fixed finish refuses when the finding already has a screenshot and this pair was not accepted.

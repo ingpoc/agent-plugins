@@ -1,3 +1,8 @@
+## 0.1.93
+
+- Verify rejects a screenshot that matches an earlier one. A passing recheck needs a before and after pair, the before shot must be the earlier one when a shot is already stored, and the after shot is checked against that finding's done_when (BCL-214).
+- `bcl brief` generates a review brief from stored state. A re-review sends only the log paths and the failing excerpt since the last verdict, with token counts for the full resend and for the delta (BCL-215).
+
 ## 0.1.92
 
 - The skill page is the loop and its commands. Standing rules load from `references/standing-rules.md`, and version notes stay in this changelog (BCL-212).

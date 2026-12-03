@@ -23,6 +23,6 @@ Load one reference for the step you are in. Standing rules and version notes sta
 | Recovery | `references/tracker.md` |
 | Proof and viewer | `references/review.md`, `references/install.md`, `references/gate.md`, `references/viewer.md` |
 
-`bcl status` is the short view. `bcl status --delta` prints only what changed. `bcl status --full` is the long lane text.
+`bcl status` is the short view. `bcl status --delta` prints only what changed. `bcl status --full` is the long lane text. `bcl verify-shots` checks a before and after pair. `bcl brief` is the stored review.
 
 Self-validate: `python3 scripts/statechart.py`, then `python3 -m unittest discover -s scripts -p 'test_*.py'`.

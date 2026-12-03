@@ -23,6 +23,7 @@ import check_install_sessions
 import check_introspect
 import workflow_definition
 import check_gate_count
+import verify_shots
 
 # One lane table drives every membership decision below (workflow_definition.json "lane").
 LANE = workflow_definition.LANE
@@ -1914,6 +1915,7 @@ def verification_action(document, findings, operation):
         raise ValueError("blocked requires a named external blocker field")
     if outcome == "fixed" and (item.get("status") != "verified_fixed" or not item.get("verification_refs")):
         raise ValueError("fixed requires verified_fixed status and verification references")
+    verify_shots.enforce_finish(document, item, operation)
     if outcome == "not_fixed":
         item["status"] = "failing"
         _record_lane_failure(document, item["id"], run["id"], "verify", evidence)
@@ -4391,6 +4393,10 @@ def run(args, parser):
                         raise ValueError("hotfix completion requires the bound successor and verified viewer")
                     hotfix.update(phase="complete", viewer=viewer)
                     continue
+                if action == "record-screenshots":
+                    verify_shots.record(store["document"], operation.get("id"), operation.get("screenshots"),
+                                        at=operation.get("at"))
+                    continue
                 index = find_index(findings, operation.get("id"))
                 if action == "update":
                     patch = operation.get("patch")
@@ -4451,7 +4457,8 @@ def run(args, parser):
                 if not isinstance(operation, dict):
                     continue
                 if isinstance(operation.get("id"), str) and operation.get("action") in {
-                        "update", "record-evidence", "record-outcome", "start-check", "finish-check", "correct-check"}:
+                        "update", "record-evidence", "record-outcome", "start-check", "finish-check",
+                        "correct-check", "record-screenshots"}:
                     changed_finding_ids.add(operation["id"])
                 if isinstance(operation.get("ids"), list):
                     changed_finding_ids.update(identifier for identifier in operation["ids"]

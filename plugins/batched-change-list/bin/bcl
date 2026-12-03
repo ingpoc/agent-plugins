@@ -20,6 +20,8 @@ import check_introspect
 import job_usage
 import events as bcl_events
 import verify_driver
+import verify_shots
+import review_brief
 
 def _process_rows():
     """Read only pid/parent/group/comm; never inspect process arguments or environment."""
@@ -1781,6 +1783,7 @@ KNOWN_STAGES = frozenset((
     "report-step",
     "repair-merged",
     "record",
+    "brief",
     "rollover",
     "snapshot",
     "start",
@@ -1790,6 +1793,7 @@ KNOWN_STAGES = frozenset((
     "sync",
     "unblock",
     "verify",
+    "verify-shots",
 ))
 
 
@@ -1820,6 +1824,9 @@ def _main():
     parser.add_argument("--open", action="store_true", help="status: show open issues and recorded costs without starting a viewer")
     parser.add_argument("--full", action="store_true", help="status: include the long lane message for every lane")
     parser.add_argument("--delta", action="store_true", help="status: print only finding and lane changes since the last delta")
+    parser.add_argument("--before", type=Path, help="verify-shots: screenshot from before the fix")
+    parser.add_argument("--after", type=Path, help="verify-shots: screenshot from after the fix")
+    parser.add_argument("--shows", help="verify-shots: what the after screenshot shows; must match the finding done_when")
     parser.add_argument("--new-pr", type=int); parser.add_argument("--new-url"); parser.add_argument("--worktree")
     parser.add_argument("--merge-commit"); parser.add_argument("--merged-at"); parser.add_argument("--base-branch")
     parser.add_argument("--force", action="store_true")
@@ -1847,6 +1854,8 @@ def _main():
         parser.error("--open, --full, and --delta are only valid with status")
     if sum((args.open, args.full, args.delta)) > 1:
         parser.error("status accepts only one of --open, --full, or --delta")
+    if (args.before or args.after or args.shows) and args.stage != "verify-shots":
+        parser.error("--before, --after, and --shows are only valid with verify-shots")
     if args.install is not None and (args.stage != "verify" or not args.ids or args.shared or args.force or args.reason or args.dry_run):
         parser.error("--install requires lane verify with explicit --ids and no shared check or override")
     if args.stage == "closeout" and (not args.new_pr or args.new_pr < 1 or not args.worktree
@@ -1902,7 +1911,7 @@ def _main():
     drafting_introspect = args.stage == "introspect" and args.draft is not None
     resuming_hotfix = args.hotfix_resume or (args.stage == "rollover" and args.hotfix_id)
     if (record and record.get("home") and not record.get("rollover_pending")
-            and args.stage not in ("closeout", "stop-viewer", "merged", "repair-merged", "snapshot", "release-check", "merge-check", "sync")
+            and args.stage not in ("closeout", "stop-viewer", "merged", "repair-merged", "snapshot", "release-check", "merge-check", "sync", "brief", "verify-shots")
             and not (args.open or args.full or args.delta or drafting_introspect or resuming_hotfix)):
         _ensure_viewer(parser, key, record, live, plugin_version, args.stage)
     if args.stage == "adopt":
@@ -2007,6 +2016,36 @@ def _main():
             payload = {}
         if payload.get("changed", True):
             live_state.snapshot(record, live)
+        return
+    if args.stage == "brief":
+        if not args.ids:
+            parser.error("brief requires --ids ID")
+        try:
+            payload = review_brief.build(data, list(args.ids))
+        except ValueError as error:
+            parser.error(str(error))
+        print(json.dumps(payload, ensure_ascii=False))
+        return
+    if args.stage == "verify-shots":
+        if len(args.ids) != 1 or not args.before or not args.after or not (args.shows or "").strip():
+            parser.error("verify-shots requires one --ids ID, --before FILE, --after FILE, and --shows TEXT")
+        screenshots = {"before": str(args.before), "after": str(args.after), "shows": args.shows}
+        try:
+            verify_shots.judge(data, args.ids[0], screenshots)
+        except ValueError as error:
+            parser.error(str(error))
+        report, base = live_state.report_paths(record, live)
+        try:
+            _job_write(record, live, report, base, [{
+                "action": "record-screenshots", "id": args.ids[0], "screenshots": screenshots, "at": stamp,
+            }])
+        except (OSError, RuntimeError, ValueError) as error:
+            parser.error(str(error))
+        saved = next(row for row in json.loads(live.read_text())["findings"] if row.get("id") == args.ids[0])
+        latest = [row for row in saved.get("verification_shots", []) if row.get("role") == "after"][-1]
+        print(json.dumps({"id": args.ids[0], "done_when": saved.get("done_when"),
+                          "before": saved["verification_shots"][-2]["sha256"], "after": latest["sha256"]},
+                         ensure_ascii=False))
         return
     if args.stage == "status":
         if args.open:
