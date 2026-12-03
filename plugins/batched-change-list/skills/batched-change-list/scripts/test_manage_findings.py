@@ -83,6 +83,75 @@ class ManageFindingsTests(unittest.TestCase):
         self.assertEqual(agent["harness"], "cursor")
         self.assertEqual(agent["session"], "session-1")
 
+    def test_grok_identity_outranks_cursor_when_both_are_set(self):
+        both = {"CURSOR_CONVERSATION_ID": "cursor-1", "GROK_SESSION_ID": "grok-1", "GROK_AGENT": "Grok One",
+                "CODEX_INTERNAL_ORIGINATOR_OVERRIDE": "Ada"}
+        agent = manage_findings.loop_agent(both)
+        self.assertEqual(agent["harness"], "grok")
+        self.assertEqual(agent["session"], "grok-1")
+        self.assertEqual(agent["name"], "Ada")
+        grok_name = manage_findings.loop_agent({"CURSOR_CONVERSATION_ID": "cursor-1", "GROK_AGENT": "Grok One"})
+        self.assertEqual((grok_name["harness"], grok_name["session"], grok_name["name"]), ("grok", "Grok One", "Grok One"))
+
+    def test_collect_and_add_stamp_the_loop_agent(self):
+        env = {"CURSOR_CONVERSATION_ID": "cursor-1", "GROK_SESSION_ID": "grok-1", "GROK_AGENT": "Grok One"}
+        ops, page = self.root / "collect.json", self.root / "collect.html"
+        ops.write_text(json.dumps([{"action": "set-activity", "stage": "collect", "ids": ["ISSUE-01"],
+                                    "now": "Started collection"}]))
+        result = self.cli("batch", self.data, ops, "--render", page, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        finding = json.loads(self.data.read_text())["findings"][0]
+        self.assertEqual(finding["agent"]["harness"], "grok")
+        self.assertEqual(finding["agent"]["session"], "grok-1")
+        self.assertEqual(finding["agent"]["name"], "Grok One")
+        entry = self.root / "entry.json"
+        entry.write_text(json.dumps({
+            "id": "ISSUE-03", "title": "The export button stays disabled", "source": "User reported",
+            "status": "untested", "observed": "The export button never enables.",
+            "recommendation": "Enable export after a selection.", "summary": "Export stays disabled.",
+            "impact": "Readers cannot export.", "done_when": "Export enables after a selection."}))
+        added = self.cli("add", self.data, entry, "--new", env=env)
+        self.assertEqual(added.returncode, 0, added.stderr)
+        saved = {item["id"]: item for item in json.loads(self.data.read_text())["findings"]}
+        self.assertEqual(saved["ISSUE-03"]["agent"]["session"], "grok-1")
+        blocked = self.root / "blocked.json"
+        blocked.write_text(json.dumps({
+            "id": "ISSUE-04", "title": "A printer is offline", "source": "User reported", "status": "blocked",
+            "needs": "Waiting on the owner", "observed": "The printer is offline.",
+            "recommendation": "Wait for the printer.", "summary": "The printer is offline.",
+            "impact": "Printing waits.", "done_when": "The printer is online."}))
+        blocked_add = self.cli("add", self.data, blocked, "--new", env=env)
+        self.assertEqual(blocked_add.returncode, 0, blocked_add.stderr)
+        saved = {item["id"]: item for item in json.loads(self.data.read_text())["findings"]}
+        self.assertNotIn("agent", saved["ISSUE-04"])
+
+    def test_record_outcome_stores_verification_without_a_hand_edit(self):
+        document = json.loads(self.data.read_text())
+        document["findings"][0]["agent"] = {
+            "name": "Ada", "harness": "cursor", "session": "session-1", "since": "2026-12-02T10:00:00Z"}
+        document["tracking"] = {"verification_run": {
+            "id": "run-1", "status": "active", "build": "BCL 0.1.86", "revision": "abc",
+            "installed_at": "2026-12-03T10:00:00Z", "install_evidence": "installed copy",
+            "checks": {"ISSUE-01": {"state": "not_fixed"}}}}
+        self.data.write_text(json.dumps(document))
+        ops, page = self.root / "record.json", self.root / "record.html"
+        note = "The selected item opens in the installed view"
+        ops.write_text(json.dumps([{"action": "record-outcome", "id": "ISSUE-01", "outcome": "verified", "note": note}]))
+        result = self.cli("batch", self.data, ops, "--render", page)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        saved = json.loads(self.data.read_text())
+        issue = saved["findings"][0]
+        self.assertEqual(issue["status"], "verified_fixed")
+        self.assertEqual(issue["verification"], note)
+        self.assertIn(note, issue["verification_refs"])
+        self.assertNotIn("agent", issue)
+        self.assertEqual(saved["tracking"]["verification_run"]["checks"]["ISSUE-01"]["state"], "fixed")
+        before = self.data.read_bytes()
+        ops.write_text(json.dumps([{"action": "record-outcome", "id": "ISSUE-01", "outcome": "verified", "note": ""}]))
+        rejected = self.cli("batch", self.data, ops, "--render", page)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertEqual(self.data.read_bytes(), before)
+
     def test_capture_issue_metadata_keeps_state_origin_failure_and_stored_gate(self):
         before = {"findings": [{"id": "DO-4", "status": "pending", "created_at": "2026-11-23T09:00:00Z"}],
                   "tracking": {"round": 1, "pull_request": {"number": 121},
@@ -2083,7 +2152,7 @@ class ManageFindingsTests(unittest.TestCase):
                 operation['steps'] = steps
             operations_path.write_text(json.dumps(operations))
         session_keys = ("CURSOR_CONVERSATION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID",
-                        "CLAUDE_SESSION_ID", "GROK_SESSION_ID", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE")
+                        "CLAUDE_SESSION_ID", "GROK_SESSION_ID", "GROK_AGENT", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE")
         cleaned = {key: value for key, value in os.environ.items() if key not in session_keys}
         return subprocess.run([sys.executable, str(SCRIPT), *map(str, args)],
                               text=True, capture_output=True,

@@ -349,7 +349,63 @@ def _last_verdict_block(text):
 def _provider(url):
     return "gh" if (urlsplit(url).hostname or "").lower() == "github.com" else "origin"
 
+def _viewer_target(key, record, live):
+    """A stage command on a merged list follows the active list and keeps the repo port."""
+    if not isinstance(record, dict) or not record.get("viewer_port"):
+        return key, record, live
+    try:
+        tracking = json.loads(Path(live).read_text()).get("tracking") or {}
+        workflow = tracking.get("workflow") if isinstance(tracking, dict) else None
+        stage = workflow.get("stage") if isinstance(workflow, dict) else None
+    except (OSError, ValueError):
+        return key, record, live
+    if stage != "merged":
+        return key, record, live
+    port = record["viewer_port"]
+    chosen = live_state.newest_live(port, Path(live))
+    try:
+        if chosen.resolve() == Path(live).resolve():
+            return key, record, live
+    except OSError:
+        return key, record, live
+    repo = record.get("repo")
+    for candidate_key, candidate in live_state.registry().items():
+        candidate_live = candidate.get("live")
+        if not isinstance(candidate, dict) or not isinstance(candidate_live, str) or candidate.get("repo") != repo:
+            continue
+        try:
+            same = Path(candidate_live).resolve() == chosen.resolve()
+        except OSError:
+            continue
+        if not same:
+            continue
+        if not candidate.get("viewer_port"):
+            candidate = {**candidate, "viewer_port": port}
+        return candidate_key, candidate, chosen
+    return key, record, live
+
+
+def _pending_successor(record):
+    """The rollover successor still waiting for Collect, if this merged list has one."""
+    source = str(record.get("id", ""))
+    repo = record.get("repo")
+    for key, candidate in live_state.registry().items():
+        if not isinstance(candidate, dict) or candidate.get("repo") != repo or str(candidate.get("id")) == source:
+            continue
+        if not candidate.get("rollover_pending") or not isinstance(candidate.get("live"), str):
+            continue
+        try:
+            tracking = json.loads(Path(candidate["live"]).read_text()).get("tracking") or {}
+        except (OSError, ValueError):
+            continue
+        rollover = tracking.get("rollover") if isinstance(tracking.get("rollover"), dict) else {}
+        if str(rollover.get("source_pr")) == source:
+            return key, candidate, Path(candidate["live"])
+    return None
+
+
 def _ensure_viewer(parser, key, record, live, plugin_version, stage):
+    key, record, live = _viewer_target(key, record, live)
     try:
         return live_state.ensure_viewer(key, record, live, plugin_version, reject_unverifiable_pid=stage == "plan")
     except live_state.ViewerPIDProbeError as error:
@@ -1720,6 +1776,7 @@ KNOWN_STAGES = frozenset((
     "resume",
     "report-step",
     "repair-merged",
+    "record",
     "rollover",
     "snapshot",
     "start",
@@ -1733,7 +1790,8 @@ KNOWN_STAGES = frozenset((
 
 
 def _main():
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(
+        epilog="bcl record FINDING-ID --outcome verified|wont-fix|blocked --note TEXT")
     parser.add_argument("--data", type=Path); parser.add_argument("--render", type=Path)
     parser.add_argument("--progress", type=Path); parser.add_argument("--now")
     parser.add_argument("--ids", action="append", default=[]); parser.add_argument("--plan", type=Path)
@@ -1759,11 +1817,14 @@ def _main():
     parser.add_argument("--new-pr", type=int); parser.add_argument("--new-url"); parser.add_argument("--worktree")
     parser.add_argument("--merge-commit"); parser.add_argument("--merged-at"); parser.add_argument("--base-branch")
     parser.add_argument("--force", action="store_true")
-    parser.add_argument("--run-id"); parser.add_argument("--outcome", choices=("passed", "failed", "not_run"))
+    parser.add_argument("--run-id")
+    parser.add_argument("--outcome", choices=("passed", "failed", "not_run", "verified", "wont-fix", "blocked"),
+                        help="cleanup: passed, failed, not_run; record: verified, wont-fix, blocked")
+    parser.add_argument("--note", help="record: one-line verification note")
     parser.add_argument("--through-cycle", type=int)
     parser.add_argument("--pr-url", help="link-pr or merged: the pull request URL of a list started before its PR existed")
     parser.add_argument("--hook", action="store_true", help="sync from a session or git hook: print {} and exit 0")
-    parser.add_argument("stage")
+    parser.add_argument("stage", help="workflow stage; record FINDING-ID stores verified, wont-fix, or blocked")
     argv = sys.argv[1:]
     job_command = []
     if "--" in argv:
@@ -1900,7 +1961,7 @@ def _main():
     stamp = args.now or datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     if args.stage in ("cleanup", "archive-history"):
         if args.stage == "cleanup":
-            if not args.run_id or not args.outcome:
+            if not args.run_id or args.outcome not in {"passed", "failed", "not_run"}:
                 parser.error("cleanup requires --run-id ID and --outcome passed|failed|not_run")
             if args.outcome == "failed" and not args.reason:
                 parser.error("failed cleanup requires --reason")
@@ -1964,8 +2025,30 @@ def _main():
         print(json.dumps(payload, indent=2))
         raise SystemExit(0 if payload["clear"] else 2)
     post_merge_introspect = args.stage == "introspect" and args.scope == "post_merge"
-    if record.get("rollover_pending") and not (begins_collect or post_merge_introspect):
+    workflow = tracking.get("workflow") if isinstance(tracking.get("workflow"), dict) else {}
+    merged_list = workflow.get("stage") == "merged"
+    pending_rollover = bool(record.get("rollover_pending"))
+    if pending_rollover and not (begins_collect or post_merge_introspect or (args.stage == "rollover" and merged_list)):
+        if merged_list:
+            parser.error("merged is terminal; run bcl rollover --new-pr N --new-url URL --worktree NAME")
         parser.error("run bcl start to begin Collect before using the new list")
+    if args.stage == "record":
+        note = args.note.strip() if isinstance(args.note, str) else ""
+        if (args.outcome not in {"verified", "wont-fix", "blocked"} or len(command_args) != 1
+                or not command_args[0].strip() or not note or "\n" in note or "\r" in note):
+            parser.error("record requires one finding id, --outcome verified|wont-fix|blocked, and --note TEXT")
+        operation = {"action": "record-outcome", "id": command_args[0], "outcome": args.outcome, "note": note}
+        report, base = live_state.report_paths(record, live)
+        command = [sys.executable, str(MANAGE), "batch", str(live), "-", "--render", str(report), "--base", str(base)]
+        result = subprocess.run(command, input=json.dumps([operation]), text=True, capture_output=True)
+        if result.returncode:
+            sys.stderr.write(result.stderr or result.stdout)
+            raise SystemExit(result.returncode)
+        live_state.snapshot(record, live)
+        saved = next(row for row in json.loads(live.read_text())["findings"] if row.get("id") == command_args[0])
+        print(json.dumps({"id": saved["id"], "status": saved["status"], "verification": saved.get("verification")},
+                         ensure_ascii=False))
+        return
     if manage_findings.pause_record(tracking) is not None and args.stage in ("job", "install", "verify"):
         parser.error("round paused; run bcl resume")
     load_override = _require_machine_load(parser, args) if args.stage in ("job", "verify") else None
@@ -2153,6 +2236,20 @@ def _main():
             sys.stderr.write(result.stderr or result.stdout)
             raise SystemExit(result.returncode)
         sys.stdout.write(result.stdout)
+        if merged_list:
+            source_key = key
+            if pending_rollover:
+                def clear_pending(records):
+                    row = records.get(source_key)
+                    if isinstance(row, dict):
+                        row.pop("rollover_pending", None)
+                live_state.update_registry(clear_pending)
+            new_key = f"{record['repo']}/{args.new_pr}"
+            successor = live_state.registry().get(new_key)
+            if isinstance(successor, dict) and isinstance(successor.get("live"), str):
+                if not successor.get("viewer_port") and record.get("viewer_port"):
+                    successor = {**successor, "viewer_port": record["viewer_port"]}
+                _ensure_viewer(parser, new_key, successor, Path(successor["live"]), plugin_version, "start")
         return
     if args.stage == "merged":
         hotfix_head = None
@@ -2271,6 +2368,17 @@ def _main():
     expected_verify_plan = None
     expected_verify_plan_sha256 = None
     rerun_op = None
+    if stage == "start" and merged_list:
+        successor = _pending_successor(record)
+        if successor is not None:
+            key, record, live = successor
+            data = json.loads(live.read_text())
+            tracking = data.get("tracking") or {}
+            begins_collect = True
+        elif pending_rollover:
+            parser.error("merged is terminal; run bcl rollover --new-pr N --new-url URL --worktree NAME")
+        else:
+            parser.error("merged is terminal; start a new list with bcl rollover")
     if stage == "start": operations = [{"action":"set-activity","stage":"collect","ids":args.ids,"now":"Started collection"}]
     elif stage == "plan":
         plan = json.loads(args.plan.read_text()) if args.plan else tracking.get("plan")

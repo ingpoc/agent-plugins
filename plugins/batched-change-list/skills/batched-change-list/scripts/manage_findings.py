@@ -2931,30 +2931,52 @@ def require_rollover_gate(findings, tracking, force, action, reason=None):
                    "verified_fixed": fixed, "threshold": threshold, "reason": reason})
 
 
+def _session_token(value):
+    if not isinstance(value, str):
+        return None
+    session = value.strip()
+    if session and "\n" not in session and "\r" not in session and len(session) <= 200:
+        return session
+    return None
+
+
+def _agent_name(value):
+    if not isinstance(value, str):
+        return None
+    name = value.strip()
+    if name and "\n" not in name and "\r" not in name and len(name) <= 120:
+        return name
+    return None
+
+
 def loop_agent(env=None):
     """Identity the loop already has: originator name plus the harness session id.
 
     No session id means no agent object. A partial record would look like a person
-    without a way to tell two runs apart.
+    without a way to tell two runs apart. Grok Build also exports Cursor's
+    conversation id, so GROK_SESSION_ID or GROK_AGENT wins when it is set.
     """
     env = os.environ if env is None else env
     found = None
-    for harness, key in _SESSION_SOURCES:
-        session = env.get(key)
-        if not isinstance(session, str):
-            continue
-        session = session.strip()
-        if session and "\n" not in session and "\r" not in session and len(session) <= 200:
-            found = (harness, session)
+    for key in ("GROK_SESSION_ID", "GROK_AGENT"):
+        session = _session_token(env.get(key))
+        if session:
+            found = ("grok", session)
             break
+    if found is None:
+        for harness, key in _SESSION_SOURCES:
+            session = _session_token(env.get(key))
+            if session:
+                found = (harness, session)
+                break
     if found is None:
         return None
     harness, session = found
-    name = env.get("CODEX_INTERNAL_ORIGINATOR_OVERRIDE")
-    if not isinstance(name, str) or not name.strip() or any(char in name for char in "\n\r") or len(name.strip()) > 120:
+    name = _agent_name(env.get("CODEX_INTERNAL_ORIGINATOR_OVERRIDE"))
+    if name is None and harness == "grok":
+        name = _agent_name(env.get("GROK_AGENT"))
+    if name is None:
         name = harness
-    else:
-        name = name.strip()
     since = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     return {"name": name, "harness": harness, "session": session, "since": since}
 
@@ -2979,6 +3001,43 @@ def stamp_loop_agent(document, ids, env=None):
     for item in document.get("findings", []) if isinstance(document, dict) else []:
         if isinstance(item, dict) and item.get("id") in wanted:
             assign_finding_agent(item, agent)
+
+
+_RECORD_OUTCOMES = {"verified": "verified_fixed", "wont-fix": "closed", "blocked": "blocked"}
+
+
+def record_finding_outcome(document, item, operation):
+    """Store a verification outcome from `bcl record` without a hand-edited patch."""
+    outcome = operation.get("outcome")
+    note = operation.get("note")
+    if outcome not in _RECORD_OUTCOMES:
+        raise ValueError("record outcome must be verified, wont-fix, or blocked")
+    if not isinstance(note, str) or not note.strip() or "\n" in note or "\r" in note or len(note.strip()) > 600:
+        raise ValueError("record note must be one nonempty line")
+    note = note.strip()
+    status = _RECORD_OUTCOMES[outcome]
+    item["status"] = status
+    item["verification"] = note
+    if status == "verified_fixed":
+        refs = item.get("verification_refs")
+        if not isinstance(refs, list):
+            refs = []
+        if note not in refs:
+            refs = [*refs, note]
+        item["verification_refs"] = refs
+        tracking = document.get("tracking") if isinstance(document, dict) else None
+        run = tracking.get("verification_run") if isinstance(tracking, dict) else None
+        checks = run.get("checks") if isinstance(run, dict) and isinstance(run.get("checks"), dict) else None
+        check = checks.get(item["id"]) if isinstance(checks, dict) else None
+        if isinstance(run, dict) and run.get("status") == "active" and isinstance(check, dict) and check.get("state") == "not_fixed":
+            now = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+            check["state"] = "fixed"
+            if not isinstance(check.get("evidence"), str) or not check["evidence"].strip():
+                check["evidence"] = note
+            if not isinstance(check.get("finished_at"), str) or not check["finished_at"].strip():
+                check["finished_at"] = now
+    elif status == "blocked":
+        item["needs"] = note
 
 
 def release_settled_agents(document):
@@ -3598,7 +3657,7 @@ def run(args, parser):
                 if operations[0].get("hotfix_id"):
                     print(json.dumps({"successor_tracker": str(new_live)}))
                 else:
-                    print(f"Created new live list {new_live}; the current viewer stays on the old list until bcl start begins Collect")
+                    print(f"Created new live list {new_live}; bcl start begins Collect on that list")
                 return 0
             if any(isinstance(op, dict) and op.get("action") in ("pause", "resume") for op in operations) and (
                     len(operations) != 1 or not isinstance(operations[0], dict)):
@@ -3640,7 +3699,7 @@ def run(args, parser):
                                and "exit_code" not in group["codex"]["job"]]
                 plan_or_finding_edits = {
                     "set-plan", "update-plan-group", "set-activity", "set-stage",                     "finish-verification",
-                    "archive", "park", "unpark", "rerun-verify", "unblock-lane", "repair-false-verify-blocks", "add", "update", "delete", "record-evidence", "start-verification",
+                    "archive", "park", "unpark", "rerun-verify", "unblock-lane", "repair-false-verify-blocks", "add", "update", "delete", "record-evidence", "record-outcome", "start-verification",
                     "start-check", "finish-check", "complete-verification", "stop-verification",
                     "correct-check", "reserve-shared-check", "finish-shared-check", "correct-round",
                     "set-fix-order", "archive-history", "record-cleanup",
@@ -4188,7 +4247,7 @@ def run(args, parser):
                         raise ValueError(f"set-activity cannot reopen closed findings {', '.join(closed)}; pass \"reopen\": true")
                     for item in affected:
                         item["status"] = "in_progress"
-                    if stage in ("plan_fix", "review"):
+                    if stage in ("collect", "plan_fix", "review"):
                         stamp_loop_agent(store["document"], ids)
                     if stage == "report_rollover":
                         require_rollover_gate(findings, store["document"].setdefault("tracking", {}), args.force, action,
@@ -4239,7 +4298,11 @@ def run(args, parser):
                     warn_summary(item, adding=True)
                     validate_detail_limits(item)
                     trim_verification_evidence(item)
-                    place_new_finding(findings, item, operation.get("new"), operation.get("into"))
+                    if place_new_finding(findings, item, operation.get("new"), operation.get("into")):
+                        stamp_loop_agent(store["document"], [item.get("id")])
+                    continue
+                if action == "record-outcome":
+                    record_finding_outcome(store["document"], findings[find_index(findings, operation.get("id"))], operation)
                     continue
                 if action == "merge":
                     merge_findings(store["document"], operation, datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"))
@@ -4329,7 +4392,7 @@ def run(args, parser):
                 if not isinstance(operation, dict):
                     continue
                 if isinstance(operation.get("id"), str) and operation.get("action") in {
-                        "update", "record-evidence", "start-check", "finish-check", "correct-check"}:
+                        "update", "record-evidence", "record-outcome", "start-check", "finish-check", "correct-check"}:
                     changed_finding_ids.add(operation["id"])
                 if isinstance(operation.get("ids"), list):
                     changed_finding_ids.update(identifier for identifier in operation["ids"]
@@ -4433,6 +4496,8 @@ def run(args, parser):
                 return 0
             if store["kind"] == "json" and run.get("status") == "active":
                 run.setdefault("checks", {})[item["id"]] = {"state": "pending"}
+            if store["kind"] == "json":
+                stamp_loop_agent(store["document"], [item["id"]])
             write(path, original, store, findings)
             print(f"Added {item['id']}")
             return 0

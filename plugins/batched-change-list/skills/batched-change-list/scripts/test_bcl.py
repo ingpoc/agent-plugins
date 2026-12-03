@@ -310,7 +310,7 @@ elif args[:2] != ['pr', 'edit']:
         for name in ("gh", "origin"):
             executable = self.bin / name; executable.write_text(fake_cli); executable.chmod(0o755)
         session_keys = ("CURSOR_CONVERSATION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID",
-                        "CLAUDE_SESSION_ID", "GROK_SESSION_ID", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE")
+                        "CLAUDE_SESSION_ID", "GROK_SESSION_ID", "GROK_AGENT", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE")
         self.env = {key: value for key, value in os.environ.items() if key not in session_keys}
         self.env.update({"BCL_STATE_DIR": str(self.state), "BCL_COMMAND_LOG": str(self.command_log),
                          "BCL_MAX_LOAD": "100000", "BCL_SYNC_NETWORK": "0",
@@ -3961,6 +3961,102 @@ elif args[:2] != ['pr', 'edit']:
         self.assertEqual(issue["status"], "verified_fixed")
         self.assertIn("https://github.com/example/project/pull/200", issue["verification_refs"])
 
+    def test_record_stores_an_outcome_and_help_lists_it(self):
+        listed = subprocess.run([sys.executable, str(BCL), "--help"], env=self.env, capture_output=True, text=True)
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertIn("record", listed.stdout)
+        self.assertIn("wont-fix", listed.stdout)
+        _record, live = self._live_record()
+        document = json.loads(live.read_text())
+        document["findings"].append({
+            "id": "ISSUE-03", "title": "The export button stays disabled", "source": "User reported",
+            "status": "untested", "summary": "Export stays disabled.", "impact": "Readers cannot export.",
+            "done_when": "Export enables after a selection.", "observed": "The export button never enables.",
+            "recommendation": "Enable export after a selection.", "evidence": []})
+        document["findings"].append({
+            "id": "ISSUE-04", "title": "A printer is offline", "source": "User reported", "status": "untested",
+            "summary": "The printer is offline.", "impact": "Printing waits.", "done_when": "The printer is online.",
+            "observed": "The printer is offline.", "recommendation": "Wait for the printer.", "evidence": []})
+        live.write_text(json.dumps(document))
+        self.env.update({"CURSOR_CONVERSATION_ID": "cursor-session", "GROK_SESSION_ID": "grok-session",
+                         "GROK_AGENT": "Grok One"})
+        started = self.call_without_viewer("start", live, "--ids", "ISSUE-01", "--ids", "ISSUE-04")
+        self.assertEqual(started.returncode, 0, started.stderr)
+        saved = {item["id"]: item for item in json.loads(live.read_text())["findings"]}
+        self.assertEqual(saved["ISSUE-01"]["agent"]["harness"], "grok")
+        self.assertEqual(saved["ISSUE-01"]["agent"]["session"], "grok-session")
+        self.assertEqual(saved["ISSUE-04"]["agent"]["name"], "Grok One")
+        before = live.read_bytes()
+        missing = self.call_job_without_viewer(live, "record", "ISSUE-01", "--outcome", "verified")
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("record requires", missing.stderr)
+        self.assertEqual(live.read_bytes(), before)
+        verified = self.call_job_without_viewer(
+            live, "record", "ISSUE-01", "--outcome", "verified", "--note", "The item opens in the installed view")
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        issue = next(item for item in json.loads(live.read_text())["findings"] if item["id"] == "ISSUE-01")
+        self.assertEqual(issue["status"], "verified_fixed")
+        self.assertIn("The item opens in the installed view", issue["verification_refs"])
+        self.assertNotIn("agent", issue)
+        blocked = self.call_job_without_viewer(
+            live, "record", "ISSUE-03", "--outcome", "blocked", "--note", "Waiting on the owner")
+        self.assertEqual(blocked.returncode, 0, blocked.stderr)
+        issue = next(item for item in json.loads(live.read_text())["findings"] if item["id"] == "ISSUE-03")
+        self.assertEqual(issue["status"], "blocked")
+        self.assertEqual(issue["needs"], "Waiting on the owner")
+        self.assertNotIn("agent", issue)
+        declined = self.call_job_without_viewer(
+            live, "record", "ISSUE-04", "--outcome", "wont-fix", "--note", "The owner declined this change")
+        self.assertEqual(declined.returncode, 0, declined.stderr)
+        issue = next(item for item in json.loads(live.read_text())["findings"] if item["id"] == "ISSUE-04")
+        self.assertEqual(issue["status"], "closed")
+        self.assertEqual(issue["agent"]["harness"], "grok")
+
+    def test_merged_pending_list_rolls_over_and_keeps_the_viewer_port(self):
+        self.git(self.home, "worktree", "add", "-qb", "feature-124", str(self.root / "feature-124"))
+        old_live = Path(json.loads((self.state / "registry.json").read_text())["example/project/123"]["live"])
+        doc = json.loads(old_live.read_text())
+        stamp = "2026-11-24T12:00:00Z"
+        doc["tracking"].update(merged={"commit_sha": "a" * 40, "merged_at": stamp},
+                               workflow={"stage": "merged", "updated_at": stamp})
+        contents = (json.dumps(doc, indent=2) + "\n").encode()
+        self.data.write_bytes(contents)
+        old_live.write_bytes(contents)
+        before = old_live.read_bytes()
+        registry = json.loads((self.state / "registry.json").read_text())
+        registry["example/project/123"]["rollover_pending"] = True
+        (self.state / "registry.json").write_text(json.dumps(registry))
+        refused = self.call_without_viewer("start", old_live)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("bcl rollover --new-pr N --new-url URL --worktree NAME", refused.stderr)
+        rolled = self.call("rollover", "--new-pr", "124", "--new-url", "https://github.com/example/project/pull/124",
+                           "--worktree", "feature-124", "--force", "--reason", "test override")
+        self.assertEqual(rolled.returncode, 0, rolled.stderr)
+        self.assertEqual(old_live.read_bytes(), before)
+        registry = json.loads((self.state / "registry.json").read_text())
+        self.assertNotIn("rollover_pending", registry["example/project/123"])
+        new_record = registry["example/project/124"]
+        self.assertTrue(new_record["rollover_pending"])
+        new_live = Path(new_record["live"])
+        viewer = json.loads(self.viewer_state_path(new_live).read_text())
+        self.assertEqual(viewer["port"], self.viewer_port)
+        self.assertEqual(Path(viewer["data"]).resolve(), new_live.resolve())
+        again = self.call_without_viewer(
+            "rollover", new_live, "--new-pr", "125", "--new-url", "https://github.com/example/project/pull/125",
+            "--worktree", "feature-125", "--force", "--reason", "test override")
+        self.assertNotEqual(again.returncode, 0)
+        self.assertIn("run bcl start to begin Collect", again.stderr)
+        self.env.update({"CURSOR_CONVERSATION_ID": "cursor-session", "GROK_SESSION_ID": "grok-session",
+                         "GROK_AGENT": "Grok One"})
+        started = self.call("start", old_live, "--ids", "ISSUE-01")
+        self.assertEqual(started.returncode, 0, started.stderr)
+        registry = json.loads((self.state / "registry.json").read_text())
+        self.assertNotIn("rollover_pending", registry["example/project/124"])
+        issue = next(item for item in json.loads(new_live.read_text())["findings"] if item["id"] == "ISSUE-01")
+        self.assertEqual(issue["agent"]["harness"], "grok")
+        self.assertEqual(issue["agent"]["session"], "grok-session")
+        self.assertEqual(json.loads(old_live.read_text())["tracking"]["workflow"]["stage"], "merged")
+
     def test_newest_live_uses_the_highest_list_id_on_the_port(self):
         record, live = self._live_record()
         newer = live.with_name("200.json")
@@ -3971,6 +4067,26 @@ elif args[:2] != ['pr', 'edit']:
         with patch.object(live_state, "STATE", self.state):
             self.assertEqual(live_state.newest_live(record["viewer_port"], live).resolve(), newer.resolve())
             self.assertEqual(live_state.newest_live(1, live).resolve(), live.resolve())
+
+    def test_newest_live_prefers_the_active_list_on_the_same_port(self):
+        record, live = self._live_record()
+        higher = live.with_name("200.json")
+        merged = json.loads(live.read_text())
+        merged.setdefault("tracking", {})["workflow"] = {"stage": "merged"}
+        higher.write_text(json.dumps(merged))
+        pending = live.with_name("201.json")
+        pending.write_text(live.read_text())
+        registry = json.loads((self.state / "registry.json").read_text())
+        registry["example/project/200"] = {**record, "id": "200", "live": str(higher)}
+        registry["example/project/201"] = {**record, "id": "201", "live": str(pending), "rollover_pending": True}
+        (self.state / "registry.json").write_text(json.dumps(registry))
+        with patch.object(live_state, "STATE", self.state):
+            self.assertEqual(live_state.newest_live(record["viewer_port"], live).resolve(), live.resolve())
+        merged_source = json.loads(live.read_text())
+        merged_source.setdefault("tracking", {})["workflow"] = {"stage": "merged"}
+        live.write_text(json.dumps(merged_source))
+        with patch.object(live_state, "STATE", self.state):
+            self.assertEqual(live_state.newest_live(record["viewer_port"], live).resolve(), pending.resolve())
 
 
 if __name__ == "__main__": unittest.main()
