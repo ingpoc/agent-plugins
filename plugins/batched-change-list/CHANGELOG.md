@@ -1,3 +1,7 @@
+## 0.1.88
+
+- The change-list page keeps a thin sticky stage bar under the header: Collect, Plan and fix, Review, Verify, Merge, Rollover, with the current stage highlighted. Issues stay under that bar. Workflow detail stays in Workflow and plan (BCL-204).
+
 ## 0.1.87
 
 - A merged list whose registry has `rollover_pending` accepts `bcl record` so a verified outcome is stored before rollover. `bcl status` and tracker `get` stay readable. Other stages stay blocked.

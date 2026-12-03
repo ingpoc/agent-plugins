@@ -21,6 +21,21 @@ CHECK_STATES = {"pending", "checking", "fixed", "not_fixed", "blocked", "inconcl
 WORKFLOW_STAGES = {**WF.STAGE_LABELS, "gate": WF.DEFINITION["gate"]["badge_label"]}
 # Trackers written before Present and mandatory Introspect were removed keep their recorded stage.
 LEGACY_WORKFLOW_STAGES = frozenset({"present", "introspect"})
+# Owner-facing row. Detail stays in the workflow fold; this is only the current step.
+OWNER_STAGE_BAR = (
+    ("collect", "Collect"),
+    ("plan_fix", "Plan and fix"),
+    ("review", "Review"),
+    ("verify", "Verify"),
+    ("merged", "Merge"),
+    ("report_rollover", "Rollover"),
+)
+OWNER_STAGE_ALIASES = {
+    "present": "collect",
+    "install": "verify",
+    "introspect": "verify",
+    "gate": "verify",
+}
 # Lane states, phases and groups come only from the lane table in workflow_definition.json.
 LANE = WF.LANE
 LANE_GROUPS = LANE["groups"]
@@ -1158,6 +1173,28 @@ def nav_mode_html(enabled, list_key):
             '<button type="button" data-mode="group">By group</button></div>')
 
 
+def owner_stage_id(stage):
+    """Map a recorded or lane-derived stage onto the thin owner row."""
+    if stage in OWNER_STAGE_ALIASES:
+        return OWNER_STAGE_ALIASES[stage]
+    if stage in {key for key, _label in OWNER_STAGE_BAR}:
+        return stage
+    return None
+
+
+def render_owner_stage_bar(stage):
+    """One non-collapsible row. The fold keeps the lane, gate, and plan detail."""
+    current = owner_stage_id(stage)
+    items = []
+    for key, label in OWNER_STAGE_BAR:
+        current_attr = ' aria-current="step"' if key == current else ""
+        state = "stage-step current" if key == current else "stage-step"
+        items.append(
+            f'<li data-owner-stage="{key}" class="{state}"{current_attr}>{html.escape(label)}</li>')
+    return ('<div class="stage-bar" role="navigation" aria-label="Workflow stage">'
+            f'<ol>{"".join(items)}</ol></div>')
+
+
 def render_hotfix(tracking):
     history = tracking.get("hotfix_history")
     row = next((item for item in reversed(history) if isinstance(item, dict)
@@ -1401,6 +1438,8 @@ def render(data, base, inventory_override=None, now=None, viewer=None):
     merge_html = f'<span class="merge-meta" title="Merge commit"><span>Merge</span> <code>{html.escape(merge_commit)}</code></span>' if merge_commit else ""
     fresh_html = (f'<span class="fresh">Updated {time_html} · {relative_html}{merge_html}{stale_tag}</span>'
                   if time_html else '<span class="fresh">No update recorded</span>')
+    resolved_stage = current_workflow_stage(active, groups)
+    stage_bar = render_owner_stage_bar(resolved_stage)
     timeline_steps = render_workflow(active, groups, fixed_count, threshold, gate_met, in_progress, round_number,
                                     tracking_data.get("stages_reached") or [], rollover_cycle(tracking_data),
                                     report_exception=report_exception)
@@ -1444,13 +1483,14 @@ def render(data, base, inventory_override=None, now=None, viewer=None):
     list_key = nav_list_key(title, visible)
     plugin_nav = plugin_nav_applies(visible)
     replacements = {"{{TITLE}}": html.escape(title), "{{FINDINGS_JSON}}": serialized,
-                    "{{TRACKING}}": tracking, "{{BUILD_CARD}}": build_card, "{{TIMELINE}}": timeline,
+                    "{{TRACKING}}": tracking, "{{BUILD_CARD}}": build_card, "{{STAGE_BAR}}": stage_bar,
+                    "{{TIMELINE}}": timeline,
                     "{{VERIFICATION_PROGRESS}}": progress,
                     "{{RUN_JSON}}": json.dumps(run_view, ensure_ascii=True).replace("<", "\\u003c"),
                     "{{NAV_MODE}}": nav_mode_html(plugin_nav, list_key),
                     "{{PLUGIN_NAV}}": "true" if plugin_nav else "false",
                     "{{NAV_LIST_KEY}}": json.dumps(list_key)}
-    return re.sub(r"\{\{TITLE\}\}|\{\{FINDINGS_JSON\}\}|\{\{TRACKING\}\}|\{\{BUILD_CARD\}\}|\{\{TIMELINE\}\}|\{\{VERIFICATION_PROGRESS\}\}|\{\{RUN_JSON\}\}|\{\{NAV_MODE\}\}|\{\{PLUGIN_NAV\}\}|\{\{NAV_LIST_KEY\}\}",
+    return re.sub(r"\{\{TITLE\}\}|\{\{FINDINGS_JSON\}\}|\{\{TRACKING\}\}|\{\{BUILD_CARD\}\}|\{\{STAGE_BAR\}\}|\{\{TIMELINE\}\}|\{\{VERIFICATION_PROGRESS\}\}|\{\{RUN_JSON\}\}|\{\{NAV_MODE\}\}|\{\{PLUGIN_NAV\}\}|\{\{NAV_LIST_KEY\}\}",
                   lambda match: replacements[match.group()], template)
 
 

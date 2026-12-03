@@ -430,6 +430,62 @@ if(choose(false,OTHER)!=='group')process.exit(5);
         self.assertIn('class="plan-head"', folded)
         self.assertIn('a.title=item.title', template)
 
+    def test_owner_stage_bar_is_one_sticky_row_above_the_issues(self):
+        template = renderer.TEMPLATE.read_text()
+        self.assertRegex(template, r'\.stage-bar\{[^}]*position:sticky;top:0')
+        bar_row = re.search(r'\.stage-bar ol\{([^}]+)\}', template)
+        self.assertIsNotNone(bar_row)
+        self.assertIn('display:flex;flex-wrap:nowrap', bar_row.group(1))
+        self.assertIn('overflow-x:auto', bar_row.group(1))
+        step = re.search(r'\.stage-step\{([^}]+)\}', template)
+        self.assertIsNotNone(step)
+        self.assertRegex(step.group(1), r'font-size:\s*16px')
+        self.assertNotIn('flex-wrap:wrap', bar_row.group(1))
+        self.assertNotIn('.stage-bar ol{display:block', template)
+        data = json.loads((Path(__file__).parent.parent / 'examples/findings.json').read_text())
+        data['tracking'] = {'workflow': {'stage': 'review', 'updated_at': '2026-11-28T10:00:00Z'}}
+        page = renderer.render(data, Path(__file__).parent.parent)
+        self.assertLess(page.index('class="masthead"'), page.index('class="stage-bar"'))
+        self.assertLess(page.index('class="stage-bar"'), page.index('id="issue"'))
+        self.assertLess(page.index('id="issue"'), page.index('class="workflow-fold"'))
+        bar = page.split('class="stage-bar"', 1)[1].split('</div>', 1)[0]
+        self.assertNotIn('<details', bar)
+        self.assertNotIn('class="wf', bar)
+        self.assertEqual(
+            re.findall(r'data-owner-stage="([^"]+)" class="stage-step(?: current)?"(?: aria-current="step")?>([^<]+)', bar),
+            [('collect', 'Collect'), ('plan_fix', 'Plan and fix'), ('review', 'Review'),
+             ('verify', 'Verify'), ('merged', 'Merge'), ('report_rollover', 'Rollover')])
+        self.assertEqual(bar.count('aria-current="step"'), 1)
+        self.assertIn('data-owner-stage="review" class="stage-step current" aria-current="step">Review', bar)
+        folded = page.split('<details class="workflow-fold">', 1)[1].split('</details>', 1)[0]
+        self.assertIn('aria-label="Workflow progress"', folded)
+        self.assertIn('data-stage="install"', folded)
+        self.assertIn('<summary>Workflow and plan</summary>', page)
+
+    def test_owner_stage_bar_maps_internal_stages_and_open_lanes(self):
+        expected = {
+            'collect': 'collect', 'present': 'collect', 'plan_fix': 'plan_fix', 'review': 'review',
+            'install': 'verify', 'verify': 'verify', 'install_verify': None, 'introspect': 'verify',
+            'gate': 'verify', 'merged': 'merged', 'report_rollover': 'report_rollover', None: None,
+        }
+        for stage, owner in expected.items():
+            with self.subTest(stage=stage):
+                bar = renderer.render_owner_stage_bar(stage)
+                self.assertEqual(bar.count('<li'), 6)
+                if owner is None:
+                    self.assertNotIn('aria-current', bar)
+                else:
+                    self.assertEqual(bar.count('aria-current="step"'), 1)
+                    self.assertIn(f'data-owner-stage="{owner}" class="stage-step current" aria-current="step"', bar)
+        data = json.loads((Path(__file__).parent.parent / 'examples/findings.json').read_text())
+        data['tracking'] = {
+            'workflow': {'stage': 'collect', 'updated_at': '2026-11-28T10:00:00Z'},
+            'plan': {'round': 1, 'groups': [
+                {'id': 'A', 'finding_ids': ['ISSUE-01'], 'status': 'running', 'phase': 'fix'}]},
+        }
+        page = renderer.render(data, Path(__file__).parent.parent)
+        self.assertIn('data-owner-stage="plan_fix" class="stage-step current" aria-current="step">Plan and fix', page)
+
     def test_review_is_one_step_in_the_workflow_strip(self):
         workflow = renderer.render_workflow('review', [], 0, 15, False, 0, 1)
         text = html.unescape(re.sub(r'<[^>]+>', ' ', workflow))
@@ -703,7 +759,9 @@ if(badge.hidden||clock>=Date.parse({json.dumps(updated)})+{stale_after}*60000)pr
         self.assertIn('Merged / Done', page)
         self.assertIn('data-stage="merged" class="wf-step done"', page)
         self.assertNotIn('data-stage="report_rollover" class="wf-step current"', page)
-        self.assertNotIn('aria-current="step"', page)
+        fold = page.split('<details class="workflow-fold">', 1)[1].split('</details>', 1)[0]
+        self.assertNotIn('aria-current="step"', fold)
+        self.assertIn('data-owner-stage="merged" class="stage-step current" aria-current="step">Merge', page)
         self.assertIn(sha, page)
         self.assertIn('5:14:49 PM IST', page)
         self.assertIn('Merge commit', page)
@@ -1295,7 +1353,7 @@ setImmediate(async()=>{
         self.assertIn('Report gate exception: no counted findings remain open.', page)
         self.assertIn('class="wf-exit"', page)
         self.assertIn('class="wf-band gate-pending"', page)
-        timeline = page
+        timeline = page.split('<details class="workflow-fold">', 1)[1].split('</details>', 1)[0]
         stages = ['>Collect<','>Plan &amp; fix<','>Install<','>Verify<',
                   'Fixes <b>7/16</b> verified','>Report &amp; roll over<','>Merge previous PR<']
         positions = [timeline.index(stage) for stage in stages]

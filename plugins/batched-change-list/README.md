@@ -26,6 +26,10 @@ Portable [Agent Plugin](https://agent-plugins.org/specification). Install: [`AGE
 
 **License.** MIT (repository root [`LICENSE`](../../LICENSE)).
 
+## 0.1.88
+
+- See [the package changelog](CHANGELOG.md#0188) for the sticky stage bar on the change-list page.
+
 ## 0.1.87
 
 - See [the package changelog](CHANGELOG.md#0187) for recording a verified outcome on a merged list before rollover.
