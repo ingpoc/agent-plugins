@@ -1894,11 +1894,13 @@ if(text.includes('Blocked')||text.includes('no microphone'))process.exit(2);
             manifest(cache_roots['codex_cache'] / 'vendor/cache-only/1.8.0/plugin.json', 'cache-only', '1.8.0')
             manifest(cache_roots['codex_cache'] / 'vendor/cache-only/1.10.0/plugin.json', 'cache-only', '1.10.0')
             manifest(cache_roots['cursor_cache'] / 'vendor/cursor-only/2.0.0/plugin.json', 'cursor-only', '2.0.0')
+            manifest(cache_roots['cursor_cache'] / 'vendor/cursor-only/2.0.0/node_modules/decoy/plugin.json', 'decoy', '9.0.0')
             manifest(cache_roots['cursor_marketplaces'] / 'marketplaces/store/plugins/market-only/plugin.json', 'market-only', '3.0.0')
             inventory = renderer.discover_installed_plugins(cache_roots, now)
             self.assertEqual(inventory['versions']['cache-only'], '1.10.0')
             self.assertEqual(inventory['sources']['cache-only'], 'codex cache')
             self.assertEqual(inventory['sources']['cursor-only'], 'cursor cache')
+            self.assertNotIn('decoy', inventory['versions'])
             self.assertEqual(inventory['sources']['market-only'], 'cursor marketplaces')
 
     def test_live_inventory_fills_missing_names_from_tracker(self):
