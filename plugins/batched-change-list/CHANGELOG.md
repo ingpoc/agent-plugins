@@ -1,3 +1,7 @@
+## 0.1.95
+
+- Removed dead code only. The page still shows stage time, not the unused plan-duration helper. Nothing a command does is different.
+
 ## 0.1.94
 
 - `bcl status`, `bcl start`, and `bcl record` check the viewer with one byte of the page and do not run `git ls-remote` or scan installed plugins to do it. A real page load still syncs.

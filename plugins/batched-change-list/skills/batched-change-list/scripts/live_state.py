@@ -597,7 +597,6 @@ def _ensure_viewer_locked(key, record, live, plugin_version, reject_unverifiable
     running = False
     if old.get("pid"):
         running = _pid_is_running(int(old["pid"]), reject_unverifiable_pid)
-    owns_old = bool(old.get("data")) and Path(old["data"]).resolve() == Path(live).resolve()
     old_port = int(old.get("port", 0) or 0)
     if running:
         if not old.get("instance"):
