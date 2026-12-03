@@ -109,14 +109,107 @@ class RenderTests(unittest.TestCase):
         later = renderer.stage_duration(group, renderer.datetime.fromisoformat('2026-11-22T10:03:00Z'))
         self.assertEqual((earlier, later), ('1 min', '3 min'))
 
-    def test_lane_trail_shows_steps_in_ist_and_names_missing_steps(self):
+    def test_lane_trail_shows_failures_and_does_not_claim_a_root_cause(self):
         group = {"id": "A", "status": "review", "phase": "review", "trail": [
+            {"step": "root_cause", "at": "2026-11-26T03:20:00Z", "result": "guessed the parser"},
             {"step": "failed_first", "at": "2026-11-26T03:10:00Z", "result": "test_x fails"}]}
         text = renderer.lane_trail(group)
         self.assertIn("Failed first · 8:40 AM IST · test_x fails", text)
-        self.assertIn("Root cause: not recorded", text)
+        self.assertNotIn("Root cause", text)
+        self.assertNotIn("guessed the parser", text)
         self.assertNotIn("2026-11-26T03:10:00Z", text)
         self.assertEqual(renderer.lane_trail({"id": "B", "status": "planned"}), "")
+        claimed = renderer.lane_trail({"id": "C", "status": "review", "phase": "review", "trail": [
+            {"step": "root_cause", "at": "2026-11-26T03:20:00Z", "result": "the parser"}]})
+        self.assertNotIn("Root cause", claimed)
+        self.assertNotIn("the parser", claimed)
+
+    def test_lane_trail_shows_a_failure_recorded_outside_the_trail(self):
+        group = {"id": "A", "status": "review", "phase": "review", "trail": [
+            {"step": "root_cause", "at": "2026-11-26T03:20:00Z", "result": "guessed the parser"}],
+            "failure_history": [{"at": "2026-11-26T03:10:00Z", "reason": "test_x fails", "source": "review"}],
+            "codex": {"job": {"exit_code": 1, "first_error_line": "assert False",
+                              "finished_at": "2026-11-26T04:10:00Z"}}}
+        text = renderer.lane_trail(group)
+        self.assertIn("Failed · 8:40 AM IST · test_x fails", text)
+        self.assertIn("Failed · 9:40 AM IST · assert False", text)
+        self.assertNotIn("Root cause", text)
+        self.assertLess(text.index("test_x fails"), text.index("assert False"))
+
+    def test_text_size_controls_and_line_boxes_stay_at_least_15px(self):
+        template = renderer.TEMPLATE.read_text()
+        sizes = [int(value) for value in re.findall(r'data-text-size="(\d+)"', template)]
+        self.assertEqual(sizes, [0, 18, 20])
+        self.assertTrue(all(size == 0 or size >= 15 for size in sizes))
+        self.assertIn("font-size:max(15px,var(--text-size,100%))", template)
+        self.assertIn("px<15", template)
+        css = re.search(r"<style>(.*?)</style>", template, re.S).group(1)
+        declared = re.findall(r"(?:font-size|line-height)\s*:\s*(\d+(?:\.\d+)?)px", css)
+        self.assertTrue(all(float(value) >= 15 for value in declared), declared)
+
+    def test_secondary_text_meets_contrast(self):
+        css = re.search(r"<style>(.*?)</style>", renderer.TEMPLATE.read_text(), re.S).group(1)
+        muted = re.search(r"--muted:\s*(#[0-9a-fA-F]{6})", css).group(1)
+        issue_id = re.search(r"\.issue-id\{[^}]*color:\s*(#[0-9a-fA-F]{6})", css).group(1)
+        self.assertNotIn("color:#63816d", css)
+        self.assertNotIn("color:#718375", css)
+
+        def channel(value):
+            value = value / 255
+            return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+
+        def contrast(foreground, background):
+            def luminance(color):
+                red, green, blue = (int(color[index:index + 2], 16) for index in (1, 3, 5))
+                return 0.2126 * channel(red) + 0.7152 * channel(green) + 0.0722 * channel(blue)
+            dark, light = sorted((luminance(foreground), luminance(background)))
+            return (light + 0.05) / (dark + 0.05)
+
+        surfaces = ("#ffffff", "#f4f5ef", "#f0f5ed", "#e8f0e8", "#eef0ed", "#fafbf8", "#e9eee6", "#d4eedb")
+        for background in surfaces:
+            with self.subTest(color=muted, background=background):
+                self.assertGreaterEqual(contrast(muted, background), 4.5)
+        self.assertGreaterEqual(contrast(issue_id, "#ffffff"), 4.5)
+        self.assertGreaterEqual(contrast(issue_id, "#f4f5ef"), 4.5)
+
+    def test_needs_you_leads_with_the_title_and_blocked_regressed_start_open(self):
+        data = json.loads((Path(__file__).parent.parent / "examples/findings.json").read_text())
+        data["findings"][0]["status"] = "blocked"
+        data["findings"][0]["blocked_reason"] = "Waiting on the owner"
+        data["findings"][1]["state_changes"] = [
+            {"at": "2026-11-26T03:10:00Z", "from": "resolved", "to": "regressed", "source": "verification_check"}]
+        data["tracking"] = {"workflow": {"stage": "plan_fix", "updated_at": "2026-11-28T10:00:00Z"},
+                            "plan": {"round": 1, "groups": [
+                                {"id": "A", "name": "Open item", "finding_ids": ["ISSUE-01"],
+                                 "status": "blocked", "blocked_reason": "Waiting on the owner"},
+                                {"id": "B", "name": "Came back", "finding_ids": ["ISSUE-02"], "status": "verified"},
+                            ]}}
+        page = renderer.render(data, Path(__file__).parent.parent)
+        queue = page.split('<section class="needs-you"', 1)[1].split("</section>", 1)[0]
+        self.assertIn("Waiting on the owner", queue)
+        self.assertIn("A later check failed", queue)
+        rows = queue.split("<li>")[1:]
+        self.assertEqual(len(rows), 2)
+        for row, title, identifier in (
+                (rows[0], "The selected item does not open", "ISSUE-01"),
+                (rows[1], "Icon appears too small", "ISSUE-02")):
+            lead = row.split('class="needs-lead">', 1)[1].split("<", 1)[0]
+            cause = row.split('class="needs-cause">', 1)[1].split("<", 1)[0]
+            shown_id = row.split('class="needs-id">', 1)[1].split("<", 1)[0]
+            self.assertEqual(lead, title)
+            self.assertEqual(shown_id, identifier)
+            self.assertTrue(row.index("needs-lead") < row.index("needs-cause") < row.index("needs-id"))
+            self.assertNotEqual(cause, title)
+        blocked = page.split('<details class="grp blocked" open>', 1)[1].split("</details>", 1)[0]
+        self.assertIn('<p class="cause-line">Waiting on the owner</p>', blocked)
+        regressed = page.split('<details class="grp verified" open>', 1)[1].split("</details>", 1)[0]
+        self.assertIn('<p class="cause-line">A later check failed</p>', regressed)
+        payload = json.loads(page.split('id="findings-data">', 1)[1].split("</script>", 1)[0])
+        by_id = {item["id"]: item for item in payload}
+        self.assertEqual(by_id["ISSUE-01"]["_attention"]["kind"], "blocked")
+        self.assertEqual(by_id["ISSUE-02"]["_attention"]["kind"], "regressed")
+        self.assertIn("article.dataset.attention", page)
+        self.assertIn("if(article.dataset.attention)detail.open=true", page)
 
     def test_review_passed_copy_precedes_resume_prompt_but_not_pause_or_interrupt(self):
         passed = {'id':'A','status':'review','codex':{'review_status':'passed'}}

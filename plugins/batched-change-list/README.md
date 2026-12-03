@@ -26,6 +26,10 @@ Portable [Agent Plugin](https://agent-plugins.org/specification). Install: [`AGE
 
 **License.** MIT (repository root [`LICENSE`](../../LICENSE)).
 
+## 0.1.91
+
+- See [the package changelog](CHANGELOG.md#0191) for readable text, secondary contrast, the trail, the Needs you queue, and expanded blocked and regressed rows.
+
 ## 0.1.90
 
 - See [the package changelog](CHANGELOG.md#0190) for the pinned workflow strip, record and add failures, and the pull-request check that requires both a filed finding and a `Closes:` line.
