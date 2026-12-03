@@ -1,3 +1,7 @@
+## 0.1.87
+
+- A merged list whose registry has `rollover_pending` accepts `bcl record` so a verified outcome is stored before rollover. `bcl status` and tracker `get` stay readable. Other stages stay blocked.
+
 ## 0.1.86
 
 - Grok Build's session id and agent name win when both Grok and Cursor session variables are set.

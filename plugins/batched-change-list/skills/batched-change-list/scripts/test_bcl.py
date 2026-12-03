@@ -4012,6 +4012,64 @@ elif args[:2] != ['pr', 'edit']:
         self.assertEqual(issue["status"], "closed")
         self.assertEqual(issue["agent"]["harness"], "grok")
 
+    def test_merged_pending_rollover_records_a_verified_outcome_before_rollover(self):
+        self.git(self.home, "worktree", "add", "-qb", "feature-124", str(self.root / "feature-124"))
+        old_live = Path(json.loads((self.state / "registry.json").read_text())["example/project/123"]["live"])
+        doc = self.merge_ready(json.loads(old_live.read_text()))
+        open_finding = doc["findings"][-1]
+        open_finding.update(id="X", status="untested")
+        open_finding.pop("verification", None)
+        open_finding.pop("verification_refs", None)
+        stamp = "2026-11-24T12:00:00Z"
+        doc["tracking"].update(merged={"commit_sha": "a" * 40, "merged_at": stamp},
+                               workflow={"stage": "merged", "updated_at": stamp})
+        contents = (json.dumps(doc, indent=2) + "\n").encode()
+        self.data.write_bytes(contents)
+        old_live.write_bytes(contents)
+        registry = json.loads((self.state / "registry.json").read_text())
+        registry["example/project/123"]["rollover_pending"] = True
+        (self.state / "registry.json").write_text(json.dumps(registry))
+        status = self.call_without_viewer("status", old_live)
+        self.assertEqual(status.returncode, 0, status.stderr)
+        self.assertEqual(json.loads(status.stdout)["recorded_stage"], "merged")
+        self.assertFalse(json.loads(status.stdout)["rollover_gate"]["met"])
+        opened = self.call_without_viewer("status", old_live, "--open")
+        self.assertEqual(opened.returncode, 0, opened.stderr)
+        self.assertIn("X", opened.stdout)
+        fetched = subprocess.run(
+            [sys.executable, str(bcl_entrypoint.MANAGE), "get", str(old_live), "X"],
+            env=self.env, capture_output=True, text=True)
+        self.assertEqual(fetched.returncode, 0, fetched.stderr)
+        self.assertEqual(json.loads(fetched.stdout)["id"], "X")
+        blocked = self.call_without_viewer("plan", old_live)
+        self.assertNotEqual(blocked.returncode, 0)
+        self.assertIn("merged is terminal", blocked.stderr)
+        short = self.call_without_viewer(
+            "rollover", old_live, "--new-pr", "124", "--worktree", "feature-124")
+        self.assertNotEqual(short.returncode, 0)
+        self.assertIn("rollover gate not met", short.stderr)
+        recorded = self.call_job_without_viewer(
+            old_live, "record", "X", "--outcome", "verified", "--note", "t")
+        self.assertEqual(recorded.returncode, 0, recorded.stderr)
+        saved = next(item for item in json.loads(old_live.read_text())["findings"] if item["id"] == "X")
+        self.assertEqual(saved["status"], "verified_fixed")
+        self.assertIn("t", saved["verification_refs"])
+        still_blocked = self.call_without_viewer("plan", old_live)
+        self.assertNotEqual(still_blocked.returncode, 0)
+        self.assertIn("merged is terminal", still_blocked.stderr)
+        rolled = self.call_without_viewer(
+            "rollover", old_live, "--new-pr", "124", "--worktree", "feature-124")
+        self.assertEqual(rolled.returncode, 0, rolled.stderr)
+        self.assertNotIn("rollover gate not met", rolled.stderr)
+        registry = json.loads((self.state / "registry.json").read_text())
+        self.assertNotIn("rollover_pending", registry["example/project/123"])
+        successor = registry["example/project/124"]
+        self.assertTrue(successor["rollover_pending"])
+        refused = self.call_job_without_viewer(
+            Path(successor["live"]), "record", "X", "--outcome", "verified", "--note", "t")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("run bcl start to begin Collect", refused.stderr)
+
     def test_merged_pending_list_rolls_over_and_keeps_the_viewer_port(self):
         self.git(self.home, "worktree", "add", "-qb", "feature-124", str(self.root / "feature-124"))
         old_live = Path(json.loads((self.state / "registry.json").read_text())["example/project/123"]["live"])
