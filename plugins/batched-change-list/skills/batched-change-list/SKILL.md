@@ -4,6 +4,8 @@ description: Use when collecting findings one at a time, build-install-test cycl
 ---
 # Batched change list
 
+Editing this skill? Read [principles.md](principles.md) first so edits pass it.
+
 Thresholds and stage order are in `scripts/workflow_definition.json`. This page is the router.
 
 | Step | When | Load | Run |

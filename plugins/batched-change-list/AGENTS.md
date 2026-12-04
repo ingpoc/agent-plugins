@@ -6,7 +6,7 @@ Collection routing: repo-root `AGENTS.md`. Client load path: [compatible-clients
 
 ## What ships
 
-`bin/bcl` is the stage entrypoint and `bin/bcl-hook` provides repository git-hook freshness checks. Session start and stop run `bcl sync`, and the git hook does the same before its freshness check. The skill folder holds `SKILL.md`, stdlib Python scripts, one HTML template, an example tracker and their tests. There is no `mcp.json` or install script. `bcl` starts a per-list viewer on an available loopback port and records its port, pid, package version, data path and start time under `$BCL_STATE_DIR/viewers` (`~/.agents/state/batched-change-list` by default).
+`bin/bcl` is the stage entrypoint and `bin/bcl-hook` provides repository git-hook freshness checks. Session start and stop run `bcl sync`, and the git hook does the same before its freshness check. The skill folder holds `SKILL.md`, `principles.md`, stdlib Python scripts, one HTML template, an example tracker and their tests. There is no `mcp.json` or install script. `bcl` starts a per-list viewer on an available loopback port and records its port, pid, package version, data path and start time under `$BCL_STATE_DIR/viewers` (`~/.agents/state/batched-change-list` by default).
 
 Requires `python3` (standard library only). Nothing else to install or configure after the client loads the plugin.
 

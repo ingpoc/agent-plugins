@@ -698,10 +698,17 @@ def plan_text_problems(skill: str, extras: dict[str, str]) -> list[str]:
     errors: list[str] = []
     if "plan-fix.md" in extras:
         errors.append("plan-fix.md is present; agents skip `bcl plan` and write `bcl fix-order`.")
-    if extras:
+    # principles.md is the skill-refine editor file, not the operating set.
+    operating = {name: text for name, text in extras.items() if name != "principles.md"}
+    if operating:
         errors.append(
-            "agent operating text is SKILL.md only; remove " + ", ".join(sorted(extras)) + "."
+            "agent operating text is SKILL.md only; remove " + ", ".join(sorted(operating)) + "."
         )
+    for line in extras.get("principles.md", "").splitlines():
+        if plan_command_substring(line):
+            errors.append(f"principles.md names a plan command: {line}")
+        if gate_step_collapses_definition(line):
+            errors.append(f"principles.md collapses the definition and the gate: {line}")
     if "references/" in skill:
         errors.append("SKILL.md loads a reference file.")
     plan_rows = [line for line in skill.splitlines() if line.startswith("| Plan")]

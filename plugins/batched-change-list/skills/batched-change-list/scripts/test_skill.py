@@ -15,7 +15,8 @@ class SkillLayoutTests(unittest.TestCase):
         self.assertIn('\n\nSelf-validate:',body)
         self.assertIn('bcl status --delta', body)
         self.assertNotIn('references/', body)
-        self.assertNotIn('principles.md', body)
+        link = 'Editing this skill? Read [principles.md](principles.md) first so edits pass it.'
+        self.assertEqual(body.count(link), 1)
         self.assertIn('approve the exact finding IDs', body)
         self.assertIn('workflow_definition.json', body)
         self.assertLess(body.lower().find('defer'), body.find('bcl plan'))
@@ -94,7 +95,16 @@ class SkillLayoutTests(unittest.TestCase):
         on_disk = {path.name for path in REFS.glob("*.md")}
         self.assertEqual(named, on_disk)
         self.assertEqual(on_disk, set())
-        self.assertFalse((ROOT / "principles.md").exists())
+        principles = (ROOT / "principles.md").read_text(encoding="utf-8")
+        plugins = ROOT.parent.parent.parent
+        sibling = plugins / "context-ledger/skills/context-ledger/principles.md"
+        base = "\n".join(sibling.read_text(encoding="utf-8").splitlines()[:12]) + "\n"
+        self.assertTrue(principles.startswith(base))
+        self.assertEqual(
+            principles[len(base):],
+            "Blast radius. Check dependents before change.\n"
+            "Independent lanes. Max 4. Dependent: next round.\n",
+        )
         for path in [SKILL, *REFS.glob("*.md")]:
             lines = path.read_text(encoding="utf-8").splitlines()
             index = 0
