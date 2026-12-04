@@ -647,6 +647,58 @@ def check_catalog_logos() -> list[str]:
 
 
 
+# One home each. A second copy is the prose the render tests, --help, or gate.md already cover.
+BCL_TEXT_ABSENT = (
+    "The change-list page pins the workflow strip",
+    "prints only findings and lanes whose status changed",
+    "While verification is active, add a finding with",
+    "Pull request bodies carry `Closes:",
+    "Text stays at least 15px",
+    "Secondary text, including muted copy",
+    "The header and its pull-request line wrap within a 390px",
+    "50000-59999",
+    "A blocked finding is carried onto the next list",
+)
+BCL_TEXT_ONCE = (
+    ("so the fix and its review stay separate", "standing-rules.md"),
+    ("approve the exact finding IDs", "collect.md"),
+    ("The plugin version and changelog belong to integration", "review.md"),
+    ("keeps its first port", "standing-rules.md"),
+    ("Each round ships its verified fixes as a patch", "gate.md"),
+    ("Missing proof is an error", "collect.md"),
+)
+
+
+def batched_change_list_text_files(root: Path) -> list[Path]:
+    skill_root = root / "skills/batched-change-list"
+    files = [
+        skill_root / "SKILL.md",
+        skill_root / "principles.md",
+        root / "AGENTS.md",
+        root / "README.md",
+    ]
+    files.extend(sorted((skill_root / "references").glob("*.md")))
+    return [path for path in files if path.is_file()]
+
+
+def batched_change_list_text_errors(root: Path) -> list[str]:
+    """Duplicate agent-facing claims. CHANGELOG is history and is not scanned."""
+    files = batched_change_list_text_files(root)
+    texts = {path: path.read_text(encoding="utf-8") for path in files}
+    errors: list[str] = []
+    for phrase in BCL_TEXT_ABSENT:
+        hits = [path for path, text in texts.items() if phrase in text]
+        if hits:
+            names = ", ".join(path.name for path in hits)
+            errors.append(f"{root}: agent text restates {phrase!r} in {names}.")
+    for phrase, home in BCL_TEXT_ONCE:
+        hits = [path for path, text in texts.items() if phrase in text]
+        if len(hits) != 1 or hits[0].name != home:
+            names = ", ".join(path.name for path in hits) or "nowhere"
+            errors.append(f"{root}: {phrase!r} must appear only in {home} (found {names}).")
+    return errors
+
+
 def batched_change_list_skill_errors(root: Path) -> list[str]:
     skill = root / "skills/batched-change-list/SKILL.md"
     errors: list[str] = []
@@ -662,6 +714,7 @@ def batched_change_list_skill_errors(root: Path) -> list[str]:
         path = (skill.parent / target).resolve()
         if not path.is_file():
             errors.append(f"{skill}: step link {target} is missing.")
+    errors.extend(batched_change_list_text_errors(root))
     return errors
 
 

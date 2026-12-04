@@ -1,3 +1,7 @@
+## 0.1.99
+
+- Agent-facing text keeps one home per claim. Layout, type size, contrast, the status-flag essay, and the ship-versus-hold paragraph that `release.md` repeated are gone. Render tests, `bcl --help`, and `gate.md` plus `workflow_definition.json` own those rules. `scripts/check.py` rejects the deleted sentences if they return.
+
 ## 0.1.98
 
 - A page load scans installed plugins at package roots only. It no longer walks inside those trees, which held the first byte past the live viewer's read.
