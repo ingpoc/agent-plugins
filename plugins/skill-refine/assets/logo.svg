@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<title>skill-refine</title>
+<rect x="96" y="96" width="832" height="832" rx="176" fill="#1c1917"/>
+<g fill="none" stroke="#e7e5e4" stroke-width="36" stroke-linecap="round">
+<line x1="280" y1="340" x2="744" y2="340"/>
+<line x1="280" y1="512" x2="620" y2="512"/>
+<line x1="280" y1="684" x2="480" y2="684"/>
+</g>
+<path d="M700 620 l70 70 120 -150" fill="none" stroke="#f59e0b" stroke-width="48" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -22,7 +22,10 @@ plugins/ and docs run everything. Collection scripts/ tests always run, every
 package is always validated, and a selection that would run no test fails.
 --jobs N runs test processes in parallel (default: min(6, CPU count), never more than CPU count).
 --validate-only runs manifest and catalog checks plus strict skill-shape checks
-when skill-refine is installed; it does not run tests (the pre-push hook uses it).
+from plugins/skill-refine (an installed ~/.agents copy is only the fallback).
+It does not run tests. The pre-push hook runs skill_shape and touched-skill tests
+through plugins/skill-refine/skills/skill-refine/scripts/prepush_parity.py, then
+this file's --validate-only.
 --audit-tests prints one JSON line of found/run/skip counts and exits 0
 without running tests.
 
@@ -105,6 +108,23 @@ def plugin_dirs() -> list[Path]:
     return sorted(path.parent for path in (ROOT / "plugins").glob("*/plugin.json"))
 
 
+def skill_shape_checker() -> Path | None:
+    """Repo checker first, then ~/.agents, unless SKILL_SHAPE_PATH replaces both."""
+    override = os.environ.get("SKILL_SHAPE_PATH")
+    if override:
+        path = Path(override)
+        return path if path.is_file() else None
+    bundled = (
+        ROOT / "plugins" / "skill-refine" / "skills" / "skill-refine" / "scripts" / "skill_shape.py"
+    )
+    if bundled.is_file():
+        return bundled
+    installed = Path.home() / ".agents" / "skills" / "skill-refine" / "scripts" / "skill_shape.py"
+    if installed.is_file():
+        return installed
+    return None
+
+
 def skill_shape_errors() -> list[str]:
     skills = sorted(
         path.parent
@@ -113,9 +133,10 @@ def skill_shape_errors() -> list[str]:
     )
     if not skills:
         return []
-    checker = Path.home() / ".agents" / "skills" / "skill-refine" / "scripts" / "skill_shape.py"
-    if not checker.is_file():
-        message = f"strict skill_shape checker missing: {checker}"
+    checker = skill_shape_checker()
+    if checker is None:
+        looked = ROOT / "plugins" / "skill-refine" / "skills" / "skill-refine" / "scripts" / "skill_shape.py"
+        message = f"strict skill_shape checker missing: {looked}"
         if os.environ.get("CI"):
             print("strict skill-shape skipped in CI: skill-refine checker is not installed", file=sys.stderr)
             return []

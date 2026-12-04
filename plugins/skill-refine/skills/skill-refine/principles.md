@@ -1,0 +1,17 @@
+# Principles
+
+Prove it. Done only after real check, not passing test/review.
+Root cause. Fix first break, not symptom.
+Subtract first. Delete/simplify before add. Edit must not grow skill.
+Attack premise. 2+ fixes on one assumption: question it.
+Encode lessons in structure. Repeated instruction -> script/check, not prose.
+Don't block on human. Decide reversible; ask only risky/ambiguous.
+Guard context. Read deltas, short outputs, no full rereads.
+Idempotent steps. Safe to rerun; no half-done state.
+Small verifiable units. One change, one check, next.
+Words=tokens. Min words; grammar optional; no extra/dup.
+Text audit every refine. Claim, class, action.
+Ablation only past the size gate. Else log the skip.
+Unread files are candidates. Do not delete them here.
+Pre-push runs the same shape check as CI.
+Missing config resolves to the defaults.
