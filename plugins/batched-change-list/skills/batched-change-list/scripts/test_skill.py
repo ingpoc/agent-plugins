@@ -100,11 +100,16 @@ class SkillLayoutTests(unittest.TestCase):
         sibling = plugins / "context-ledger/skills/context-ledger/principles.md"
         base = "\n".join(sibling.read_text(encoding="utf-8").splitlines()[:12]) + "\n"
         self.assertTrue(principles.startswith(base))
-        self.assertEqual(
-            principles[len(base):],
-            "Blast radius. Check dependents before change.\n"
-            "Independent lanes. Max 4. Dependent: next round.\n",
-        )
+        specific = [line for line in principles[len(base):].splitlines() if line.strip()]
+        self.assertGreaterEqual(len(specific), 3)
+        self.assertLessEqual(len(specific), 6)
+        self.assertEqual(specific, [
+            "Blast radius. Check dependents before change.",
+            "Independent lanes. Max 4. Dependent: next round.",
+            "Evidence before closed. Fixed needs a verification ref.",
+            "One fix group per job. A finding stays in one lane.",
+            "Viewer port is chosen once. Never move or share it.",
+        ])
         for path in [SKILL, *REFS.glob("*.md")]:
             lines = path.read_text(encoding="utf-8").splitlines()
             index = 0

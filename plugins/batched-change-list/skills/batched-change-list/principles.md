@@ -12,3 +12,6 @@ Small verifiable units. One change, one check, next.
 Words=tokens. Min words; grammar optional; no extra/dup.
 Blast radius. Check dependents before change.
 Independent lanes. Max 4. Dependent: next round.
+Evidence before closed. Fixed needs a verification ref.
+One fix group per job. A finding stays in one lane.
+Viewer port is chosen once. Never move or share it.
