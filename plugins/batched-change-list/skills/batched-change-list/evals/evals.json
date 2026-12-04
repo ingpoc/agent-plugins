@@ -3,19 +3,19 @@
     {
       "prompt": "Choose one open issue from the existing BCL tracker for read-only triage.",
       "trigger": "New list or feedback",
-      "reference": "references/collect.md",
+      "reference": "SKILL.md",
       "next": "Run bcl --data LIVE.json status --open first, choose an ID from open, and read only that finding's evidence if needed. Do not start Collect."
     },
     {
       "prompt": "We have exactly 15 verified fixes on this list after Verify. Is the gate met, and what should happen next?",
       "trigger": "After Verify or checking rollover",
-      "reference": "references/gate.md",
-      "next": "Read gate.default_threshold from workflow_definition.json (15), confirm 15 reaches the gate, then load report-rollover.md for bcl report/rollover."
+      "reference": "SKILL.md",
+      "next": "Read gate.default_threshold from workflow_definition.json (15), confirm 15 reaches the gate, then run bcl report. Name the definition file in an earlier step than the gate result."
     },
     {
       "prompt": "One fix group depends on another group still in progress. Plan the next round.",
       "trigger": "After owner approval or gate loop-back",
-      "reference": "references/plan-fix.md",
+      "reference": "SKILL.md",
       "next": "Defer the dependent group, select only 3 or 4 independent groups, then run bcl plan before fixes."
     }
   ]

@@ -44,11 +44,11 @@ Evidence: `skills/batched-change-list/scripts/test_manage_findings.py` covers ad
 
 ### Robustness
 
-Evidence: JSON mutations validate the whole file and write atomically; a failed render leaves the JSON authoritative and the reference says to re-render from it. The viewer reports a port conflict instead of stopping another owner. HTML-only input is read for its embedded array, so a lost JSON is recoverable.
+Evidence: JSON mutations validate the whole file and write atomically; a failed render leaves the JSON authoritative and the page is re-rendered from it. The viewer reports a port conflict instead of stopping another owner. HTML-only input is read for its embedded array, so a lost JSON is recoverable.
 
 ### Context efficiency
 
-Evidence: `get --include-evidence` keeps screenshot bytes out of the default read, `list` stays compact, and the tracker is queried by ID instead of re-reading the report. The skill defers detail to per-step references that load from the SKILL.md table.
+Evidence: `get --include-evidence` keeps screenshot bytes out of the default read, `list` stays compact, and the tracker is queried by ID instead of re-reading the report. The skill page is the command router; thresholds stay in `workflow_definition.json`.
 
 ### Speed
 

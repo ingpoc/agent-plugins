@@ -1,3 +1,7 @@
+## 0.2.0
+
+- Agent operating text is `SKILL.md` only. Per-step references and `principles.md` are gone. Thresholds stay in `workflow_definition.json`. The Plan row defers dependents before `bcl plan`, and `scripts/check.py` rejects a returned `plan-fix.md`, a deferral that follows `bcl plan`, and a negated `bcl plan` / `bcl job` / `bcl fix` substring.
+
 ## 0.1.99
 
 - Agent-facing text keeps one home per claim. Layout, type size, contrast, the status-flag essay, and the ship-versus-hold paragraph that `release.md` repeated are gone. Render tests, `bcl --help`, and `gate.md` plus `workflow_definition.json` own those rules. `scripts/check.py` rejects the deleted sentences if they return.

@@ -39,13 +39,13 @@ class PrecommitChartTests(unittest.TestCase):
                               capture_output=True).returncode == 0
 
     def edit_reference(self):
-        path = self.repo / SKILL / "references/review.md"
+        path = self.repo / SKILL / "SKILL.md"
         path.write_text(path.read_text() + "\nA new rule.\n")
 
     def test_commit_that_changes_a_chart_source_carries_the_regenerated_chart(self):
         self.assertTrue(self.chart_current())
         self.edit_reference()
-        self.git("add", f"{SKILL}/references/review.md")
+        self.git("add", f"{SKILL}/SKILL.md")
         self.git("-c", "core.hooksPath=.githooks", "commit", "-q", "-m", "rule")
         self.assertIn(f"{SKILL}/statechart.html", self.git("show", "--name-only", "--format=", "HEAD"))
         self.assertTrue(self.chart_current())

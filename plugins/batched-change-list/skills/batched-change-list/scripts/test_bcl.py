@@ -559,7 +559,6 @@ elif args[:2] != ['pr', 'edit']:
         self.git(checkout, "config", "user.email", "test@example.com")
         self.git(checkout, "config", "user.name", "Test")
         self.git(checkout, "add", ".")
-        self.git(checkout, "add", "-f", "skills/batched-change-list/references/review.md")
         self.git(checkout, "commit", "-qm", "fixture")
         home = self.root / "install-home"
         old_plugin = home / ".agents/plugins/batched-change-list"

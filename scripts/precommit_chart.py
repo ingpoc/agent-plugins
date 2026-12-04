@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Commit hook: regenerate the batched-change-list state chart when its sources change.
 
-The chart (statechart.html) is derived from SKILL.md, references/*.md and
+The chart (statechart.html) is derived from SKILL.md and
 scripts/workflow_definition.json. When a commit touches the skill and the chart is
 stale, the pre-commit hook regenerates it from the working tree and stages it, so
 the chart lands in the same commit. Git cannot add files to a clean merge commit,
