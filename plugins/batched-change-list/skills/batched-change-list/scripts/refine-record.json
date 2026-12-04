@@ -5,6 +5,6 @@
     "Encode lessons in structure",
     "Prove it"
   ],
-  "file": "principles.md",
+  "file": "SKILL.md",
   "change": "Add observe.md entry; MCP reload + triage in verify/review; statechart skips spaced table separators"
 }

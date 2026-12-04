@@ -11,19 +11,19 @@ class SkillLayoutTests(unittest.TestCase):
         text=SKILL.read_text(); body=text.split('---',2)[2]
         self.assertLessEqual(len(body.splitlines()), 32)
         self.assertNotRegex(body,r'(?m)^Workflow:|^\d+\. '); self.assertNotRegex(body,r'\b(?:15|16)\b')
-        self.assertEqual(sum(line=='| Step | When | Load | Run |' for line in body.splitlines()),1); self.assertEqual(sum(line=='| When | Load |' for line in body.splitlines()),1)
+        self.assertEqual(sum(line=='| Step | When | Load | Run |' for line in body.splitlines()),1); self.assertEqual(sum(line=='| When | Load |' for line in body.splitlines()),0)
         self.assertIn('\n\nSelf-validate:',body)
         self.assertIn('bcl status --delta', body)
-        self.assertIn('`references/standing-rules.md`', body)
-        self.assertEqual(body.count("[principles.md](principles.md)"), 1)
+        self.assertNotIn('references/', body)
+        link = 'Editing this skill? Read [principles.md](principles.md) first so edits pass it.'
+        self.assertEqual(body.count(link), 1)
+        self.assertIn('approve the exact finding IDs', body)
+        self.assertIn('workflow_definition.json', body)
+        self.assertLess(body.lower().find('defer'), body.find('bcl plan'))
         self.assertIn("bcl verify-shots", body)
         self.assertIn("bcl brief", body)
         for phrase in ('python3 scripts/statechart.py','python3 -m unittest discover'):
             self.assertIn(phrase,body)
-        rules=(REFS/'standing-rules.md').read_text()
-        for phrase in ('so the fix and its review stay separate','so model and effort stay in one place','so the list and its history have one writer','Editing this skill? Read [principles.md](../principles.md) first','Every “already present” item needs its own named test','so the gate count is the number the owner sees','keeps its first port'):
-            self.assertNotIn(phrase, body)
-            self.assertIn(phrase, rules)
 
     def test_router_ignores_spaced_markdown_separators(self):
         text='| Step | When | Load | Run |\n| --- | --- | --- | --- |\n| Collect | x | `references/collect.md` | `bcl` |\n'
@@ -32,13 +32,14 @@ class SkillLayoutTests(unittest.TestCase):
     def test_router_names_each_step_and_side_reference_once_and_all_references(self):
         text=SKILL.read_text(); rows=statechart.router(text); side=statechart.side_references(text)
         self.assertEqual([r['step'] for r in rows],STEPS)
-        self.assertEqual([r['path'] for r in rows], ['collect.md', 'plan-fix.md', 'verify.md', 'report-rollover.md'])
-        self.assertEqual(rows[1]['run'], '`bcl plan`, `bcl job --phase fix`')
+        self.assertEqual([r['path'] for r in rows], ['', '', '', ''])
+        self.assertEqual(side, [])
+        self.assertLess(rows[1]['run'].lower().find('defer'), rows[1]['run'].find('bcl plan'))
+        self.assertLess(rows[1]['run'].find('bcl plan'), rows[1]['run'].find('bcl job'))
         self.assertIn('bcl verify --install', rows[2]['run'])
         self.assertIn('bcl closeout', rows[3]['run'])
-        self.assertTrue(all((REFS / row['path']).is_file() for row in rows + side))
-        self.assertFalse((REFS / 'present.md').exists())
-        self.assertIn('approve the exact finding IDs', (REFS / 'collect.md').read_text())
+        self.assertFalse(any(REFS.glob('*.md')))
+        self.assertIn('approve the exact finding IDs', text)
 
     def test_description_covers_every_use_case(self):
         desc=SKILL.read_text().split('description:',1)[1].splitlines()[0].lower()
@@ -66,7 +67,7 @@ class SkillLayoutTests(unittest.TestCase):
 
     def test_evals_shape_and_router_paths_cover_three_scenarios(self):
         path=ROOT/'evals/evals.json'; data=json.loads(path.read_text()); self.assertEqual(set(data),{'evals'}); rows=data['evals']; self.assertEqual(len(rows),3)
-        self.assertEqual([r['reference'] for r in rows],['references/collect.md','references/gate.md','references/plan-fix.md'])
+        self.assertEqual([r['reference'] for r in rows],['SKILL.md','SKILL.md','SKILL.md'])
         for row in rows: self.assertTrue(row['prompt'] and row['trigger'] and row['next'])
         self.assertIn('15',rows[1]['prompt']); self.assertIn('depends',rows[2]['prompt'])
 
@@ -75,6 +76,27 @@ class SkillLayoutTests(unittest.TestCase):
         if not frozen.exists(): self.skipTest('frozen 0.1.37 unavailable')
         p=subprocess.run([sys.executable,str(ROOT/'scripts/compare_skill.py'),str(ROOT),str(frozen)],capture_output=True,text=True)
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+
+    def test_comparison_helper_rejects_router_and_eval_loss_against_chart_only_baseline(self):
+        import compare_skill
+        with tempfile.TemporaryDirectory() as tmp:
+            frozen = Path(tmp) / "frozen"
+            (frozen / "references").mkdir(parents=True)
+            (frozen / "SKILL.md").write_text("Regenerate: `python3 scripts/statechart.py`\n", encoding="utf-8")
+            (frozen / "references" / "collect.md").write_text("x\n", encoding="utf-8")
+            regressed = Path(tmp) / "regressed"
+            shutil.copytree(ROOT, regressed)
+            skill = regressed / "SKILL.md"
+            skill.write_text(skill.read_text().replace("| Step | When | Load | Run |", "| When | Load | Run |", 1), encoding="utf-8")
+            (regressed / "evals/evals.json").unlink()
+            self.assertEqual(compare_skill.score(frozen), 1)
+            self.assertEqual(compare_skill.score(regressed), 2)
+            self.assertFalse(compare_skill.keeps_router_and_evals(regressed))
+            result = subprocess.run([sys.executable, str(ROOT / "scripts/compare_skill.py"), str(regressed), str(frozen)], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("current=2/4 frozen=1/4", result.stdout)
+            current = subprocess.run([sys.executable, str(ROOT / "scripts/compare_skill.py"), str(ROOT), str(frozen)], capture_output=True, text=True)
+            self.assertEqual(current.returncode, 0, current.stdout + current.stderr)
 
     def test_comparison_helper_fails_on_removed_router_and_evals(self):
         frozen=Path('/Users/gurusharan/.agents/artifacts/bcl-115/frozen-0.1.37')
@@ -93,8 +115,23 @@ class SkillLayoutTests(unittest.TestCase):
         named = set(re.findall(r"references/([\w.-]+\.md)", skill))
         on_disk = {path.name for path in REFS.glob("*.md")}
         self.assertEqual(named, on_disk)
-        self.assertIn("[principles.md](principles.md)", skill)
-        for path in [SKILL, *REFS.glob("*.md"), ROOT / "principles.md"]:
+        self.assertEqual(on_disk, set())
+        principles = (ROOT / "principles.md").read_text(encoding="utf-8")
+        plugins = ROOT.parent.parent.parent
+        sibling = plugins / "context-ledger/skills/context-ledger/principles.md"
+        base = "\n".join(sibling.read_text(encoding="utf-8").splitlines()[:12]) + "\n"
+        self.assertTrue(principles.startswith(base))
+        specific = [line for line in principles[len(base):].splitlines() if line.strip()]
+        self.assertGreaterEqual(len(specific), 3)
+        self.assertLessEqual(len(specific), 6)
+        self.assertEqual(specific, [
+            "Blast radius. Check dependents before change.",
+            "Independent lanes. Max 4. Dependent: next round.",
+            "Evidence before closed. Fixed needs a verification ref.",
+            "One fix group per job. A finding stays in one lane.",
+            "Viewer port is chosen once. Never move or share it.",
+        ])
+        for path in [SKILL, *REFS.glob("*.md")]:
             lines = path.read_text(encoding="utf-8").splitlines()
             index = 0
             while index < len(lines):

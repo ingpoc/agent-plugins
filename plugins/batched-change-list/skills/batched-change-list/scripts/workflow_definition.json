@@ -1,13 +1,13 @@
 {
   "entry": [
-    {"id": "collect", "label": "Collect", "badge": "read first", "ref": "collect.md", "commands": ["bcl status --open", "bcl start (when authorized)"]}
+    {"id": "collect", "label": "Collect", "badge": "read first", "ref": "SKILL.md", "commands": ["bcl status --open", "bcl start (when authorized)"]}
   ],
   "loop": [
-    {"id": "plan_fix", "label": "Plan & fix", "badge": "max 4 lanes", "ref": "plan-fix.md", "commands": ["bcl plan", "bcl job --phase fix", "1 scoped check + review"]},
-    {"id": "verify", "label": "Install & verify", "badge": "with install receipt", "ref": "verify.md", "commands": ["bcl verify --install"]}
+    {"id": "plan_fix", "label": "Plan & fix", "badge": "max 4 lanes", "ref": "SKILL.md", "commands": ["bcl plan", "bcl job --phase fix", "1 scoped check + review"]},
+    {"id": "verify", "label": "Install & verify", "badge": "with install receipt", "ref": "SKILL.md", "commands": ["bcl verify --install"]}
   ],
   "exit": [
-    {"id": "closeout", "label": "Ship & closeout", "badge": "after remote merge", "ref": "report-rollover.md", "commands": ["bcl report", "bcl closeout"]}
+    {"id": "closeout", "label": "Ship & closeout", "badge": "after remote merge", "ref": "SKILL.md", "commands": ["bcl report", "bcl closeout"]}
   ],
   "refinement_record": "scripts/refine-record.json",
   "runtime": {
@@ -179,7 +179,7 @@
     ]
   },
   "after_flow": {
-    "optional": {"id": "introspect", "label": "Introspect (optional)", "badge": "on demand", "ref": "introspect.md", "commands": ["bcl introspect"]},
+    "optional": {"id": "introspect", "label": "Introspect (optional)", "badge": "on demand", "ref": "SKILL.md", "commands": ["bcl introspect"]},
     "deltas": [
       {"metric": "Main loop stages", "before": "10 stages + 12 refs", "after": "4 stages + 1 optional"},
       {"metric": "Post-merge commands", "before": "6 commands (~21m in the recorded run)", "after": "1 idempotent bcl closeout"},

@@ -18,6 +18,7 @@ import check_install_sessions
 import manage_findings
 import statechart
 import test_bcl
+import workflow_definition
 sys.path.pop(0)
 
 
@@ -277,8 +278,8 @@ class LaneStateTests(unittest.TestCase):
         rows = statechart.router((ROOT / "SKILL.md").read_text())
         self.assertNotIn("Review", [row["step"] for row in rows])
         row = next(row for row in rows if row["step"] == "Plan & fix")
-        self.assertIn("[Review](review.md)", (ROOT / "references" / row["path"]).read_text())
-        self.assertIn("bcl job --phase review", (ROOT / "references" / "review.md").read_text())
+        self.assertLess(row["run"].find("bcl plan"), row["run"].find("bcl job --phase fix"))
+        self.assertIn("review", workflow_definition.LANE["job_phases"])
 
 
 

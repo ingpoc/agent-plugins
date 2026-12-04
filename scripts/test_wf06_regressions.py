@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import unittest
 from pathlib import Path
 
@@ -19,12 +20,19 @@ class WF06RegressionTests(unittest.TestCase):
         )
 
     def test_review_policy_logs_leftover_nits_as_new_issues(self) -> None:
-        policy = (
-            ROOT
-            / "plugins/batched-change-list/skills/batched-change-list/references/review.md"
-        ).read_text()
+        scripts = ROOT / "plugins/batched-change-list/skills/batched-change-list/scripts"
+        sys.path.insert(0, str(scripts))
+        import manage_findings
 
-        self.assertIn("Log leftover nits as new issues, not must-fix items", policy)
+        verdict, must_fix = manage_findings.parse_review_reply(
+            "VERDICT: PASS\nMust-fix: none\nNits: wording only"
+        )
+        self.assertEqual((verdict, must_fix), ("PASS", "none"))
+        verdict, must_fix = manage_findings.parse_review_reply(
+            "VERDICT: CHANGES\n## Must-fix\n1. fix it\nNits: none"
+        )
+        self.assertEqual(verdict, "CHANGES")
+        self.assertNotIn("Nits", must_fix)
 
 
 if __name__ == "__main__":

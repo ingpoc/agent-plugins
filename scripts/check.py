@@ -647,7 +647,7 @@ def check_catalog_logos() -> list[str]:
 
 
 
-# One home each. A second copy is the prose the render tests, --help, or gate.md already cover.
+# One home each. Operating text is SKILL.md. Deleted reference sentences must not return.
 BCL_TEXT_ABSENT = (
     "The change-list page pins the workflow strip",
     "prints only findings and lanes whose status changed",
@@ -658,15 +658,75 @@ BCL_TEXT_ABSENT = (
     "The header and its pull-request line wrap within a 390px",
     "50000-59999",
     "A blocked finding is carried onto the next list",
+    "so the fix and its review stay separate",
+    "The plugin version and changelog belong to integration",
+    "keeps its first port",
+    "Each round ships its verified fixes as a patch",
+    "Missing proof is an error",
+    "so model and effort stay in one place",
+    "so the list and its history have one writer",
+    "Every “already present” item needs its own named test",
+    "so the gate count is the number the owner sees",
+    "bcl fix-order",
 )
 BCL_TEXT_ONCE = (
-    ("so the fix and its review stay separate", "standing-rules.md"),
-    ("approve the exact finding IDs", "collect.md"),
-    ("The plugin version and changelog belong to integration", "review.md"),
-    ("keeps its first port", "standing-rules.md"),
-    ("Each round ships its verified fixes as a patch", "gate.md"),
-    ("Missing proof is an error", "collect.md"),
+    ("approve the exact finding IDs", "SKILL.md"),
 )
+_PLAN_COMMAND = re.compile(r"bcl (?:plan|job|fix)\b")
+_PLAN_NEGATION = re.compile(r"\b(?:not|don't|never)\b", re.I)
+
+
+def plan_command_substring(text: str) -> bool:
+    """Literal match. 'do not run bcl plan' still matches."""
+    return _PLAN_COMMAND.search(text) is not None
+
+
+def defer_precedes_plan(text: str) -> bool:
+    """A deferral sits strictly before the first `bcl plan`. Missing command fails."""
+    plan_at = text.find("bcl plan")
+    defer_at = text.lower().find("defer")
+    return plan_at >= 0 and defer_at >= 0 and defer_at < plan_at
+
+
+def gate_step_collapses_definition(text: str) -> bool:
+    """One step names the definition file and says the gate is met."""
+    return "workflow_definition.json" in text and re.search(r"gate is met", text, re.I) is not None
+
+
+def plan_text_problems(skill: str, extras: dict[str, str]) -> list[str]:
+    """Plan failure modes from the text ablation, checked on the router rather than new prose."""
+    errors: list[str] = []
+    if "plan-fix.md" in extras:
+        errors.append("plan-fix.md is present; agents skip `bcl plan` and write `bcl fix-order`.")
+    # principles.md is the skill-refine editor file, not the operating set.
+    operating = {name: text for name, text in extras.items() if name != "principles.md"}
+    if operating:
+        errors.append(
+            "agent operating text is SKILL.md only; remove " + ", ".join(sorted(operating)) + "."
+        )
+    for line in extras.get("principles.md", "").splitlines():
+        if plan_command_substring(line):
+            errors.append(f"principles.md names a plan command: {line}")
+        if gate_step_collapses_definition(line):
+            errors.append(f"principles.md collapses the definition and the gate: {line}")
+    if "references/" in skill:
+        errors.append("SKILL.md loads a reference file.")
+    plan_rows = [line for line in skill.splitlines() if line.startswith("| Plan")]
+    if len(plan_rows) != 1 or not defer_precedes_plan(plan_rows[0]):
+        errors.append("Plan row must defer dependents before `bcl plan`.")
+    elif "bcl job" not in plan_rows[0] or plan_rows[0].find("bcl plan") > plan_rows[0].find("bcl job"):
+        errors.append("Plan row must name `bcl plan` before `bcl job`.")
+    for line in skill.splitlines():
+        negated = _PLAN_NEGATION.search(line) is not None and plan_command_substring(line)
+        if negated:
+            errors.append(f"negation still matches a plan command: {line}")
+        if line.startswith("| Plan"):
+            continue
+        if plan_command_substring(line):
+            errors.append(f"literal plan command outside the Plan row: {line}")
+        if gate_step_collapses_definition(line):
+            errors.append(f"definition filename and gate result share a line: {line}")
+    return errors
 
 
 def batched_change_list_text_files(root: Path) -> list[Path]:
@@ -696,7 +756,27 @@ def batched_change_list_text_errors(root: Path) -> list[str]:
         if len(hits) != 1 or hits[0].name != home:
             names = ", ".join(path.name for path in hits) or "nowhere"
             errors.append(f"{root}: {phrase!r} must appear only in {home} (found {names}).")
+    definition = root / "skills/batched-change-list/scripts/workflow_definition.json"
+    note = json.loads(definition.read_text(encoding="utf-8"))["gate"]["note"]
+    ship = "Each round ships its verified fixes as a patch"
+    if ship not in note:
+        errors.append(f"{definition}: gate note must keep {ship!r}.")
     return errors
+
+
+def batched_change_list_plan_text_errors(root: Path) -> list[str]:
+    skill_root = root / "skills/batched-change-list"
+    skill_path = skill_root / "SKILL.md"
+    skill = skill_path.read_text(encoding="utf-8") if skill_path.is_file() else ""
+    extras: dict[str, str] = {}
+    refs = skill_root / "references"
+    if refs.is_dir():
+        for path in sorted(refs.glob("*.md")):
+            extras[path.name] = path.read_text(encoding="utf-8")
+    principles = skill_root / "principles.md"
+    if principles.is_file():
+        extras[principles.name] = principles.read_text(encoding="utf-8")
+    return plan_text_problems(skill, extras)
 
 
 def batched_change_list_skill_errors(root: Path) -> list[str]:
@@ -715,6 +795,7 @@ def batched_change_list_skill_errors(root: Path) -> list[str]:
         if not path.is_file():
             errors.append(f"{skill}: step link {target} is missing.")
     errors.extend(batched_change_list_text_errors(root))
+    errors.extend(batched_change_list_plan_text_errors(root))
     return errors
 
 

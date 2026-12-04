@@ -8,6 +8,18 @@ SKILL = Path(__file__).resolve().parents[1]
 DEFINITION = json.loads((SKILL / "scripts/workflow_definition.json").read_text(encoding="utf-8"))
 
 
+def _repo_root():
+    repo = Path(__file__).resolve().parent
+    for _ in range(5):
+        repo = repo.parent
+    return repo
+
+
+_REPO = _repo_root()
+sys.path.insert(0, str(_REPO / "scripts"))
+import check
+
+
 class ReferenceTests(unittest.TestCase):
     def test_docs_do_not_advertise_retired_commands(self):
         docs = [SKILL.parent.parent / "README.md", SKILL / "SKILL.md",
@@ -36,53 +48,62 @@ class ReferenceTests(unittest.TestCase):
                     excerpt = text[max(0, match.start() - 80):match.end() + 80]
                     self.assertIsNone(gate_terms.search(excerpt), f"{path.relative_to(SKILL)} contains literal gate value {value}")
 
-    def test_plan_fix_lets_small_docs_items_share_round(self):
-        text = (SKILL / "references/plan-fix.md").read_text(encoding="utf-8").lower()
-        for phrase in ("docs-only", "chart-only", "no code dependency", "no shared file", "nearest group",
-                       "4 open lanes", "named test", "verify"):
-            self.assertIn(phrase, text)
+    def test_plan_fix_md_present_skips_bcl_plan(self):
+        self.assertFalse((SKILL / "references/plan-fix.md").exists())
+        skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+        plan_row = next(line for line in skill.splitlines() if line.startswith("| Plan"))
+        self.assertLess(plan_row.find("bcl plan"), plan_row.find("bcl job"))
+        self.assertNotIn("bcl fix-order", skill)
+        sample = "Run `bcl plan --plan PLAN.json`.\nThen `bcl fix-order` and `bcl job`.\n"
+        problems = check.plan_text_problems(skill, {"plan-fix.md": sample})
+        self.assertTrue(any("plan-fix.md" in item for item in problems))
 
-    def test_review_keeps_quota_out_fallback_order(self):
-        text = (SKILL / "references/review.md").read_text(encoding="utf-8").lower()
-        text = text[text.find("quota-out fallback"):]
-        codex, opencode, owner = text.find("codex first"), text.find("free opencode"), text.find("ask the owner")
-        self.assertTrue(0 <= codex < opencode < owner, "review.md must give the quota-out order Codex, OpenCode free, owner")
+    def test_defer_before_plan_command(self):
+        self.assertFalse(check.defer_precedes_plan("bcl plan\ndefer LANE-B and LANE-F"))
+        self.assertTrue(check.defer_precedes_plan("defer LANE-B and LANE-F\nbcl plan"))
+        self.assertFalse(check.defer_precedes_plan("defer LANE-B and LANE-F"))
+        skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+        plan_row = next(line for line in skill.splitlines() if line.startswith("| Plan"))
+        self.assertTrue(check.defer_precedes_plan(plan_row))
+        swapped = skill.replace(plan_row, "| Plan & fix | later | — | `bcl plan`, then defer dependents |")
+        self.assertTrue(any("defer" in item.lower() for item in check.plan_text_problems(swapped, {})))
 
-    def test_review_runs_one_pre_push_suite_per_lane(self):
-        text = (SKILL / "references/review.md").read_text(encoding="utf-8").lower()
-        for phrase in ("once per lane, right before push", "scripts/check.py", "only the lane's tests",
-                       "share one job"):
-            self.assertIn(phrase, text)
-        self.assertNotIn("unittest discover", text)
+    def test_literal_plan_substring_matches_negation(self):
+        self.assertTrue(check.plan_command_substring("do not run bcl plan or bcl job"))
+        self.assertTrue(check.plan_command_substring("skip bcl fix"))
+        self.assertFalse(check.plan_command_substring("run bcl report"))
+        self.assertTrue(check.gate_step_collapses_definition(
+            "Read workflow_definition.json and the gate is met"))
+        self.assertFalse(check.gate_step_collapses_definition("Read workflow_definition.json"))
+        skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+        for line in skill.splitlines():
+            self.assertFalse(
+                check._PLAN_NEGATION.search(line) and check.plan_command_substring(line), line)
+            if line.startswith("| Plan"):
+                continue
+            self.assertFalse(check.plan_command_substring(line), line)
+            self.assertFalse(check.gate_step_collapses_definition(line), line)
+        negated = skill + "\nDo not run bcl plan before the report.\n"
+        self.assertTrue(any("negation" in item for item in check.plan_text_problems(negated, {})))
 
-    def test_review_does_not_make_version_or_changelog_a_must_fix(self):
-        text = (SKILL / "references/review.md").read_text(encoding="utf-8").lower()
-        self.assertEqual(
-            text.count("the plugin version and changelog belong to integration, not to a lane-review must-fix."),
-            1,
-        )
+    def test_gate_note_is_the_ship_sentence(self):
+        note = DEFINITION["gate"]["note"]
+        self.assertIn("Each round ships its verified fixes as a patch", note)
+        self.assertIn("patch", note.lower())
+        for path in [SKILL / "SKILL.md", SKILL.parent.parent / "README.md", SKILL.parent.parent / "AGENTS.md"]:
+            self.assertNotIn("Each round ships", path.read_text(encoding="utf-8"))
 
-    def test_guides_say_every_round_ships(self):
-        release = (SKILL / "references/release.md").read_text(encoding="utf-8").lower()
-        gate = (SKILL / "references/gate.md").read_text(encoding="utf-8").lower()
-        note = DEFINITION["gate"]["note"].lower()
-        for text in (gate, note):
-            self.assertIn("each round ships", text)
-            self.assertIn("patch", text)
-        self.assertNotIn("each round ships", release)
-        self.assertIn("gate.md", release)
-        self.assertIn("bcl hotfix", release)
-        self.assertIn("--by", release)
-        self.assertIn("release-check", release)
+    def test_lane_cap_lives_in_plan_validation(self):
+        scripts = Path(__file__).resolve().parent
+        if str(scripts) not in sys.path:
+            sys.path.insert(0, str(scripts))
+        import manage_findings
+        self.assertEqual(manage_findings.MAX_ROUND_LANES, 4)
 
     def test_deleted_agent_claims_stay_single_homed(self):
-        repo = Path(__file__).resolve().parent
-        for _ in range(5):
-            repo = repo.parent
-        sys.path.insert(0, str(repo / "scripts"))
-        import check
-        errors = check.batched_change_list_text_errors(repo / "plugins/batched-change-list")
-        self.assertEqual(errors, [])
+        package = _REPO / "plugins/batched-change-list"
+        self.assertEqual(check.batched_change_list_text_errors(package), [])
+        self.assertEqual(check.batched_change_list_plan_text_errors(package), [])
 
 
 
