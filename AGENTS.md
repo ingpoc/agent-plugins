@@ -46,6 +46,7 @@ Forge: [Cursor Origin](https://cursor.com/codebase/gurusharan/agent-plugins); Gi
 | `comet-control` | `plugins/comet-control/` | `plugins/comet-control/AGENTS.md` |
 | `context-ledger` | `plugins/context-ledger/` | `plugins/context-ledger/AGENTS.md` |
 | `developer-observability` | `plugins/developer-observability/` | `plugins/developer-observability/AGENTS.md` |
+| `skill-refine` | `plugins/skill-refine/` | `plugins/skill-refine/AGENTS.md` |
 
 ## Agent install (every client)
 

@@ -43,6 +43,14 @@
         "path": "./plugins/batched-change-list"
       },
       "category": "Productivity"
+    },
+    {
+      "name": "skill-refine",
+      "source": {
+        "source": "local",
+        "path": "./plugins/skill-refine"
+      },
+      "category": "Productivity"
     }
   ]
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Fast local gate (format, lint, compile, manifest contract) on the pushed files.
-# Install once per clone: scripts/install-hooks.sh. Tests run in CI.
+# skill_shape.py --strict and tests of touched skills, then the format/lint/contract gate.
+# Install once per clone: scripts/install-hooks.sh.
 set -euo pipefail
 ROOT="$(git rev-parse --show-toplevel)"
-exec python3 "$ROOT/scripts/prepush.py"
+exec python3 "$ROOT/plugins/skill-refine/skills/skill-refine/scripts/prepush_parity.py"

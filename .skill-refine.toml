@@ -1,0 +1,6 @@
+principles_specific_min = 3
+principles_specific_max = 6
+ablation_size_gate_bytes = 20480
+prune_margin = 2
+frequent_load_min = 5
+frequently_loaded = false

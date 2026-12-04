@@ -8,7 +8,9 @@ checks the files each pushed range changes:
 - lint: `ruff check --select E9,F63,F7,F82` (syntax errors, undefined names) on
   changed .py; `bash -n` and `shellcheck -S error` on changed .sh
 - typecheck: `python -m py_compile` on changed .py (no type checker is configured)
-- contract: `scripts/check.py --validate-only` (manifests, catalogs, strict skill shape)
+- contract: `scripts/check.py --validate-only` (manifests, catalogs, strict skill shape).
+  The hook entry is `plugins/skill-refine/.../prepush_parity.py`, which runs
+  `skill_shape.py --strict` and tests of touched skills before this gate.
 - chart: when a pushed range touches the change-list skill (deletes included),
   `statechart.py --check` runs on that skill as it is in the pushed commit
 - placement: the pushing checkout is the canonical one or a worktree under

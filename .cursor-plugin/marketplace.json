@@ -99,6 +99,25 @@
       ],
       "category": "productivity",
       "logo": "assets/logo.svg"
+    },
+    {
+      "name": "skill-refine",
+      "source": "./plugins/skill-refine",
+      "description": "Refine a skill's agent-facing text: audit claims, size-gate ablation, list never-opened files, and run the same strict shape check locally and in CI.",
+      "author": {
+        "name": "ingpoc"
+      },
+      "homepage": "https://github.com/ingpoc/agent-plugins/tree/main/plugins/skill-refine",
+      "repository": "https://github.com/ingpoc/agent-plugins",
+      "license": "MIT",
+      "keywords": [
+        "skill-refine",
+        "skill refine",
+        "principles",
+        "agent text"
+      ],
+      "category": "productivity",
+      "logo": "assets/logo.svg"
     }
   ]
 }

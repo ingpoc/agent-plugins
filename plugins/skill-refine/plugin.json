@@ -1,0 +1,19 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "skill-refine",
+  "version": "0.1.0",
+  "description": "Refine a skill's agent-facing text: audit claims, size-gate ablation, list never-opened files, and run the same strict shape check locally and in CI.",
+  "author": {
+    "name": "ingpoc",
+    "url": "https://github.com/ingpoc"
+  },
+  "homepage": "https://github.com/ingpoc/agent-plugins/tree/main/plugins/skill-refine",
+  "repository": "https://github.com/ingpoc/agent-plugins",
+  "license": "MIT",
+  "keywords": [
+    "skill-refine",
+    "skill refine",
+    "principles",
+    "agent text"
+  ]
+}
