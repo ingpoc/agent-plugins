@@ -12,11 +12,7 @@ Portable [Agent Plugin](https://agent-plugins.org/specification). Install: [`AGE
 
 **Workflow command.** Adopt the tracker with `bcl --data FINDINGS.json adopt`, then use Collect, Plan & fix, Install & verify, and Ship & closeout as described in the [skill](skills/batched-change-list/SKILL.md). Introspect is optional. `bcl verify --install INSTALL_CMD --then CHECK_CMD` runs an authorized install and checks its new receipt before Verify. After an authorized merge, preview closeout with `--dry-run` and pass the successor PR and linked worktree explicitly. Successful stages snapshot the live tracker and report in the adopting home worktree. `bcl install-hooks` chains the repository's existing hooks and adds freshness checks.
 
-**Install.**
-
-1. Install the `batched-change-list` plugin from this repository's marketplace.
-2. Confirm the client lists the `batched-change-list` skill.
-3. Create the tracker in the product repo, then run `bcl --data <tracker.json> adopt`. The live copy is stored outside git; stage commands snapshot JSON and HTML into the adopting home worktree.
+**Install.** [`AGENTS.md`](AGENTS.md).
 
 **Configuration.** Set `BCL_STATE_DIR` only to change the live state location. Viewer state records its port, pid, package version, live data path and start time.
 

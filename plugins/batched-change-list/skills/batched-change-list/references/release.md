@@ -8,7 +8,7 @@ After `bcl install-local`, or any install of a newly shipped tool version, run `
 
 Parking several overflow lanes in one batch is checked against the final plan, so a single intermediate count cannot refuse a park that lands under the cap. A deferred or parked lane is not in flight for a release of other finished lanes. A finished fix that still needs review enters review in the next round.
 
-Each round ships its verified fixes as a patch version. The merge and rollover threshold applies only to rollover and merging the previous PR, not to holding a finished round from shipping. `bcl hotfix --ids ID --by APPROVER --reason "why"` records a one-lane tool-bug mini-round with the approver, the reason, and the release-check output, and it replaces ad hoc release exceptions.
+Whether a finished round ships is [gate.md](gate.md). This file does not restate that rule. `bcl hotfix --ids ID --by APPROVER --reason "why"` records a one-lane tool-bug mini-round with the approver, the reason, and the release-check output, and it replaces ad hoc release exceptions.
 
 Use direct admission for a concrete existing-workflow defect with one owner, a
 bounded scope, a reversible patch, and a focused acceptance check. If the

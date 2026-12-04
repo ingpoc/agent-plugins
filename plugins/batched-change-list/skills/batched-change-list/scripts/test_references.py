@@ -1,5 +1,6 @@
 import json
 import re
+import sys
 import unittest
 from pathlib import Path
 
@@ -65,12 +66,23 @@ class ReferenceTests(unittest.TestCase):
         release = (SKILL / "references/release.md").read_text(encoding="utf-8").lower()
         gate = (SKILL / "references/gate.md").read_text(encoding="utf-8").lower()
         note = DEFINITION["gate"]["note"].lower()
-        for text in (release, gate, note):
+        for text in (gate, note):
             self.assertIn("each round ships", text)
             self.assertIn("patch", text)
+        self.assertNotIn("each round ships", release)
+        self.assertIn("gate.md", release)
         self.assertIn("bcl hotfix", release)
         self.assertIn("--by", release)
         self.assertIn("release-check", release)
+
+    def test_deleted_agent_claims_stay_single_homed(self):
+        repo = Path(__file__).resolve().parent
+        for _ in range(5):
+            repo = repo.parent
+        sys.path.insert(0, str(repo / "scripts"))
+        import check
+        errors = check.batched_change_list_text_errors(repo / "plugins/batched-change-list")
+        self.assertEqual(errors, [])
 
 
 
