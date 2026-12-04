@@ -119,12 +119,12 @@ done
 plugins=agent-computer-use
 [ ! -d "$comet_app" ] || plugins="$plugins comet-control"
 # Opt-in plugins, installed only when named in --plugins.
-for p in context-ledger batched-change-list developer-observability; do
+for p in context-ledger batched-change-list developer-observability skill-refine; do
     case ",$requested," in *,"$p",*) plugins="$plugins $p" ;; esac
 done
 if [ -n "$requested" ] && [ "$requested" != pending ]; then
     for p in ${requested//,/ }; do
-        case "$p" in agent-computer-use|comet-control|context-ledger|batched-change-list|developer-observability) ;; *) fail 13 "Unknown plugin: $p" ;; esac
+        case "$p" in agent-computer-use|comet-control|context-ledger|batched-change-list|developer-observability|skill-refine) ;; *) fail 13 "Unknown plugin: $p" ;; esac
     done
 fi
 bundle=com.ingpoc.cua-service
@@ -223,7 +223,7 @@ fi
 catalog() {
     case "$1" in
         claude) printf '%s\n' 'agent-computer-use context-ledger developer-observability' ;;
-        codex|cursor|grok) printf '%s\n' 'agent-computer-use batched-change-list comet-control context-ledger developer-observability' ;;
+        codex|cursor|grok) printf '%s\n' 'agent-computer-use batched-change-list comet-control context-ledger developer-observability skill-refine' ;;
         *) printf '\n' ;;
     esac
 }
