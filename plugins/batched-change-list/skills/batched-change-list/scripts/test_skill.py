@@ -77,6 +77,27 @@ class SkillLayoutTests(unittest.TestCase):
         p=subprocess.run([sys.executable,str(ROOT/'scripts/compare_skill.py'),str(ROOT),str(frozen)],capture_output=True,text=True)
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
 
+    def test_comparison_helper_rejects_router_and_eval_loss_against_chart_only_baseline(self):
+        import compare_skill
+        with tempfile.TemporaryDirectory() as tmp:
+            frozen = Path(tmp) / "frozen"
+            (frozen / "references").mkdir(parents=True)
+            (frozen / "SKILL.md").write_text("Regenerate: `python3 scripts/statechart.py`\n", encoding="utf-8")
+            (frozen / "references" / "collect.md").write_text("x\n", encoding="utf-8")
+            regressed = Path(tmp) / "regressed"
+            shutil.copytree(ROOT, regressed)
+            skill = regressed / "SKILL.md"
+            skill.write_text(skill.read_text().replace("| Step | When | Load | Run |", "| When | Load | Run |", 1), encoding="utf-8")
+            (regressed / "evals/evals.json").unlink()
+            self.assertEqual(compare_skill.score(frozen), 1)
+            self.assertEqual(compare_skill.score(regressed), 2)
+            self.assertFalse(compare_skill.keeps_router_and_evals(regressed))
+            result = subprocess.run([sys.executable, str(ROOT / "scripts/compare_skill.py"), str(regressed), str(frozen)], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("current=2/4 frozen=1/4", result.stdout)
+            current = subprocess.run([sys.executable, str(ROOT / "scripts/compare_skill.py"), str(ROOT), str(frozen)], capture_output=True, text=True)
+            self.assertEqual(current.returncode, 0, current.stdout + current.stderr)
+
     def test_comparison_helper_fails_on_removed_router_and_evals(self):
         frozen=Path('/Users/gurusharan/.agents/artifacts/bcl-115/frozen-0.1.37')
         if not frozen.exists(): self.skipTest('frozen 0.1.37 unavailable')
