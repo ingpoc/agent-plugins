@@ -8,18 +8,22 @@
 Classes: merged (ancestor of the default branch, or patch-equivalent via
 `git cherry`), superseded (every path the branch changed has since changed
 on the default branch), unmerged, misplaced (outside the approved worktree
-roots), protected (`[protected]` in the manifest). Anything newer than
+roots), protected (`[protected]` in the manifest, or a repo named in
+`[exceptions].checkouts` or `[exceptions].local_only`). Anything newer than
 `--older-than` (commit time or file mtime) is class `recent` and is kept.
 
-`--apply` removes merged, superseded, and misplaced items. A misplaced item
+`--only` and `--exclude` (each repeatable, a path or a branch name) limit
+the rows. They apply to a dry run and to `--apply`. `--apply` removes merged,
+superseded, and misplaced items that the filters leave in. A misplaced item
 goes only when it is clean, or already merged or superseded, unless
 `--include-unmerged` is set (that flag also allows unmerged items). Each
 removal writes a verified git bundle, a `git diff HEAD` patch when the tree
 is dirty, and a tar of untracked files under `<archive>/git-bundles/<YYYYMMDD>/`.
 Worktree and clone directories move to `~/.Trash` with `mv`. Then
-`git worktree prune` and a local branch delete. Merged branches are also
-deleted on Origin and GitHub remotes. The default branch and canonical
-checkouts are never removed.
+`git worktree prune` and a local branch delete. Merged and superseded
+branches are also deleted on Origin and GitHub remotes, after the bundle
+verifies. The default branch, canonical checkouts, and repos named in the
+manifest are never removed.
 
 Exit 0 when nothing needs a person. Exit 2 when an unmerged item names its
 owner bot by branch prefix and must be reported. Exit 3 when Guru has to
@@ -264,9 +268,39 @@ def canonical_checkout(clone: Path, m: dict) -> bool:
     return clone.resolve().parent == root
 
 
+def _local_only_repos(m: dict) -> set[Path]:
+    """Checkout paths named by `[exceptions].local_only` entries."""
+    named: set[Path] = set()
+    for entry in (m.get("exceptions") or {}).get("local_only") or []:
+        repo = entry.get("repo") if isinstance(entry, dict) else None
+        if isinstance(repo, str) and repo.strip():
+            named.add(hygiene.expand(repo))
+    return named
+
+
 def excepted_checkout(clone: Path, m: dict) -> bool:
+    """True when the manifest names this checkout and it must not be deleted.
+
+    `[exceptions].checkouts` and each `[exceptions].local_only` `repo` are the
+    named set. Children of `checkout_root` are canonical via `canonical_checkout`.
+    """
+    try:
+        resolved = clone.resolve()
+    except OSError:
+        return False
     raw = (m.get("exceptions") or {}).get("checkouts") or []
-    return clone.resolve() in {hygiene.expand(str(x)) for x in raw}
+    named = {hygiene.expand(str(x)) for x in raw}
+    named |= _local_only_repos(m)
+    return resolved in named
+
+
+def _mark_named(item: Item) -> None:
+    """A manifest-named repo is protected, including under --include-unmerged."""
+    item.class_ = "protected"
+    item.action = "keep-protected"
+    item.reason = "named in machine.toml"
+    item.git_merged = False
+    item.delete_branch = False
 
 
 def worktree_entries(clone: Path) -> list[dict]:
@@ -459,8 +493,9 @@ def classify_repo(clone: Path, m: dict, *, now: float, window: float,
         )
         if item is not None:
             items.append(item)
-    if canonical_checkout(clone, m) or excepted_checkout(clone, m):
+    if canonical_checkout(clone, m):
         return items
+    named = excepted_checkout(clone, m)
     rev = "HEAD" if not head_name or head_name == "HEAD" else head_name
     clone_item = _make_item(
         repo=repo, kind="clone", path=str(clone.resolve()), clone=clone,
@@ -495,6 +530,8 @@ def classify_repo(clone: Path, m: dict, *, now: float, window: float,
     if held and clone_item.action == "would-delete":
         clone_item.action = "keep"
         clone_item.reason = "holds work that stays"
+    if named:
+        _mark_named(clone_item)
     clone_item.extra_worktrees = linked
     items.append(clone_item)
     return items
@@ -735,13 +772,20 @@ def _archive_item(item: Item, day_dir: Path) -> None:
                 _archive_dirty(extra, day_dir / f"{_safe(item.repo)}-{_safe(extra.name)}-{short}")
 
 
+def _retires_remote(item: Item) -> bool:
+    """Merged and superseded branches leave the remotes after the bundle verifies."""
+    if not item.branch or item.branch in DEFAULT_NAMES:
+        return False
+    return item.git_merged or item.class_ == "superseded"
+
+
 def apply_item(item: Item, *, day_dir: Path, trash: Path,
                remote_delete) -> None:
     if item.action != "would-delete":
         return
     try:
         _archive_item(item, day_dir)
-        if item.git_merged and item.branch:
+        if _retires_remote(item):
             err = remote_delete(item.clone, item.branch)
             if err:
                 raise SweepError(err)
@@ -799,11 +843,63 @@ class SweepResult:
         return json.dumps(payload, indent=2) + "\n"
 
 
+def selector_matches(item: Item, token: str) -> bool:
+    """True when `token` is this item's branch name or its path."""
+    text = token.strip()
+    if text.endswith("/") and len(text) > 1:
+        text = text[:-1]
+    if not text:
+        return False
+    if item.branch and text.removeprefix("refs/heads/") == item.branch:
+        return True
+    if text == item.path:
+        return True
+    if item.kind == "branch":
+        return False
+    if "/" not in text and "\\" not in text and Path(item.path).name == text:
+        return True
+    try:
+        wanted = hygiene.expand(text)
+    except OSError:
+        return False
+    try:
+        if Path(item.path).resolve() == wanted:
+            return True
+    except OSError:
+        pass
+    if item.worktree is not None:
+        try:
+            return item.worktree.resolve() == wanted
+        except OSError:
+            return False
+    return False
+
+
+def item_selected(item: Item, only: list[str], exclude: list[str]) -> bool:
+    """`--exclude` wins. Empty `--only` leaves every item that is not excluded."""
+    if only and not any(selector_matches(item, token) for token in only):
+        return False
+    if any(selector_matches(item, token) for token in exclude):
+        return False
+    return True
+
+
+def _selectors(values: list[str] | None) -> list[str]:
+    return [token.strip() for token in (values or []) if token and token.strip()]
+
+
 def sweep(m: dict, *, older_than: str = "7d", apply: bool = False,
           include_unmerged: bool = False, now: float | None = None,
           trash_dir: Path | None = None, record_path: Path | None = None,
-          open_pr_query=None, remote_delete=None) -> SweepResult:
-    """Classify, and when `apply` is set, retire eligible items. Dry run by default."""
+          open_pr_query=None, remote_delete=None,
+          only: list[str] | None = None, exclude: list[str] | None = None) -> SweepResult:
+    """Classify, and when `apply` is set, retire eligible items. Dry run by default.
+
+    `only` and `exclude` are paths or branch names. They limit the rows in a
+    dry run and the items `--apply` retires. A token in both lists excludes.
+    """
+    only_sel = _selectors(only)
+    exclude_sel = _selectors(exclude)
     window = parse_older_than(older_than)
     now = time.time() if now is None else now
     trash = trash_dir or (Path.home() / ".Trash")
@@ -824,6 +920,8 @@ def sweep(m: dict, *, older_than: str = "7d", apply: bool = False,
             include_unmerged=include_unmerged,
         ))
     items.sort(key=lambda item: (item.repo, {"worktree": 0, "branch": 1, "clone": 2}.get(item.kind, 9), item.path))
+    if only_sel or exclude_sel:
+        items = [item for item in items if item_selected(item, only_sel, exclude_sel)]
     if apply:
         archive = hygiene.expand(str((m.get("paths") or {}).get("archive") or ""))
         if not str((m.get("paths") or {}).get("archive") or ""):
@@ -846,6 +944,8 @@ def sweep(m: dict, *, older_than: str = "7d", apply: bool = False,
             "older_than": older_than,
             "apply": apply,
             "include_unmerged": include_unmerged,
+            "only": only_sel,
+            "exclude": exclude_sel,
             "exit": exit_code,
             "owners": owners,
             "guru": guru,
