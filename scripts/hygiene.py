@@ -973,6 +973,7 @@ def sweep_cmd(m: dict, args: argparse.Namespace) -> int:
             m, older_than=args.older_than, apply=args.apply,
             include_unmerged=args.include_unmerged, record_path=record,
             trash_dir=Path.home() / ".Trash",
+            only=list(args.only or []), exclude=list(args.exclude or []),
         )
     except hygiene_sweep.SweepError as exc:
         print(f"hygiene sweep: {exc}", file=sys.stderr)
@@ -1026,6 +1027,10 @@ def main(argv: list[str]) -> int:
                          help="retire merged, superseded and eligible misplaced items")
     sweep_p.add_argument("--include-unmerged", action="store_true",
                          help="also retire unmerged items (still archives first)")
+    sweep_p.add_argument("--only", action="append", default=None, metavar="PATH_OR_BRANCH",
+                         help="limit the rows and --apply to this path or branch (repeatable)")
+    sweep_p.add_argument("--exclude", action="append", default=None, metavar="PATH_OR_BRANCH",
+                         help="omit this path or branch from the rows and from --apply (repeatable)")
     sweep_p.add_argument("--json", action="store_true")
     sub.add_parser("selftest")
     args = parser.parse_args(argv)

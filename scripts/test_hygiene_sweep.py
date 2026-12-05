@@ -5,7 +5,9 @@ One temporary repo carries every class the command has to tell apart:
 merged (ancestor and patch-equivalent), superseded, unmerged (owner prefix and
 none), dirty, open pull request, misplaced, recent (file mtime and commit),
 protected, and an extra clone under `<checkout>/.wt`. The canonical checkout
-and the default branch stay. `hygiene.py selftest` calls `fixture_failures`.
+and the default branch stay. A repo named in `exceptions.checkouts` or
+`exceptions.local_only` is protected. `--only` and `--exclude` limit the rows.
+`hygiene.py selftest` calls `fixture_failures`.
 """
 
 from __future__ import annotations
@@ -96,10 +98,11 @@ def fixture_failures() -> list[str]:
         if not cond:
             fails.append(f"{name}: {detail}" if detail else name)
 
-    try:
-        _exercise(expect)
-    except Exception as exc:  # noqa: BLE001 - one fixture failure should name itself
-        fails.append(f"fixture raised {type(exc).__name__}: {exc}")
+    for exercise in (_exercise, _exercise_only_apply):
+        try:
+            exercise(expect)
+        except Exception as exc:  # noqa: BLE001 - one fixture failure should name itself
+            fails.append(f"{exercise.__name__} raised {type(exc).__name__}: {exc}")
     return fails
 
 
@@ -191,20 +194,55 @@ def _exercise(expect) -> None:
         _commit(extra, "copy", old_s)
         _utime_tree(extra, old)
 
+        site = root / "code" / "agent-plugins-site"
+        _init(site)
+        (site / "site.txt").write_text("site\n")
+        _commit(site, "site", old_s)
+        _utime_tree(site, old)
+        named = root / "external" / "kept-checkout"
+        _init(named)
+        (named / "kept.txt").write_text("named\n")
+        _commit(named, "named", old_s)
+        _utime_tree(named, old)
+        stray_clone = root / "code" / "stray-clone"
+        _init(stray_clone)
+        (stray_clone / "a.txt").write_text("stray-clone\n")
+        _commit(stray_clone, "stray-clone", old_s)
+        _utime_tree(stray_clone, old)
+
         manifest = {
             "paths": {
                 "checkout_root": str(checkout),
                 "worktree_root": str(wt_root),
                 "archive": str(archive),
             },
-            "scan": {"roots": [str(checkout), str(wt_root)], "depth": 4},
-            "exceptions": {"worktrees": [], "worktree_roots": [], "checkouts": []},
+            "scan": {
+                "roots": [str(checkout), str(wt_root), str(root / "code"), str(root / "external")],
+                "depth": 4,
+            },
+            "exceptions": {
+                "worktrees": [],
+                "worktree_roots": [],
+                "checkouts": [str(named)],
+                "local_only": [{"repo": str(site)}],
+            },
             "protected": {"paths": [str(protected)], "branches": ["kept-name"]},
         }
         calls: list[str] = []
 
         def remote_delete(clone: Path, branch: str) -> None:
             calls.append(branch)
+            if branch == "old-super":
+                bundles = list((archive / "git-bundles").rglob("demo-old-super-*.bundle"))
+                verified = bool(bundles) and all(
+                    subprocess.run(
+                        ["git", "-C", str(repo), "bundle", "verify", str(bundle)],
+                        capture_output=True,
+                    ).returncode == 0
+                    for bundle in bundles
+                )
+                expect("superseded bundle verifies before remote delete", verified,
+                       str([bundle.name for bundle in bundles]))
             return None
 
         def query(_clone: Path) -> set[str]:
@@ -247,6 +285,33 @@ def _exercise(expect) -> None:
         check("protected", "protected", "keep-protected", "worktree")
         check("kept-name", "protected", "keep-protected", "branch")
         check("demo-copy", "merged", "would-delete", "clone")
+        check("agent-plugins-site", "protected", "keep-protected", "clone")
+        check("kept-checkout", "protected", "keep-protected", "clone")
+        check("stray-clone", "merged", "would-delete", "clone")
+        only_merged = hs.sweep(manifest, only=[str(wt_root / "demo" / "merged")], **common)
+        expect("only limits the dry run to that path",
+               [Path(row["path"]).name for row in only_merged.rows] == ["merged"],
+               str([row["path"] for row in only_merged.rows]))
+        expect("only a deletable row exits 0", only_merged.exit_code == 0, str(only_merged.exit_code))
+        only_branch = hs.sweep(manifest, only=["cherry-eq"], **common)
+        expect("only matches a branch name", [row["path"] for row in only_branch.rows] == ["cherry-eq"],
+               str(only_branch.rows))
+        ref_only = hs.sweep(manifest, only=["refs/heads/cherry-eq"], **common)
+        expect("only matches refs/heads", [row["path"] for row in ref_only.rows] == ["cherry-eq"])
+        folder_only = hs.sweep(manifest, only=["superseded"], **common)
+        expect("only matches a worktree directory name",
+               [Path(row["path"]).name for row in folder_only.rows] == ["superseded"],
+               str([row["path"] for row in folder_only.rows]))
+        excluded = hs.sweep(
+            manifest, exclude=[str(wt_root / "demo" / "merged"), "cherry-eq"], **common,
+        )
+        expect("exclude drops the path and the branch",
+               all(Path(row["path"]).name != "merged" and row["path"] != "cherry-eq" for row in excluded.rows))
+        expect("exclude keeps a sibling",
+               any(Path(row["path"]).name == "superseded" for row in excluded.rows))
+        both = hs.sweep(manifest, only=["cherry-eq", "old-super"], exclude=["old-super"], **common)
+        expect("exclude wins when both match", [row["path"] for row in both.rows] == ["cherry-eq"],
+               str([row["path"] for row in both.rows]))
         expect("dry-run exit asks Guru", dry.exit_code == 3, str(dry.exit_code))
         expect("dry-run lists the cursor owner", dry.owners == ["cursor"], str(dry.owners))
         expect("dry-run names the ownerless branch",
@@ -266,6 +331,9 @@ def _exercise(expect) -> None:
         expect("apply removed the misplaced worktree", not outside.exists())
         expect("apply kept the dirty misplaced worktree", messy.exists() and _ref(repo, "mess-topic"))
         expect("apply removed the extra clone", not extra.exists())
+        expect("apply removed the unnamed extra clone", not stray_clone.exists())
+        expect("apply kept the local-only repo", site.is_dir() and (site / "site.txt").exists())
+        expect("apply kept the named checkout", named.is_dir() and (named / "kept.txt").exists())
         expect("apply kept the canonical checkout", repo.is_dir() and (repo / "a.txt").exists())
         for folder in ("unmerged", "open-pr", "stray", "recent", "protected"):
             expect(f"apply kept {folder}", (wt_root / "demo" / folder).exists() or folder == "protected" and protected.exists())
@@ -275,9 +343,8 @@ def _exercise(expect) -> None:
         expect("apply kept the open PR branch", _ref(repo, "pr-head"))
         expect("apply kept the owner branch", _ref(repo, "cursor/still-open"))
         expect("apply kept main", _ref(repo, "main"))
-        expect("remote delete ran for merged branches",
-               {"old-merged", "cherry-eq", "dirty-merged"} <= set(calls), str(calls))
-        expect("remote delete skipped superseded", "old-super" not in calls, str(calls))
+        expect("remote delete ran for merged and superseded branches",
+               {"old-merged", "cherry-eq", "dirty-merged", "old-super"} <= set(calls), str(calls))
         bundles = list((archive / "git-bundles").rglob("*.bundle"))
         expect("bundles exist", len(bundles) >= 4, str(len(bundles)))
         verified = all(
@@ -310,6 +377,8 @@ def _exercise(expect) -> None:
                (wt_root / "demo" / "recent").exists() and protected.exists()
                and _ref(repo, "recent-commit") and _ref(repo, "kept-name"))
         expect("include kept the canonical checkout", repo.is_dir())
+        expect("include kept the local-only repo", site.is_dir())
+        expect("include kept the named checkout", named.is_dir())
         after = hs.sweep(manifest, **common)
         final = hs.sweep(manifest, apply=True, include_unmerged=True, **common)
         expect("second apply is a no-op",
@@ -317,6 +386,59 @@ def _exercise(expect) -> None:
                f"exit {final.exit_code} after={public(after.rows)} final={public(final.rows)}")
         expect("second apply deletes nothing new",
                (wt_root / "demo" / "open-pr").exists() and repo.is_dir())
+
+
+def _exercise_only_apply(expect) -> None:
+    """`--only` retires one worktree. `--exclude` leaves its neighbor in place."""
+    now = time.time()
+    old = now - OLD_DAYS * 86400
+    old_s = str(int(old))
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        repo = root / "checkouts" / "demo"
+        keep = root / "worktrees" / "demo" / "keep"
+        drop = root / "worktrees" / "demo" / "drop"
+        _init(repo)
+        (repo / "a.txt").write_text("base\n")
+        _commit(repo, "init", old_s)
+
+        def merged(branch: str, text: str) -> None:
+            _git(repo, "switch", "-c", branch)
+            (repo / "a.txt").write_text(text)
+            _commit(repo, branch, old_s)
+            _git(repo, "switch", "main")
+            _git(repo, "merge", "--ff-only", branch)
+
+        merged("old-keep", "keep\n")
+        merged("old-drop", "drop\n")
+        _git(repo, "worktree", "add", "-q", str(keep), "old-keep")
+        _git(repo, "worktree", "add", "-q", str(drop), "old-drop")
+        _utime_tree(keep, old)
+        _utime_tree(drop, old)
+        manifest = {
+            "paths": {
+                "checkout_root": str(root / "checkouts"),
+                "worktree_root": str(root / "worktrees"),
+                "archive": str(root / "archive"),
+            },
+            "scan": {"roots": [str(root / "checkouts")], "depth": 4},
+            "protected": {},
+        }
+        calls: list[str] = []
+        common = dict(
+            older_than="7d", now=now, trash_dir=root / "Trash",
+            open_pr_query=lambda _clone: set(),
+            remote_delete=lambda _clone, branch: calls.append(branch) or None,
+        )
+        applied = hs.sweep(manifest, apply=True, only=[str(drop)], **common)
+        expect("only apply exits clean", applied.exit_code == 0, str(applied.exit_code))
+        expect("only apply removed the selected worktree", not drop.exists())
+        expect("only apply kept the neighbor", keep.exists() and _ref(repo, "old-keep"))
+        expect("only apply deleted the selected branch", not _ref(repo, "old-drop"))
+        expect("only apply remote-deleted just that branch", calls == ["old-drop"], str(calls))
+        skipped = hs.sweep(manifest, apply=True, exclude=[str(keep)], **common)
+        expect("exclude apply kept the excluded worktree", keep.exists() and _ref(repo, "old-keep"))
+        expect("exclude apply deleted nothing", skipped.exit_code == 0 and keep.exists())
 
 
 class SweepTest(unittest.TestCase):
@@ -454,6 +576,17 @@ class SweepTest(unittest.TestCase):
                 self.assertEqual(saved["exit"], 0)
                 self.assertEqual(saved["older_than"], "7d")
                 self.assertFalse(saved["apply"])
+                self.assertEqual(saved["only"], [])
+                self.assertEqual(saved["exclude"], [])
+                with mock.patch("sys.stdout", io.StringIO()):
+                    filtered = hy.main([
+                        "sweep", "--json", "--only", "no-such", "--exclude", "other",
+                        "--only", "second",
+                    ])
+                self.assertEqual(filtered, 0)
+                saved = json.loads((home / ".agents" / "hygiene" / "sweep-last.json").read_text())
+                self.assertEqual(saved["only"], ["no-such", "second"])
+                self.assertEqual(saved["exclude"], ["other"])
                 err = io.StringIO()
                 with mock.patch("sys.stderr", err):
                     bad = hy.main(["sweep", "--older-than", "week"])
