@@ -135,7 +135,7 @@ class InstallTest(unittest.TestCase):
             for _ in range(2):
                 proc = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, check=False)
                 self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
-            for name in ("hygiene.py", "hygiene_map.py", "hygiene_mini.py"):
+            for name in ("hygiene.py", "hygiene_map.py", "hygiene_mini.py", "hygiene_sweep.py"):
                 self.assertEqual((bin_dir / name).read_bytes(), (HERE / name).read_bytes())
                 self.assertTrue(os.access(bin_dir / name, os.X_OK))
             backups = sorted(p.name for p in bin_dir.glob("hygiene.py.bak-*"))

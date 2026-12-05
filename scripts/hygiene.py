@@ -8,7 +8,8 @@ Commands:
   map       run the checks, rewrite the map page now and open it (--no-open)
   prune     remove only manifest [prune].paths entries past retention (needs --yes)
   render    regenerate the AGENTS.md block and the Cursor rule from the manifest
-  selftest  prove the helpers and the render path on temporary fixtures
+  sweep     classify old worktrees, branches and extra clones (dry run unless --apply)
+  selftest  prove the helpers, the render path and the sweep fixture
 
 Policy owner: ~/.agents/machine.toml
 Rules:        ~/.agents/HYGIENE.md
@@ -896,6 +897,15 @@ def selftest() -> int:
         expect("checkout exception suppresses external local-only finding",
                not any(f"{external_repo.resolve()}:" in item for item in local_status["items"]))
 
+    try:
+        import test_hygiene_sweep
+        sweep_fails = test_hygiene_sweep.fixture_failures()
+    except Exception as exc:  # noqa: BLE001 - selftest must report, not crash
+        sweep_fails = [f"{type(exc).__name__}: {exc}"]
+    expect("sweep fixture", not sweep_fails)
+    for name in sweep_fails:
+        expect(f"sweep {name}", False)
+
     print(f"selftest: {len(failures)} failure(s)")
     return 1 if failures else 0
 
@@ -954,6 +964,35 @@ def finish_map(job: dict | None, m: dict, rows: list[dict], force: bool = False)
         return None
 
 
+def sweep_cmd(m: dict, args: argparse.Namespace) -> int:
+    """Dry-run by default. Map refresh never changes the sweep exit code."""
+    import hygiene_sweep
+    record = Path.home() / ".agents" / "hygiene" / "sweep-last.json"
+    try:
+        result = hygiene_sweep.sweep(
+            m, older_than=args.older_than, apply=args.apply,
+            include_unmerged=args.include_unmerged, record_path=record,
+            trash_dir=Path.home() / ".Trash",
+        )
+    except hygiene_sweep.SweepError as exc:
+        print(f"hygiene sweep: {exc}", file=sys.stderr)
+        return 1
+    sys.stdout.write(result.json_text() if args.json else result.plain())
+    sys.stdout.flush()
+    if result.owners:
+        print("hygiene sweep: unmerged owner(s): " + ", ".join(result.owners), file=sys.stderr)
+    for line in result.guru:
+        print(f"hygiene sweep: guru needed: {line}", file=sys.stderr)
+    try:
+        job = start_map(m)
+        report = run_checks(m) if job is not None else None
+        if job is not None and report is not None:
+            finish_map(job, m, report.rows, force=True)
+    except Exception as exc:  # noqa: BLE001 - map failure stays off the sweep result
+        map_warn(f"{type(exc).__name__}: {exc}")
+    return result.exit_code
+
+
 def open_map(path: Path) -> None:
     if sys.platform != "darwin":
         print(f"hygiene: map at {path} (open it in a browser)", file=sys.stderr)
@@ -980,6 +1019,14 @@ def main(argv: list[str]) -> int:
     prune_p = sub.add_parser("prune", help="remove manifest-disposable paths")
     prune_p.add_argument("--yes", action="store_true")
     sub.add_parser("render", help="regenerate instruction block and Cursor rule")
+    sweep_p = sub.add_parser("sweep", help="classify old worktrees, branches and extra clones")
+    sweep_p.add_argument("--older-than", default="7d",
+                         help="keep anything newer than this (7d, 12h, 30m, or a number of days)")
+    sweep_p.add_argument("--apply", action="store_true",
+                         help="retire merged, superseded and eligible misplaced items")
+    sweep_p.add_argument("--include-unmerged", action="store_true",
+                         help="also retire unmerged items (still archives first)")
+    sweep_p.add_argument("--json", action="store_true")
     sub.add_parser("selftest")
     args = parser.parse_args(argv)
 
@@ -990,6 +1037,8 @@ def main(argv: list[str]) -> int:
         return render(m)
     if args.cmd == "prune":
         return prune(m, args.yes)
+    if args.cmd == "sweep":
+        return sweep_cmd(m, args)
     if args.cmd == "map":
         job = start_map(m)
         report = run_checks(m)
