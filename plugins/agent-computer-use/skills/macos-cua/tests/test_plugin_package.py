@@ -107,13 +107,7 @@ class PluginPackageTests(unittest.TestCase):
 
     def test_skill_orders_ax_first_then_fallback(self):
         skill = (PLUGIN_ROOT / "skills/macos-cua/SKILL.md").read_text()
-        fast = (
-            PLUGIN_ROOT / "skills/macos-cua/references/fast-workflow.md"
-        ).read_text()
-        architecture = (
-            PLUGIN_ROOT / "skills/macos-cua/references/architecture.md"
-        ).read_text()
-        # Thin SKILL: critical path + bans + load map only (SkillReducer).
+        # Ablation winner C: SKILL.md router + principles; no agent-facing reference markdown.
         self.assertIn("## Critical path", skill)
         self.assertIn("## Hard bans", skill)
         self.assertIn("## Load map", skill)
@@ -121,28 +115,20 @@ class PluginPackageTests(unittest.TestCase):
         self.assertIn("Encode friction", skill)
         self.assertIn("Clear", skill)
         self.assertIn("All Clear", skill)
-        self.assertIn("references/fast-workflow.md", skill)
-        self.assertIn("references/architecture.md", skill)
+        self.assertIn("scripts/fast_path.py", skill)
+        self.assertIn("scripts/jev_act.py", skill)
+        self.assertIn("references/entry-contract.json", skill)
+        self.assertTrue(
+            (PLUGIN_ROOT / "skills/macos-cua/references/entry-contract.json").is_file()
+        )
+        self.assertFalse(
+            any((PLUGIN_ROOT / "skills/macos-cua/references").glob("*.md"))
+        )
         self.assertNotIn("## Architecture boundary", skill)
         self.assertNotIn("## Fast workflow", skill)
-        # Moved detail lives in references.
-        self.assertIn("Best first, then fallback", fast)
-        self.assertIn("Two wall clocks", fast)
-        self.assertIn("fails the old trace", fast)
-        self.assertIn("ax_timeout", fast)
-        self.assertLess(fast.find("Best first"), fast.find("Fallback, in order"))
-        self.assertIn("CUAService", architecture)
-        troubleshooting = (
-            PLUGIN_ROOT / "skills/macos-cua/references/troubleshooting.md"
-        ).read_text()
-        self.assertIn("Current-tree first", troubleshooting)
-        self.assertNotIn("refresh only on miss", troubleshooting)
-        self.assertIn("Last resort after AX miss", troubleshooting)
         self.assertNotIn("preflight:true", skill)
         self.assertNotIn("likeminded.md", skill)
-        self.assertNotIn("one compact `state`", skill)
         self.assertNotIn("start_session → `state` / `act` / `verify`", skill)
-        self.assertNotIn("one compact `state`", troubleshooting)
         agents = (PLUGIN_ROOT / "AGENTS.md").read_text()
         self.assertNotIn("one compact `state`", agents)
         self.assertNotIn("Two wall clocks", agents)

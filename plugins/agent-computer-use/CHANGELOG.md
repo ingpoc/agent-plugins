@@ -1,3 +1,8 @@
+## 0.2.167
+
+### Changed
+- skill-refine ablation (offline fixtures): pre-registered prune rule selected **C** (SKILL.md router). Removed agent-facing `references/*.md`; kept `entry-contract.json` and principles. Package tests assert the thin router.
+
 ## 0.2.166
 
 - Cursor dismiss after a reply no longer blocks the next typed turn: CUA connect/recovery runs off the response path (fixes CI turn-reply timeouts when CUAService is absent).
