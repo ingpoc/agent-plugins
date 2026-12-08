@@ -13,12 +13,12 @@ Portable [Agent Plugin](https://agent-plugins.org/specification). Install: [`AGE
 **Install.**
 
 1. Install the `comet-control` plugin from this repository's marketplace.
-2. Load the extension once. In Comet, open `chrome://extensions`, turn on Developer mode, click **Load unpacked**, and pick `plugin/comet_control/extension` inside the installed plugin. [`references/extension-install.md`](skills/comet-control/references/extension-install.md) has the agent-driven version.
+2. Load the extension once. In Comet, open `chrome://extensions`, turn on Developer mode, click **Load unpacked**, and pick `plugin/comet_control/extension` inside the installed plugin. `skills/comet-control/SKILL.md` has the agent-driven version.
 3. From this directory, run `./scripts/ensure-broker.sh start` and then `./scripts/ensure-broker.sh probe --json`. The probe must report `success: true`, `runtime_verified: true`, and `extension_connected: true`.
 
 **Configuration.** Nothing is required. Runtime state lives under the plugin's `run/` directory, or under `~/.agents/plugins/comet-control` when it is installed there. `COMET_CONTROL_BRIDGE_SOCKET` overrides the broker socket path.
 
-**Network endpoints, permissions and credentials.** The broker listens only on a Unix socket and on `ws://127.0.0.1:38927` for the extension. It calls no remote endpoint. The extension requests `debugger`, `tabs`, `scripting`, `webNavigation`, `history`, `downloads`, `clipboardRead`/`clipboardWrite` and `<all_urls>`, because it must drive whatever site the agent leases. It acts only in the leased window. The plugin stores no credentials. The optional secure-copy flow ([`references/secure-copy-keychain.md`](skills/comet-control/references/secure-copy-keychain.md)) reads a named macOS Keychain item at run time and never prints it.
+**Network endpoints, permissions and credentials.** The broker listens only on a Unix socket and on `ws://127.0.0.1:38927` for the extension. It calls no remote endpoint. The extension requests `debugger`, `tabs`, `scripting`, `webNavigation`, `history`, `downloads`, `clipboardRead`/`clipboardWrite` and `<all_urls>`, because it must drive whatever site the agent leases. It acts only in the leased window. The plugin stores no credentials. The optional secure-copy flow (`skills/comet-control/SKILL.md`) reads a named macOS Keychain item at run time and never prints it.
 
 **Testing.** From this directory: `python3 -B -m unittest discover -s plugin/comet_control/tests -q` and `./skills/comet-control/scripts/validate.sh --strict`. For a live check, see the reviewer steps in the repository's `docs/marketplace-submission.md`.
 
@@ -42,7 +42,7 @@ Evidence, not a score: `plugin/comet_control/tests/test_dashboard_interactions.p
 
 ### Robustness
 
-Evidence: lease token private to one process; SPA remount recovery in `skills/comet-control/references/optimize.md`; broker fails closed unless the logged-in Comet runtime is connected. First install / reload of the unpacked extension is owned by `skills/comet-control/references/extension-install.md` (Agent Computer Use on `chrome://extensions`, then probe + smoke).
+Evidence: lease token private to one process; SPA remount recovery in `skills/comet-control/SKILL.md`; broker fails closed unless the logged-in Comet runtime is connected. First install / reload of the unpacked extension is owned by `skills/comet-control/SKILL.md` (Agent Computer Use on `chrome://extensions`, then probe + smoke).
 
 ### Context efficiency
 

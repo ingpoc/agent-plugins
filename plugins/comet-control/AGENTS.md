@@ -8,7 +8,7 @@ Collection routing: repo-root `AGENTS.md`. Client load path: [compatible-clients
 
 1. Requires Comet.app. Never load the extension in Google Chrome.
 2. First load / reload: follow
-   [`skills/comet-control/references/extension-install.md`](skills/comet-control/references/extension-install.md)
+   [`skills/comet-control/SKILL.md`](`skills/comet-control/SKILL.md`)
    with **agent-computer-use** (`macos-cua`) — Load unpacked from
    `plugin/comet_control/extension`, then probe + smoke-validate.
 3. Probe gate (also in that reference): from this directory,
