@@ -149,8 +149,9 @@ class SkillLayoutTests(unittest.TestCase):
                 self.assertLess(int(match.group(1)), 2, path)
 
     def test_shape_tool_lookup_uses_skill_refine_install(self):
-        tool=Path(os.environ.get('SKILL_SHAPE_PATH', Path.home()/'.agents/skills/skill-refine/scripts/skill_shape.py'))
-        if not tool.exists(): self.skipTest('skill_shape.py unavailable')
+        default = ROOT.parent.parent.parent / 'skill-refine/skills/skill-refine/scripts/skill_shape.py'
+        tool = Path(os.environ['SKILL_SHAPE_PATH']) if os.environ.get('SKILL_SHAPE_PATH') else default
+        self.assertTrue(tool.is_file(), f'skill_shape.py missing at {tool}')
         p=subprocess.run([sys.executable,str(tool),'--strict',str(ROOT)],capture_output=True,text=True)
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
 

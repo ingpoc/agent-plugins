@@ -1183,16 +1183,15 @@ def install_local():
     with (HERE / "plugin.json").open() as manifest:
         version = json.load(manifest)["version"]
     plugin_sha, _ = _install_tree_digest(HERE)
-    skill_source = HERE / "skills/batched-change-list"
-    skill_sha, _ = _install_tree_digest(skill_source)
     home = Path.home()
     destinations = [
         (HERE, home / ".agents/plugins/batched-change-list", plugin_sha),
-        (skill_source, home / ".agents/skills/batched-change-list", skill_sha),
         *((HERE, home / f".{client}/plugins/cache/ingpoc-agent-plugins/batched-change-list/{ref}", plugin_sha)
           for client in ("cursor", "codex") for ref in (version, revision)),
     ]
     print(f"bcl install-local: revision {revision}")
+    # Plugins are the only source. Do not recreate ~/.agents/skills/batched-change-list.
+    print("  skip ~/.agents/skills/batched-change-list — load the plugin; see plugins/batched-change-list/AGENTS.md")
     for source, destination, source_sha in destinations:
         if destination.is_dir() and not destination.is_symlink() and _install_tree_digest(destination)[0] == source_sha:
             print(f"  {destination} already matches")

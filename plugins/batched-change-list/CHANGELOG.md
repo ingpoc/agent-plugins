@@ -1,3 +1,7 @@
+## 0.2.1
+
+- `bcl install-local` no longer recreates `~/.agents/skills/batched-change-list`. Plugins are the only source; the command prints a pointer to `plugins/batched-change-list/AGENTS.md`.
+
 ## 0.2.0
 
 - Agent operating text is `SKILL.md`. Per-step references are gone. `principles.md` is the skill-refine editor file (template base plus five BCL lines) and `SKILL.md` links it once. Thresholds stay in `workflow_definition.json`. The Plan row defers dependents before `bcl plan`, and `scripts/check.py` rejects a returned `plan-fix.md`, a deferral that follows `bcl plan`, and a negated `bcl plan` / `bcl job` / `bcl fix` substring.

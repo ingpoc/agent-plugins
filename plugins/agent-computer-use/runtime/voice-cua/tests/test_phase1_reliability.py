@@ -358,29 +358,54 @@ class GAEventTests(unittest.TestCase):
 
 
 class ToolListAckTests(unittest.TestCase):
+    """Tool-list ack must gate response.create without wall-clock races.
+
+    Root cause of the CI flake: a 0.02s Event.wait timeout raced the main
+    thread's poll/assert under load, so response.create appeared before
+    assertNotIn. Drive ack wait with a controllable Event instead of sleeps.
+    """
+
     def _run_comet_begin(self, *, acknowledge: bool) -> tuple[LiveSession, list[str]]:
         session = make_session()
         logged: list[str] = []
         session._wait_for_responses_idle = Mock(return_value=True)
-        timeout = 2.0 if acknowledge else 0.02
+        update_seen = threading.Event()
+        create_seen = threading.Event()
+        release_wait = threading.Event()
+        original_send = session.ws.send
+
+        def tracking_send(raw: str) -> None:
+            original_send(raw)
+            event_type = json.loads(raw).get("type")
+            if event_type == "session.update":
+                update_seen.set()
+            elif event_type == "response.create":
+                create_seen.set()
+
+        session.ws.send = tracking_send  # type: ignore[method-assign]
+
+        def controlled_wait(timeout=None):
+            # Block until the test releases; then return True only when acknowledged.
+            self.assertTrue(release_wait.wait(5), "ack wait was never released")
+            if acknowledge:
+                return True
+            return False
+
         with patch("voice_cua.live_session.dispatch", return_value={"ok": True}), \
                 patch("voice_cua.live_session.comet_is_active", return_value=True), \
                 patch("voice_cua.live_session.plugin_island.tool_started"), \
                 patch("voice_cua.live_session.plugin_island.tool_finished"), \
                 patch("voice_cua.live_session.log_event",
                       side_effect=lambda event, **_: logged.append(event)), \
-                patch("voice_cua.live_session.TOOLS_UPDATE_ACK_TIMEOUT", timeout):
+                patch.object(session._tools_update_ack, "wait", side_effect=controlled_wait):
             session._run_tool("call_1", "comet_begin", "{}")
-            deadline = time.monotonic() + 1
-            while "session.update" not in event_types(session) and time.monotonic() < deadline:
-                time.sleep(0.005)
+            self.assertTrue(update_seen.wait(5), "session.update never sent")
             self.assertIn("session.update", event_types(session))
             self.assertNotIn("response.create", event_types(session))
             if acknowledge:
                 feed(session, {"type": "session.updated"})
-            deadline = time.monotonic() + 1
-            while "response.create" not in event_types(session) and time.monotonic() < deadline:
-                time.sleep(0.005)
+            release_wait.set()
+            self.assertTrue(create_seen.wait(5), "response.create never sent")
         return session, logged
 
     def test_tool_continuation_waits_for_tool_list_ack(self) -> None:
