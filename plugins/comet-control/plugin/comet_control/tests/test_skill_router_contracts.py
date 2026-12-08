@@ -23,8 +23,8 @@ class SkillRouterContractTests(unittest.TestCase):
 
     def test_no_agent_facing_reference_markdown(self):
         refs = SKILL / "references"
-        self.assertTrue(refs.is_dir())
-        self.assertEqual(list(refs.glob("*.md")), [])
+        self.assertTrue(refs.is_dir(), "keep an empty references/ (.gitkeep) after ablation C")
+        self.assertEqual([p.name for p in refs.glob("*.md")], [])
 
     def test_versions_aligned(self):
         version = json.loads(PLUGIN_JSON.read_text())["version"]
