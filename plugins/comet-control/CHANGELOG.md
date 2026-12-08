@@ -2,6 +2,11 @@
 
 Built from commit history (`git log -- plugins/comet-control`). Dates are commit dates.
 
+## 0.1.26
+
+### Changed
+- skill-refine ablation (offline fixtures): pre-registered prune rule selected **C** (SKILL.md router). Removed agent-facing `references/*.md`; kept principles. Router contracts tested.
+
 ## 0.1.25
 
 - Compact the Comet Control skill router while preserving its procedures; state the installed runtime root and explicit two-observe limit.
