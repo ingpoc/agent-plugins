@@ -80,4 +80,3 @@ Leak audit: **clean**. Probe is authoritative; judge disagreements kept only if 
 ## Model
 
 Replicates: `grok-4.7-build-fast`. Judge: `composer-2.5`.
-
