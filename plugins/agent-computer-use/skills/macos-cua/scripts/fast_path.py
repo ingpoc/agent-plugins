@@ -495,9 +495,10 @@ def lint_source(skill: Path | None = None) -> list[dict[str, Any]]:
         "in-place retitled controls resolve without a named-app helper",
     )
     skill_md = (root / "SKILL.md").read_text()
-    fast_workflow = (root / "references" / "fast-workflow.md").read_text()
-    architecture = (root / "references" / "architecture.md").read_text()
-    agent_docs = skill_md + "\n" + fast_workflow + "\n" + architecture
+    # Ablation winner C: agent operating text is SKILL.md (+ principles). Ownership
+    # claims that lived in references/*.md are enforced against code below.
+    agent_docs = skill_md
+    backend = (scripts / "compact_backend.py").read_text()
     mcp = "\n".join(
         (scripts / name).read_text()
         for name in (
@@ -556,12 +557,15 @@ def lint_source(skill: Path | None = None) -> list[dict[str, Any]]:
     )
     add(
         "skill preserves MCP and native-engine ownership",
-        "MCP follows stable `2026-07-28`" in architecture
-        and "Keep the model surface at `state` + `act`" in architecture
-        and "one native `execute_plan` RPC" in architecture
-        and "only completion gate" in architecture
-        and "`NSWorkspace` plus `FileManager` validation" in architecture
-        and "`compact_mcp.py` owns the canonical MCP input/output schema" in architecture,
+        'MODERN_VERSION = "2026-07-28"' in backend
+        and "state" in skill_md
+        and "act" in skill_md
+        and 'case "execute_plan"' in method_router
+        and "NSWorkspace.shared.open" in method_router
+        and "FileManager.default.fileExists" in method_router
+        and (scripts / "compact_mcp.py").is_file()
+        and '"name": "state"' in mcp
+        and '"name": "act"' in mcp,
         "protocol guidance must not invent tools or describe an unshipped native plan RPC as live",
     )
     add(
