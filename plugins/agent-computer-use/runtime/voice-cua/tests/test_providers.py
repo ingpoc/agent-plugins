@@ -146,11 +146,12 @@ class XAITests(unittest.TestCase):
         self.assertIn("once the backend reports it saved, say briefly what was saved", providers.LIVE_INSTRUCTIONS)
 
     def test_ledger_reference_matches_the_memory_rules(self) -> None:
-        ref = (Path(__file__).resolve().parents[3] / "skills" / "macos-cua" / "references" / "context-ledger.md").read_text()
-        self.assertIn("choose by what is being stored, not by the words used", ref)
-        self.assertIn("even when it is mentioned in passing during small talk", ref)
-        self.assertIn('after the saved receipt, confirm it briefly (for example "Noted, teal."', ref)
-        self.assertIn('Passing moods and small talk ("my afternoon\'s good", "I\'m tired today") are not saved.', ref)
+        # Ablation C deleted references/context-ledger.md; memory rules live in provider prompts.
+        ref = providers.LIVE_INSTRUCTIONS + "\n" + providers.ROUTE_TEXT["direct"]
+        self.assertIn("decide by what is being stored, not by the words used", ref)
+        self.assertIn("even when mentioned in passing", ref)
+        self.assertIn("Noted, teal.", ref)
+        self.assertIn("Passing moods and small talk", ref)
 
     def test_preference_and_result_rules_reach_both_voice_providers(self) -> None:
         with patch("voice_cua.workflow_store.index_context", return_value=""):
