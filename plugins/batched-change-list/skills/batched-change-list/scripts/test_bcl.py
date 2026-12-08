@@ -562,11 +562,10 @@ elif args[:2] != ['pr', 'edit']:
         self.git(checkout, "commit", "-qm", "fixture")
         home = self.root / "install-home"
         old_plugin = home / ".agents/plugins/batched-change-list"
-        old_skill = home / ".agents/skills/batched-change-list"
-        for old in (old_plugin, old_skill):
+        leftover_skill = home / ".agents/skills/batched-change-list"
+        for old in (old_plugin, leftover_skill):
             old.mkdir(parents=True)
             (old / "old-copy").write_text("remove")
-        skill_sha, skill_count = bcl_entrypoint._install_tree_digest(checkout / "skills/batched-change-list")
         version = json.loads((checkout / "plugin.json").read_text())["version"]
         revision = self.git(checkout, "rev-parse", "HEAD").stdout.strip()
         with patch.object(bcl_entrypoint, "HERE", checkout), patch.object(Path, "home", return_value=home), \
@@ -579,25 +578,39 @@ elif args[:2] != ['pr', 'edit']:
               for client in ("cursor", "codex") for ref in (version, revision)),
         ]
         skill_destination = home / ".agents/skills/batched-change-list"
-        self.assertIn(revision, receipt.getvalue())
-        self.assertEqual(receipt.getvalue().count(plugin_sha), len(plugin_destinations))
-        self.assertEqual(receipt.getvalue().count(skill_sha), 1)
-        self.assertEqual(receipt.getvalue().count(f"({plugin_count} files"), len(plugin_destinations))
-        self.assertEqual(receipt.getvalue().count(f"({skill_count} files"), 1)
+        out = receipt.getvalue()
+        self.assertIn(revision, out)
+        self.assertIn("skip ~/.agents/skills/batched-change-list", out)
+        self.assertIn("plugins/batched-change-list/AGENTS.md", out)
+        self.assertEqual(out.count(plugin_sha), len(plugin_destinations))
+        self.assertEqual(out.count(f"({plugin_count} files"), len(plugin_destinations))
         for destination in plugin_destinations:
             self.assertTrue((destination / "plugin.json").is_file())
             self.assertFalse((destination / "old-copy").exists())
             self.assertFalse(any(path.name == ".DS_Store" or path.suffix == ".pyc" or "__pycache__" in path.parts
                                  for path in destination.rglob("*")))
             self.assertEqual(bcl_entrypoint._install_tree_digest(destination), (plugin_sha, plugin_count))
-        self.assertTrue((skill_destination / "SKILL.md").is_file())
-        self.assertTrue((skill_destination / "scripts").is_dir())
-        self.assertFalse((skill_destination / "plugin.json").exists())
-        self.assertFalse((skill_destination / "skills").exists())
-        self.assertFalse((skill_destination / "old-copy").exists())
-        self.assertFalse(any(path.name == ".DS_Store" or path.suffix == ".pyc" or "__pycache__" in path.parts
-                             for path in skill_destination.rglob("*")))
-        self.assertEqual(bcl_entrypoint._install_tree_digest(skill_destination), (skill_sha, skill_count))
+        # Standalone skill copy is no longer installed; leftover dirs stay untouched.
+        self.assertTrue((skill_destination / "old-copy").is_file())
+        self.assertFalse((skill_destination / "SKILL.md").exists())
+        self.assertFalse((skill_destination / "scripts").exists())
+
+    def test_install_local_does_not_create_standalone_skill_dir(self):
+        checkout = self.root / "checkout"
+        shutil.copytree(PLUGIN, checkout)
+        self.git(checkout, "init", "-q")
+        self.git(checkout, "config", "user.email", "test@example.com")
+        self.git(checkout, "config", "user.name", "Test")
+        self.git(checkout, "add", ".")
+        self.git(checkout, "commit", "-qm", "fixture")
+        home = self.root / "install-home-empty"
+        home.mkdir()
+        with patch.object(bcl_entrypoint, "HERE", checkout), patch.object(Path, "home", return_value=home), \
+             patch.object(sys, "argv", [str(BCL), "install-local"]), contextlib.redirect_stdout(io.StringIO()) as receipt:
+            bcl_entrypoint.main()
+        skill_destination = home / ".agents/skills/batched-change-list"
+        self.assertFalse(skill_destination.exists(), receipt.getvalue())
+        self.assertTrue((home / ".agents/plugins/batched-change-list/plugin.json").is_file())
 
     def test_repo_id_uses_cursor_origin_over_github_mirror(self):
         self.git(self.home, "remote", "add", "origin", "https://origin.cursor.com/gurusharan/agent-plugins")

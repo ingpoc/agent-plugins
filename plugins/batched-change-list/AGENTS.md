@@ -10,6 +10,8 @@ Collection routing: repo-root `AGENTS.md`. Client load path: [compatible-clients
 
 Requires `python3` (standard library only). Nothing else to install or configure after the client loads the plugin.
 
+`bcl install-local` refreshes `~/.agents/plugins/batched-change-list` and the Cursor/Codex plugin caches. It does not copy into `~/.agents/skills/batched-change-list`; load this plugin folder instead.
+
 ## After the client has loaded this package
 
 1. Confirm the skill is listed: `batched-change-list`. If the client lists plugins but not their skills, its skill discovery is off; fix that in the client, not by copying this folder elsewhere.
