@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.45
+
+- Cache-hit rate per harness (`cache_read / total_input`) and soft per-job token budgets for labeled usage rows via `usage-efficiency`, MCP `observability_usage_efficiency`, and `GET /api/usage` `efficiency` (DO-30).
+
 ## 0.1.44
 
 - Automatic usage capture for Codex (Stop hook over recent session files) and Cursor (launcher fallback when `CURSOR_PLUGIN_ROOT` is unset).
