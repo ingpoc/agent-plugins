@@ -572,7 +572,8 @@ class CollectorTests(unittest.TestCase):
         home = self.tmp / 'home'
         home.mkdir()
         cfg = home / '.config/developer-observability/config.json'
-        env = {**os.environ, 'HOME': str(home)}
+        env = {**os.environ, 'HOME': str(home), 'DEVOBS_SKIP_LAUNCHCTL': '1',
+               'DEVELOPER_OBSERVABILITY_START_OTEL': '0'}
         env.pop('OBSERVABILITY_CONFIG', None)
         install = subprocess.run([sys.executable, str(ROOT / 'runtime/install.py'), '--skip-deps', '--config', str(cfg)],
                                  env=env, capture_output=True, text=True, check=False)

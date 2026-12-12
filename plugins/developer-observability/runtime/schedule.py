@@ -60,8 +60,17 @@ def write_plist(plugin_root: Path | None = None, home: Path | None = None,
 
 
 def load_agent(plist: Path, home: Path | None = None) -> None:
-    """Best-effort load for the current GUI session; tests may skip when launchctl is absent."""
-    if os.environ.get("DEVOBS_SKIP_LAUNCHCTL") == "1":
+    """Best-effort load for the current GUI session.
+
+    Never touches launchctl when HOME is a temp sandbox (CI leak) or when
+    DEVOBS_SKIP_LAUNCHCTL=1. See launchctl_guard.may_touch_launchctl.
+    """
+    try:
+        from launchctl_guard import may_touch_launchctl
+    except ImportError:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from launchctl_guard import may_touch_launchctl
+    if not may_touch_launchctl(home):
         return
     if not shutil.which("launchctl"):
         return

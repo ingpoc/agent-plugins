@@ -1001,8 +1001,12 @@ def _git_local_env_names():
 
 def test_environment(env=None):
     # Hook repository variables must not retarget fixture or SwiftPM Git commands.
-    return {key: value for key, value in (os.environ if env is None else env).items()
-            if key not in _git_local_env_names()}
+    # CI on the Mini has a real launchctl: never let test sandboxes bootstrap gui jobs.
+    out = {key: value for key, value in (os.environ if env is None else env).items()
+           if key not in _git_local_env_names()}
+    out["DEVOBS_SKIP_LAUNCHCTL"] = "1"
+    out.setdefault("DEVELOPER_OBSERVABILITY_START_OTEL", "0")
+    return out
 
 
 class Job(NamedTuple):  # not a dataclass: create_agent_plugin.py loads this file outside sys.modules
