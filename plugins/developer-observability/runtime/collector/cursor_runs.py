@@ -2,7 +2,9 @@
 
 Sources, all written by Cursor itself (nothing here is hand-entered by a caller):
   hook     Cursor runs `developer-observability cursor-hook` for sessionStart, stop and sessionEnd
-           (hooks/cursor-hooks.json). Rows carry model, model_id, status, duration and errors.
+           (hooks/cursor-hooks.json). On stop/sessionEnd the hook also upserts a `cursor_runs` row
+           (source=hook) so runs are automatic, not only hook_events. Official tokens are still
+           absent on hook-only rows — Cursor does not put usage on hooks.
   capture  `developer-observability cursor-capture --format json -- --trust -p --model <model> "prompt"` finds
            `agent` on PATH, runs it with `--output-format`, and keeps the terminal result envelope
            (usage, duration_ms, request_id) plus `agent --version` as cursor_version.
@@ -169,14 +171,22 @@ def _connect(path):
     return db
 
 
+_HOOK_RUN_NS = uuid.UUID('6b1c4f2e-9a70-4d1b-8c3e-2f5a7d9e1b40')
+
+
+def run_id_for_hook_session(session_id):
+    """Stable UUID so stop/sessionEnd re-fires replace the same cursor_runs row."""
+    return str(uuid.uuid5(_HOOK_RUN_NS, session_id))
+
+
 def record_run(path, run_id, source, summary, started_at=None, finished_at=None, labels=None, environ=None):
     run_id = str(uuid.UUID(run_id))
-    if source not in ('capture', 'ingest'):
+    if source not in ('capture', 'ingest', 'hook'):
         raise ValueError('unknown source')
     allowed = {'session_id', 'request_id', 'model_display', 'envelope', 'result_subtype', 'is_error', 'duration_ms',
                'duration_api_ms', 'usage', 'error_kind', 'error_message', 'invalid_lines', 'tool_calls',
                'process_exit_code', 'requested_model', 'elapsed_seconds', 'output_format', 'agent_version',
-               'available_models', 'kind', 'project', 'backlog_id'}
+               'available_models', 'kind', 'project', 'backlog_id', 'workspace'}
     summary = dict(summary)
     labels = labels or usage_labels.resolve(
         kind=summary.get('kind'), project=summary.get('project'), backlog_id=summary.get('backlog_id'),
@@ -187,10 +197,86 @@ def record_run(path, run_id, source, summary, started_at=None, finished_at=None,
     if set(summary) - allowed:
         raise ValueError('invalid cursor run fields')
     with _connect(path) as db:
+        # Prefer capture/ingest over a hook stub for the same run_id.
+        if source == 'hook':
+            existing = db.execute('SELECT source FROM cursor_runs WHERE run_id = ?', (run_id,)).fetchone()
+            if existing and existing[0] in ('capture', 'ingest'):
+                return run_id
+        if source in ('capture', 'ingest') and summary.get('session_id'):
+            # Drop automatic hook stubs once an official capture exists for the session.
+            db.execute(
+                "DELETE FROM cursor_runs WHERE session_id = ? AND source = 'hook'",
+                (summary['session_id'],),
+            )
         db.execute('INSERT OR REPLACE INTO cursor_runs (run_id, session_id, source, started_at, finished_at, summary) '
                    'VALUES (?, ?, ?, ?, ?, ?)', (run_id, summary.get('session_id'), source, started_at, finished_at,
                                                  json.dumps(summary, sort_keys=True, separators=(',', ':'))))
     return run_id
+
+
+def ensure_run_from_hook(path, row, at=None):
+    """Upsert a cursor_runs row from a stop/sessionEnd hook so runs are automatic."""
+    if not isinstance(row, dict):
+        return None
+    if row.get('event') not in ('stop', 'sessionEnd'):
+        return None
+    session_id = row.get('session_id')
+    if not session_id:
+        return None
+    with _connect(path) as db:
+        prior = db.execute(
+            "SELECT source FROM cursor_runs WHERE session_id = ? AND source IN ('capture', 'ingest') LIMIT 1",
+            (session_id,),
+        ).fetchone()
+        if prior:
+            return None
+    status = row.get('status')
+    summary = {
+        'session_id': session_id,
+        'envelope': False,
+        'is_error': status == 'error',
+        'duration_ms': row.get('duration_ms'),
+        'error_kind': row.get('error_kind'),
+        'error_message': row.get('error_message'),
+        'requested_model': row.get('model_id') or row.get('model'),
+        'agent_version': row.get('cursor_version'),
+        'kind': row.get('kind'),
+        'project': row.get('project'),
+        'backlog_id': row.get('backlog_id'),
+        'workspace': row.get('workspace'),
+    }
+    return record_run(
+        path, run_id_for_hook_session(session_id), 'hook', summary,
+        started_at=None, finished_at=at or _now(),
+    )
+
+
+def sync_hook_runs(path):
+    """Backfill cursor_runs from existing stop/sessionEnd hook events (real Mini data)."""
+    path = Path(path).expanduser()
+    if not path.is_file():
+        return {'status': 'not_captured', 'upserted': 0}
+    upserted = 0
+    with _connect(path) as db:
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if 'cursor_hook_events' not in tables:
+            return {'status': 'ok', 'upserted': 0}
+        rows = list(db.execute(
+            "SELECT session_id, event, at, payload FROM cursor_hook_events "
+            "WHERE event IN ('stop', 'sessionEnd') ORDER BY id"
+        ))
+    for session_id, event, at, payload in rows:
+        try:
+            body = json.loads(payload)
+        except ValueError:
+            continue
+        if not isinstance(body, dict):
+            continue
+        body.setdefault('event', event)
+        body.setdefault('session_id', session_id)
+        if ensure_run_from_hook(path, body, at=at):
+            upserted += 1
+    return {'status': 'ok', 'upserted': upserted}
 
 
 def hook_row(payload, environ=None):
@@ -233,9 +319,11 @@ def record_hook(path, payload, environ=None, at=None):
     row = hook_row(payload, environ)
     if row is None:
         return None
+    stamp = at or _now()
     with _connect(path) as db:
         db.execute('INSERT INTO cursor_hook_events (session_id, event, at, payload) VALUES (?, ?, ?, ?)',
-                   (row['session_id'], row['event'], at or _now(), json.dumps(row, sort_keys=True, separators=(',', ':'))))
+                   (row['session_id'], row['event'], stamp, json.dumps(row, sort_keys=True, separators=(',', ':'))))
+    ensure_run_from_hook(path, row, at=stamp)
     return row
 
 
@@ -249,7 +337,13 @@ def _instant(value):
 
 def _merge(session_id, runs, hooks):
     """One read-back row per session (or per run when Cursor gave no session id)."""
-    run = runs[-1] if runs else None
+    run = None
+    for candidate in reversed(runs):
+        if candidate[2] in ('capture', 'ingest'):
+            run = candidate
+            break
+    if run is None and runs:
+        run = runs[-1]
     summary = json.loads(run[5]) if run else {}
     start_hook = next((h for h in hooks if h['event'] == 'sessionStart'), None)
     end_hooks = [h for h in hooks if h['event'] in ('stop', 'sessionEnd')]
@@ -267,16 +361,21 @@ def _merge(session_id, runs, hooks):
     exit_code = summary.get('process_exit_code')
     hook_error = next((h for h in reversed(hooks) if h.get('error_kind')), None)
     error_kind = summary.get('error_kind') or (hook_error or {}).get('error_kind')
-    if run:
+    run_source = run[2] if run else None
+    if run and run_source in ('capture', 'ingest'):
         status = 'success' if exit_code == 0 and summary.get('envelope') and not summary.get('is_error') else 'error'
     elif last:
         status = {'completed': 'success', 'error': 'error', 'aborted': 'aborted'}.get(last.get('status'), last.get('status') or 'unknown')
+    elif run and run_source == 'hook':
+        status = 'error' if summary.get('is_error') or error_kind else 'success'
     else:
         status = 'unknown'
-    if summary.get('duration_ms') is not None:
+    if run_source in ('capture', 'ingest') and summary.get('duration_ms') is not None:
         wall_ms, wall_source = summary['duration_ms'], 'cli_result'
     elif last and last.get('duration_ms') is not None:
         wall_ms, wall_source = last['duration_ms'], 'hook'
+    elif run_source == 'hook' and summary.get('duration_ms') is not None:
+        wall_ms, wall_source = summary['duration_ms'], 'hook'
     elif summary.get('elapsed_seconds') is not None:
         wall_ms, wall_source = int(summary['elapsed_seconds'] * 1000), 'wrapper'
     elif start_hook and last and _instant(start_hook['at']) and _instant(last['at']):
@@ -490,10 +589,17 @@ def usage_main(argv=None):
     parser.add_argument('--client', choices=('cli', 'ide', 'unknown'))
     parser.add_argument('--database', default=DATABASE)
     parser.add_argument('--ingest', metavar='FILE', help='saved json/stream-json output ("-" for stdin)')
+    parser.add_argument('--sync-hooks', action='store_true',
+                        help='upsert cursor_runs from existing stop/sessionEnd hook events')
     parser.add_argument('--exit-code', type=int, default=None, help='exit status of the ingested run')
     parser.add_argument('--stderr-file', help='saved stderr of the ingested run, read for the error line only')
     parser.add_argument('--requested-model')
     args = parser.parse_args(argv)
+    if args.sync_hooks:
+        result = sync_hook_runs(args.database)
+        json.dump(result, sys.stdout, indent=2)
+        sys.stdout.write('\n')
+        return 0
     if args.ingest:
         handle = sys.stdin if args.ingest == '-' else open(args.ingest, encoding='utf-8', errors='replace')
         with handle:

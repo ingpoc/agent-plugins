@@ -2,9 +2,9 @@
 
 ## 0.1.44
 
-- Automatic usage capture for Codex (Stop hook over recent session files) and Cursor (launcher fallback when `CURSOR_PLUGIN_ROOT` is unset).
+- Automatic usage capture for Codex (Stop hook over recent session files) and Cursor (launcher fallback when `CURSOR_PLUGIN_ROOT` is unset; stop/sessionEnd also upserts `cursor_runs` with `source=hook`).
 - Restores Grok Build capture: durable `~/.grok/hooks/developer-observability-usage.json` plus StopCancelled/StopFailure; root cause of the 2 Dec stop was a one-shot `grok-usage sync` with plugin-only hooks that stopped writing while new sessions remained discoverable.
-- Grok Bot rows use product `grok-bot` with routine/job labels when bot sessions exist.
+- Grok Bot is not watched on the Mini. Bot usage is a bot-side feed: `grok-usage ingest-grokbot FILE.json` (schema `developer-observability.grokbot-usage.v1`); Guru wires the export after merge.
 - Every new usage record carries `kind`, `project`, and `backlog_id` (DO-19, DO-29).
 
 ## 0.1.43

@@ -297,30 +297,114 @@ def session_ids(root):
 
 
 def default_homes(home=None):
-    """Build sessions under GROK_HOME or ~/.grok. Bot sessions only when that directory exists.
+    """Grok Build sessions under GROK_HOME or ~/.grok only.
 
-    An explicit home is isolated from GROK_HOME and GROK_BOT_HOME.
+    Grok Bot is not on the Mini: do not watch ~/.grokbot or GROK_BOT_HOME.
+    Bot rows arrive only via `grok-usage ingest-grokbot` (bot-side export).
+    An explicit home is isolated from GROK_HOME.
     """
     root = Path(home or os.environ.get("HOME") or Path.home())
     if home is None and os.environ.get("GROK_HOME"):
         grok_home = Path(os.environ["GROK_HOME"])
     else:
         grok_home = root / ".grok"
-    homes = [(grok_home / "sessions", "grok-build")]
-    bot_roots = []
-    if home is None and os.environ.get("GROK_BOT_HOME"):
-        bot_roots.append(Path(os.environ["GROK_BOT_HOME"]))
-    bot_roots.append(root / ".grokbot")
-    seen = set()
-    for bot in bot_roots:
-        key = str(bot.expanduser())
-        if key in seen:
-            continue
-        seen.add(key)
-        sessions = bot.expanduser() / "sessions"
-        if sessions.is_dir():
-            homes.append((sessions, "grok-bot"))
-    return homes
+    return [(grok_home / "sessions", "grok-build")]
+
+
+GROKBOT_SCHEMA = "developer-observability.grokbot-usage.v1"
+_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_BOT_PART = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,47}$")
+
+
+def _grokbot_job_id(bot_id, routine_id, day):
+    raw = f"gb:{bot_id}:{routine_id}:{day}"
+    return _session_id(raw)
+
+
+def normalize_grokbot_export_row(row, environ=None):
+    """One per-bot / per-routine / per-day export row → a grok-bot job.
+
+    Bot app usage report is the only source. Transcripts have no tokens.
+    """
+    if not isinstance(row, dict):
+        raise ValueError("invalid grokbot export row")
+    schema = row.get("schema")
+    if schema not in (None, GROKBOT_SCHEMA):
+        raise ValueError("unsupported grokbot schema")
+    bot_id = row.get("bot_id")
+    routine_id = row.get("routine_id")
+    day = row.get("day")
+    if not (isinstance(bot_id, str) and _BOT_PART.fullmatch(bot_id)):
+        raise ValueError("invalid bot_id")
+    if not (isinstance(routine_id, str) and _BOT_PART.fullmatch(routine_id)):
+        raise ValueError("invalid routine_id")
+    if not (isinstance(day, str) and _DAY.fullmatch(day)):
+        raise ValueError("invalid day")
+    job_id = _grokbot_job_id(bot_id, routine_id, day)
+    if job_id is None:
+        raise ValueError("invalid grokbot job id")
+    kind = row.get("kind") if row.get("kind") in ("routine", "job") else "routine"
+    labels = _labels_for(
+        "grok-bot", environ=environ, kind=kind,
+        project=row.get("project"), backlog_id=row.get("backlog_id"),
+    )
+    tokens_raw = row.get("tokens") if isinstance(row.get("tokens"), dict) else row
+    # Accept either official grok-usage key names or the flattened export shape.
+    bucket = {
+        "inputTokens": tokens_raw.get("inputTokens", tokens_raw.get("input")),
+        "outputTokens": tokens_raw.get("outputTokens", tokens_raw.get("output")),
+        "cachedReadTokens": tokens_raw.get("cachedReadTokens", tokens_raw.get("cache_read", 0)),
+        "cacheCreationTokens": tokens_raw.get("cacheCreationTokens", tokens_raw.get("cache_write", 0)),
+        "totalTokens": tokens_raw.get("totalTokens", tokens_raw.get("total")),
+        "reasoningTokens": tokens_raw.get("reasoningTokens", tokens_raw.get("reasoning")),
+    }
+    tokens, source = tokens_from_bucket(bucket)
+    cost = NOT_REPORTED
+    ticks = NOT_REPORTED
+    cost_source = NOT_REPORTED
+    if "cost_usd" in row and type(row.get("cost_usd")) in (int, float) and not isinstance(row.get("cost_usd"), bool) and row["cost_usd"] >= 0:
+        cost, cost_source = row["cost_usd"], "official"
+    model = row.get("bot_name") or row.get("model") or "grok-bot"
+    if not isinstance(model, str) or not model.strip() or len(model) > 80:
+        model = "grok-bot"
+    return usage_labels.attach({
+        "job_id": job_id,
+        "product": "grok-bot",
+        "model": model.strip(),
+        "model_version": NOT_REPORTED,
+        "updated_at": f"{day}T00:00:00+00:00",
+        "tokens": tokens,
+        "tokens_source": source,
+        "cost": cost,
+        "cost_usd_ticks": ticks,
+        "cost_source": cost_source,
+        "rounds": [],
+        "rounds_source": NOT_REPORTED,
+        "bot_id": bot_id,
+        "routine_id": routine_id,
+        "day": day,
+        "feed": "grok-bot-app-export",
+        "routine_name": row.get("routine_name") if isinstance(row.get("routine_name"), str) else NOT_REPORTED,
+    }, labels)
+
+
+def ingest_grokbot_file(path, database, environ=None):
+    """Load a bot-side per-bot/per-routine/per-day JSON export into grok_jobs."""
+    payload = json.loads(Path(path).expanduser().read_text())
+    if isinstance(payload, dict) and isinstance(payload.get("rows"), list):
+        rows = payload["rows"]
+        if payload.get("schema") not in (None, GROKBOT_SCHEMA):
+            raise ValueError("unsupported grokbot schema")
+    elif isinstance(payload, list):
+        rows = payload
+    elif isinstance(payload, dict):
+        rows = [payload]
+    else:
+        raise ValueError("invalid grokbot export")
+    recorded = []
+    for row in rows:
+        recorded.append(record_job(database, normalize_grokbot_export_row(row, environ=environ)))
+    return recorded
 
 
 def grok_usage_cli(session_id, binary=None, timeout=15):
@@ -423,7 +507,11 @@ def _print(payload):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="developer-observability grok-usage")
-    parser.add_argument("command", nargs="?", choices=("sync", "show", "ingest", "hook", "capture"), default="sync")
+    parser.add_argument(
+        "command", nargs="?",
+        choices=("sync", "show", "ingest", "ingest-grokbot", "hook", "capture"),
+        default="sync",
+    )
     parser.add_argument("source", nargs="?")
     parser.add_argument("--database", default=None)
     parser.add_argument("--job", default=None)
@@ -451,6 +539,25 @@ def main(argv=None):
         except Exception:
             pass
         sys.stdout.write("{}\n")
+        return 0
+    if args.command == "ingest-grokbot":
+        if not args.source:
+            print("grok-usage ingest-grokbot FILE.json", file=sys.stderr)
+            return 2
+        environ = dict(os.environ)
+        if args.kind:
+            environ["OBSERVABILITY_TASK_KIND"] = args.kind
+        if args.project:
+            environ["OBSERVABILITY_PROJECT"] = args.project
+        if args.backlog_id:
+            environ["OBSERVABILITY_BACKLOG_ID"] = args.backlog_id
+        try:
+            recorded = ingest_grokbot_file(args.source, path, environ=environ)
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            print(f"grok-usage ingest-grokbot: {error}", file=sys.stderr)
+            return 2
+        _print({"status": "ok", "feed": "grok-bot-app-export", "count": len(recorded),
+                "per_job": recorded})
         return 0
     if args.command == "ingest":
         if not args.source:

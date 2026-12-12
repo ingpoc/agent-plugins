@@ -98,7 +98,23 @@ class StoreAndReadTests(unittest.TestCase):
         self.assertEqual((row['status'], row['error_kind'], row['tokens_source'], row['tokens_total']),
                          ('error', 'usage_limit', 'none', None))
         self.assertEqual((row['wall_ms'], row['wall_source']), (1200, 'hook'))
+        self.assertIn('hook', row['source'])
+        with __import__('sqlite3').connect(self.db) as db:
+            sources = [r[0] for r in db.execute('SELECT source FROM cursor_runs WHERE session_id = ?', (session,))]
+        self.assertEqual(sources, ['hook'])
         self.assertEqual(cursor_runs.read_runs(self.db, since='2026-11-26T00:00:00Z')['runs'], [])
+
+    def test_sync_hooks_upserts_runs_without_duplicating(self):
+        session = 'cccccccc-dddd-4eee-8fff-000000000001'
+        cursor_runs.record_hook(self.db, {'hook_event_name': 'sessionEnd', 'session_id': session,
+                                          'status': 'completed', 'duration_ms': 50}, environ={})
+        first = cursor_runs.sync_hook_runs(self.db)
+        second = cursor_runs.sync_hook_runs(self.db)
+        self.assertEqual(first['status'], 'ok')
+        self.assertEqual(second['status'], 'ok')
+        with __import__('sqlite3').connect(self.db) as db:
+            n = db.execute('SELECT COUNT(*) FROM cursor_runs WHERE session_id = ?', (session,)).fetchone()[0]
+        self.assertEqual(n, 1)
 
     def test_hook_entry_never_fails_and_prints_empty_json(self):
         out = io.StringIO()

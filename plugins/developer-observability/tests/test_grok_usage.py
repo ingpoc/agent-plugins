@@ -199,6 +199,7 @@ class RecordTests(unittest.TestCase):
             "inputTokens": 1, "outputTokens": 1, "totalTokens": 2, "prompt": "SECRET",
         }))
         (home / ".grok" / "sessions" / "not-a-session").mkdir()
+        # ~/.grokbot must not be watched on the Mini (Bot is a separate Linux box).
         bot = home / ".grokbot" / "sessions" / BOT
         bot.mkdir(parents=True)
         (bot / "summary.json").write_text("{}\n")
@@ -211,24 +212,33 @@ class RecordTests(unittest.TestCase):
             calls.append(session_id)
             if session_id == FAIL:
                 return None
-            if session_id == BOT:
-                return {"sessionId": BOT, "session": {
-                    "primaryModelId": "grok-bot",
-                    "inputTokens": 3, "cachedReadTokens": 0, "cacheCreationTokens": 0,
-                    "outputTokens": 1, "reasoningTokens": 0, "totalTokens": 4,
-                }}
             return ledger()
 
-        grok_usage.sync_homes(self.db, grok_usage.default_homes(home), runner)
-        self.assertEqual(sorted(calls), sorted([SID, BOT, FAIL]))
+        homes = grok_usage.default_homes(home)
+        self.assertEqual([product for _, product in homes], ["grok-build"])
+        grok_usage.sync_homes(self.db, homes, runner)
+        self.assertEqual(sorted(calls), sorted([SID, FAIL]))
+        self.assertNotIn(BOT, calls)
         rows = {job["job_id"]: job for job in grok_usage.read_jobs(self.db, limit=10)["per_job"]}
         self.assertEqual(rows[SID]["tokens"]["total"], 120)
-        self.assertEqual(rows[BOT]["product"], "grok-bot")
-        self.assertEqual(rows[BOT]["tokens"]["total"], 4)
         self.assertEqual(rows[FAIL]["product"], "grok-build")
         self.assertEqual(rows[FAIL]["tokens_source"], NR)
         self.assertNotIn("SECRET", Path(self.db).read_text(errors="ignore"))
-        self.assertEqual(len(rows), 3)
+        self.assertEqual(len(rows), 2)
+
+    def test_ingest_grokbot_export_is_fixture_only_feed(self):
+        fixture = ROOT / "tests" / "fixtures" / "grokbot-usage-day.json"
+        recorded = grok_usage.ingest_grokbot_file(fixture, self.db)
+        self.assertEqual(len(recorded), 1)
+        job = recorded[0]
+        self.assertEqual(job["product"], "grok-bot")
+        self.assertEqual(job["feed"], "grok-bot-app-export")
+        self.assertEqual(job["job_id"], "gb:demo-bot-1:morning-check:2026-12-12")
+        self.assertEqual(job["kind"], "routine")
+        self.assertEqual(job["tokens"]["total"], 130)
+        self.assertEqual(job["tokens_source"], "official")
+        rows = grok_usage.read_jobs(self.db, product="grok-bot")["per_job"]
+        self.assertEqual([r["job_id"] for r in rows], [job["job_id"]])
 
     def test_a_mismatched_ledger_does_not_invent_the_other_job(self):
         def runner(session_id):
