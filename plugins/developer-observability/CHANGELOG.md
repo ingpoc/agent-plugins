@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.43
+
+- Closing a finding requires a one-line fix or lesson (DO-31). Auto-recovery without one stays active/stale; `developer-observability close --finding KEY --lesson "..."` records the lesson. Existing findings are not backfilled.
+- Default project coverage includes brandgpt, hisab-pune, and aadhaarchain (Open Resource Network omitted). Known collect also scans those checkouts when present under `checkout_root`.
+
 ## 0.1.42
 
 - Daily no-LLM collect LaunchAgent is installed by `runtime/install.py` (`com.ingpoc.developer-observability.collect`). Snapshot freshness is fresh for 24h and stale after; stale queries carry a next step that forbids treating empty active counts as no issues (DO-28).

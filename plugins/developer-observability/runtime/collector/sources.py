@@ -871,8 +871,44 @@ def rotated_logs(path):
     return out
 
 
-def known_sources():
-    home = Path.home()
+# Explicit project coverage (DO-31). Open Resource Network is intentionally omitted.
+COVERED_PROJECTS = (
+    ('brandgpt', ('BrandGPT', 'brandgpt')),
+    ('hisab-pune', ('hisab-pune',)),
+    ('aadhaarchain', ('AadhaarChainWorkspace', 'aadhaarchain', 'aadhaarchain-ondc')),
+)
+EXCLUDED_PROJECTS = frozenset({'open-resource-network', 'orn'})
+
+
+def _checkout_root(home=None):
+    home = Path(home or Path.home())
+    machine = home / '.agents/machine.toml'
+    try:
+        text = machine.read_text()
+    except OSError:
+        text = ''
+    match = re.search(r'checkout_root\s*=\s*[\'"]([^\'"]+)[\'"]', text)
+    raw = match.group(1) if match else str(home / 'Documents/remote-claude/active/apps')
+    return Path(raw.replace('~', str(home), 1)).expanduser()
+
+
+def covered_project_dirs(home=None):
+    """Existing checkout dirs for brandgpt, hisab-pune, aadhaarchain. Never includes ORN."""
+    root = _checkout_root(home)
+    found = []
+    for project_id, names in COVERED_PROJECTS:
+        if project_id in EXCLUDED_PROJECTS:
+            continue
+        for name in names:
+            path = root / name
+            if path.is_dir():
+                found.append({'type': 'project_dir', 'path': str(path), 'project': project_id})
+                break
+    return found
+
+
+def known_sources(home=None):
+    home = Path(home or Path.home())
     specs = []
     for name, kind in (('samantha-activity.jsonl', 'jsonl'), ('voice.log', 'textlog')):
         path = home / '.cache/macos-cua' / name
@@ -887,6 +923,7 @@ def known_sources():
         newest = sorted((p for p in runs.iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime, reverse=True)[:20]
         specs.extend({'type': 'checklog', 'path': str(p), 'project': 'agent-plugins', 'source': 'agent-plugins:origin-ci'}
                      for p in newest)
+    specs.extend(covered_project_dirs(home))
     return specs
 
 

@@ -24,8 +24,13 @@ it never writes another producer's file.
    snapshot runtime, the Mac Decider skill) are detected when present.
 3. Project discovery names projects from each finding's reported project label,
    else its `owner:` ref; configured IDs win. Unassigned findings are counted,
-   not guessed.
-4. Manifests: root `mcp.json` (sh resolver over `${PLUGIN_ROOT}`,
+   not guessed. Default coverage includes brandgpt, hisab-pune, and
+   aadhaarchain; Open Resource Network is omitted on purpose (DO-31).
+4. Closing a collector finding (status recovered) requires a one-line `fix` or
+   `lesson`. Auto-recovery without one stays active/stale. Record a lesson with
+   `bin/developer-observability close --finding KEY --lesson "..."`; do not
+   fabricate lessons for old rows (DO-31).
+5. Manifests: root `mcp.json` (sh resolver over `${PLUGIN_ROOT}`,
    `${CURSOR_PLUGIN_ROOT}`, `${CLAUDE_PLUGIN_ROOT}`, failing with
    `PLUGIN_ROOT_UNRESOLVED`), `.cursor-plugin/`, `.claude-plugin/`, and Grok's
    `.mcp.json`. No manifest sets `cwd`. Verify the listed tools, including
@@ -35,7 +40,7 @@ it never writes another producer's file.
    plugin, and it is not data. Never mark data available from health alone.
    For "what happened in task X," start with `observability_tasks` or
    `observability_task`; use `observability_diagnose` for triage.
-5. The dashboard uses MCP Apps (`io.modelcontextprotocol/ui`,
+6. The dashboard uses MCP Apps (`io.modelcontextprotocol/ui`,
    `text/html;profile=mcp-app`). Hosts without Apps still receive structured
    tools. A plugin listing does not prove host rendering; test it separately.
    The loopback viewer also serves GET `/api/health`, `/api/projects`,
