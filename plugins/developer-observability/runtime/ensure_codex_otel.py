@@ -1,4 +1,7 @@
-"""Idempotent Codex [otel] config merge + local OTLP receiver LaunchAgent.
+"""Idempotent Codex [otel] config merge + on-demand loopback OTLP receiver.
+
+No LaunchAgent / KeepAlive. The receiver is started detached when missing
+(ensure / codex-hook) and exits after an idle timeout with no POSTs.
 
 Never edits live ~/.codex/config.toml from tests — pass home= temp dirs.
 Backs up config.toml once before the first managed rewrite.
@@ -6,17 +9,18 @@ Backs up config.toml once before the first managed rewrite.
 from __future__ import annotations
 
 import os
-import plistlib
 import re
 import shutil
+import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OTEL_PORT = int(os.environ.get("DEVELOPER_OBSERVABILITY_OTEL_PORT") or "7438")
 OTEL_HOST = "127.0.0.1"
-LABEL = "com.ingpoc.developer-observability.otel"
+IDLE_SECONDS = int(os.environ.get("DEVELOPER_OBSERVABILITY_OTEL_IDLE") or "1800")
 MARKER_BEGIN = "# BEGIN developer-observability-otel"
 MARKER_END = "# END developer-observability-otel"
 
@@ -27,7 +31,6 @@ def endpoint_base(port: int | None = None) -> str:
 
 def managed_otel_block(port: int | None = None) -> str:
     base = endpoint_base(port)
-    # log_user_prompt=false and agent responses off per Codex otel README / config docs.
     return (
         f"{MARKER_BEGIN}\n"
         f"[otel]\n"
@@ -48,7 +51,6 @@ def _strip_managed(text: str) -> str:
 
 
 def _split_sections(text: str) -> list[tuple[str | None, str]]:
-    """Split TOML into (header_or_None, body) preserving foreign sections."""
     lines = (text or "").splitlines(keepends=True)
     sections: list[tuple[str | None, str]] = []
     header: str | None = None
@@ -71,15 +73,8 @@ def merge_codex_otel_config(text: str, port: int | None = None) -> str:
     block = managed_otel_block(port)
     stripped = _strip_managed(text or "")
     sections = _split_sections(stripped)
-    # Drop a prior unmarked [otel] only when it looks like our previous install
-    # (has otlp exporter to our loopback). Keep foreign [otel] content otherwise by
-    # folding unmanaged keys above our marked block — simplest safe path: if [otel]
-    # exists and is not ours, keep its non-conflicting lines then append managed block
-    # without a second [otel] header... TOML forbids duplicate tables, so replace the
-    # whole [otel] section with managed keys plus preserved foreign otel keys.
     out: list[str] = []
     saw_otel = False
-    foreign_otel_lines: list[str] = []
     managed_keys = {
         "log_user_prompt", "log_agent_responses", "exporter", "metrics_exporter",
     }
@@ -91,24 +86,18 @@ def merge_codex_otel_config(text: str, port: int | None = None) -> str:
             out.append(body)
             continue
         saw_otel = True
+        foreign_otel_lines: list[str] = []
         for line in body.splitlines(keepends=True):
             if line.startswith("[otel]"):
                 continue
             key = line.split("=", 1)[0].strip() if "=" in line else ""
             if key in managed_keys:
                 continue
-            if line.strip().startswith("#"):
+            if line.strip().startswith("#") or key:
                 foreign_otel_lines.append(line)
-                continue
-            if key:
-                foreign_otel_lines.append(line)
-        # rebuild as single [otel]
         rebuilt = "[otel]\n" + "".join(foreign_otel_lines)
-        # ensure managed keys follow
-        managed_body = "\n".join(block.splitlines()[2:-1]) + "\n"  # skip markers and [otel]
-        out.append(
-            f"{MARKER_BEGIN}\n{rebuilt}{managed_body}{MARKER_END}\n"
-        )
+        managed_body = "\n".join(block.splitlines()[2:-1]) + "\n"
+        out.append(f"{MARKER_BEGIN}\n{rebuilt}{managed_body}{MARKER_END}\n")
     if not saw_otel:
         body = "".join(out)
         if body and not body.endswith("\n"):
@@ -118,8 +107,8 @@ def merge_codex_otel_config(text: str, port: int | None = None) -> str:
         return body + block
     return "".join(out)
 
+
 def _otel_config_already_correct(text: str, port: int | None = None) -> bool:
-    """True when merge would be a no-op: one [otel], our flags and endpoints set."""
     if not text or text.count(MARKER_BEGIN) != 1 or text.count(MARKER_END) != 1:
         return False
     if text.count("[otel]") != 1:
@@ -150,59 +139,110 @@ def write_codex_otel_config(home=None, port: int | None = None) -> dict:
         shutil.copy2(path, backup)
     path.write_text(desired)
     os.chmod(path, 0o600)
-    return {"status": "updated", "path": str(path), "backup": str(backup) if backup.is_file() else None,
-            "endpoint": endpoint_base(port)}
-
-
-def otel_plist(plugin_root: Path | None = None, home: Path | None = None,
-               port: int | None = None) -> dict:
-    home = Path(home or Path.home())
-    root = Path(plugin_root or ROOT)
-    launcher = root / "bin" / "developer-observability"
-    logs = home / ".local/share/developer-observability/logs"
     return {
-        "Label": LABEL,
-        "ProgramArguments": ["/bin/sh", str(launcher), "otel-serve", "--port", str(int(port or OTEL_PORT))],
-        "RunAtLoad": True,
-        "KeepAlive": True,
-        "ProcessType": "Background",
-        "StandardOutPath": str(logs / "otel.log"),
-        "StandardErrorPath": str(logs / "otel.log"),
-        "EnvironmentVariables": {
-            "HOME": str(home),
-            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
-            "DEVELOPER_OBSERVABILITY_OTEL_PORT": str(int(port or OTEL_PORT)),
-        },
+        "status": "updated",
+        "path": str(path),
+        "backup": str(backup) if backup.is_file() else None,
+        "endpoint": endpoint_base(port),
     }
 
 
-def install_otel_agent(plugin_root: Path | None = None, home: Path | None = None,
-                       port: int | None = None, load: bool = True) -> Path:
-    home = Path(home or Path.home())
-    agents = home / "Library/LaunchAgents"
-    agents.mkdir(parents=True, exist_ok=True)
-    (home / ".local/share/developer-observability/logs").mkdir(parents=True, exist_ok=True, mode=0o700)
-    path = agents / f"{LABEL}.plist"
-    path.write_bytes(plistlib.dumps(otel_plist(plugin_root, home, port)))
-    if load and os.environ.get("DEVOBS_SKIP_LAUNCHCTL") != "1" and shutil.which("launchctl"):
-        uid = os.getuid()
-        domain = f"gui/{uid}"
-        subprocess.run(["launchctl", "bootout", domain, str(path)], check=False,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run(["launchctl", "bootstrap", domain, str(path)], check=False,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    return path
+def port_listening(host: str = OTEL_HOST, port: int | None = None) -> bool:
+    bound = int(port or OTEL_PORT)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.2)
+        try:
+            return sock.connect_ex((host, bound)) == 0
+        except OSError:
+            return False
 
 
-def ensure(home=None, plugin_root=None, port: int | None = None, load_agent: bool = True) -> dict:
+def lock_path(home=None, port: int | None = None) -> Path:
+    root = Path(home or os.environ.get("HOME") or Path.home())
+    return root / ".local/share/developer-observability" / f"otel-{int(port or OTEL_PORT)}.lock"
+
+
+def start_receiver_if_needed(home=None, port: int | None = None,
+                             idle_seconds: int | None = None) -> dict:
+    """Start otel-serve detached if 127.0.0.1:port is not listening. Single-instance lock."""
+    bound = int(port or OTEL_PORT)
+    idle = int(IDLE_SECONDS if idle_seconds is None else idle_seconds)
+    if port_listening(port=bound):
+        return {"status": "already_running", "port": bound}
+    lock = lock_path(home=home, port=bound)
+    lock.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # Exclusive create — another starter lost the race.
+    try:
+        fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        # Wait briefly for the winner to bind.
+        for _ in range(20):
+            if port_listening(port=bound):
+                return {"status": "already_running", "port": bound}
+            time.sleep(0.05)
+        # Stale lock: remove and retry once.
+        try:
+            lock.unlink(missing_ok=True)
+        except OSError:
+            pass
+        try:
+            fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            return {"status": "lock_busy", "port": bound}
+    try:
+        os.write(fd, f"{os.getpid()}\n".encode())
+    finally:
+        os.close(fd)
+    if port_listening(port=bound):
+        return {"status": "already_running", "port": bound}
+    py = os.environ.get("OBSERVABILITY_PYTHON") or sys.executable
+    server = ROOT / "runtime" / "otel_server.py"
+    log = lock.parent / "logs" / "otel.log"
+    log.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    env = dict(os.environ)
+    env["DEVELOPER_OBSERVABILITY_OTEL_PORT"] = str(bound)
+    # Detached: don't inherit test/CI controlling terminal; close fds.
+    with open(log, "a", encoding="utf-8") as logf:
+        proc = subprocess.Popen(
+            [py, str(server), "--port", str(bound), "--idle-seconds", str(idle)],
+            stdin=subprocess.DEVNULL,
+            stdout=logf,
+            stderr=subprocess.STDOUT,
+            env=env,
+            start_new_session=True,
+            close_fds=True,
+        )
+    # Wait for bind.
+    for _ in range(40):
+        if port_listening(port=bound):
+            return {"status": "started", "port": bound, "pid": proc.pid, "idle_seconds": idle}
+        if proc.poll() is not None:
+            try:
+                lock.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return {"status": "start_failed", "port": bound, "returncode": proc.returncode}
+        time.sleep(0.05)
+    return {"status": "start_timeout", "port": bound, "pid": proc.pid}
+
+
+def ensure(home=None, plugin_root=None, port: int | None = None,
+           start_receiver: bool = True) -> dict:
+    """Merge [otel] config and optionally start the on-demand receiver. No plist."""
+    del plugin_root
     if os.environ.get("DEVELOPER_OBSERVABILITY_ENSURE_OTEL", "1") == "0":
         return {"status": "skipped"}
     cfg = write_codex_otel_config(home=home, port=port)
-    agent = None
-    if load_agent:
-        agent = str(install_otel_agent(plugin_root=plugin_root or ROOT, home=home, port=port,
-                                       load=os.environ.get("DEVOBS_SKIP_LAUNCHCTL") != "1"))
-    return {"status": "ok", "config": cfg, "agent": agent, "endpoint": endpoint_base(port)}
+    receiver = None
+    if start_receiver and os.environ.get("DEVELOPER_OBSERVABILITY_START_OTEL", "1") != "0":
+        receiver = start_receiver_if_needed(home=home, port=port)
+    return {
+        "status": "ok",
+        "config": cfg,
+        "receiver": receiver,
+        "endpoint": endpoint_base(port),
+        "daemon": "on_demand_idle_exit",
+    }
 
 
 def main(argv=None):
@@ -211,10 +251,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="developer-observability ensure-codex-otel")
     parser.add_argument("--home", default=None)
     parser.add_argument("--port", type=int, default=None)
-    parser.add_argument("--skip-agent", action="store_true")
+    parser.add_argument("--no-start", action="store_true",
+                        help="only merge config; do not start the receiver")
     args = parser.parse_args(argv)
-    print(json.dumps(ensure(home=args.home, port=args.port, load_agent=not args.skip_agent),
-                     sort_keys=True))
+    print(json.dumps(
+        ensure(home=args.home, port=args.port, start_receiver=not args.no_start),
+        sort_keys=True,
+    ))
     return 0
 
 

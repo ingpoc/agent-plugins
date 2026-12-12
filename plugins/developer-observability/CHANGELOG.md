@@ -2,7 +2,7 @@
 
 ## 0.1.48
 
-- Codex usage via built-in OpenTelemetry: loopback OTLP/HTTP receiver (`otel-serve` on 127.0.0.1:7438), idempotent `~/.codex/config.toml` `[otel]` merge (`log_user_prompt=false`, agent responses off, `metrics_exporter` for `turn.token_usage`), maps token types to labeled `task_usage` rows; never stores prompt/response content. Docs: https://github.com/openai/codex/blob/main/codex-rs/otel/README.md
+- Codex usage via built-in OpenTelemetry: on-demand loopback OTLP/HTTP receiver (`otel-serve` on 127.0.0.1:7438, idle exit, no KeepAlive LaunchAgent), idempotent `~/.codex/config.toml` `[otel]` merge (`log_user_prompt=false`, agent responses off, `metrics_exporter` for `turn.token_usage`), maps token types to labeled `task_usage` rows; never stores prompt/response content. `launchctl` is refused unless HOME is the real user home (CI/temp HOME cannot bootstrap gui jobs). Docs: <https://github.com/openai/codex/blob/main/codex-rs/otel/README.md>
 
 ## 0.1.47
 

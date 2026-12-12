@@ -44,15 +44,28 @@ def main(argv=None) -> int:
         Path(configure.DEFAULT_DATA).expanduser().mkdir(parents=True, exist_ok=True, mode=0o700)
     if not args.skip_schedule:
         home = Path(os.environ.get('HOME') or Path.home())
-        path = schedule.install(plugin_root=ROOT, home=home, load=os.environ.get('DEVOBS_SKIP_LAUNCHCTL') != '1')
+        # launchctl only when HOME is the real user home (see launchctl_guard).
+        path = schedule.install(plugin_root=ROOT, home=home, load=True)
         print('Installed daily collect schedule ' + configure._tilde(path))
         try:
             import ensure_codex_otel
+            # Config merge only during install when HOME is sandboxed; receiver
+            # starts on-demand from codex-hook / ensure-codex-otel on the real Mini.
+            start = os.environ.get('DEVELOPER_OBSERVABILITY_START_OTEL', '1') != '0'
+            try:
+                from launchctl_guard import may_touch_launchctl, effective_home, real_user_home
+                # Reuse the same home-is-real gate so CI temp HOME never spawns a
+                # detached listener against the Mini's loopback either.
+                start = start and (effective_home(home) == real_user_home())
+            except Exception:
+                start = False
             otel = ensure_codex_otel.ensure(
-                home=home, plugin_root=ROOT,
-                load_agent=os.environ.get('DEVOBS_SKIP_LAUNCHCTL') != '1',
+                home=home, plugin_root=ROOT, start_receiver=start,
             )
-            print('Codex OTEL capture ' + json.dumps(otel.get('config', {}).get('status') or otel.get('status')))
+            print('Codex OTEL capture ' + json.dumps({
+                'config': (otel.get('config') or {}).get('status'),
+                'receiver': (otel.get('receiver') or {}).get('status') if otel.get('receiver') else 'skipped',
+            }))
         except Exception as exc:
             print(f'Codex OTEL capture skipped: {type(exc).__name__}', file=sys.stderr)
     if not args.skip_deps:

@@ -133,8 +133,17 @@ def main(argv=None):
     parser.add_argument('--database', default=None)
     args = parser.parse_args(argv)
     try:
-        # Install / ensure-hooks owns durable hook registration. Do not call ensure()
-        # on every Stop — a non-idempotent merge previously duplicated Stop entries.
+        # On-demand OTLP receiver (no KeepAlive LaunchAgent). Safe if already up.
+        try:
+            runtime = str(Path(__file__).resolve().parents[1])
+            if runtime not in sys.path:
+                sys.path.insert(0, runtime)
+            from ensure_codex_otel import start_receiver_if_needed
+            start_receiver_if_needed()
+        except Exception:
+            pass
+        # Install / ensure-hooks owns durable hook registration. Do not call
+        # ensure_usage_hooks.ensure() on every Stop (duplication bug in 0.1.46).
         sys.stdin.read(1_000_000)
         sync_recent(database=args.database)
     except Exception:

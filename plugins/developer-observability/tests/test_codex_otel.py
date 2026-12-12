@@ -150,6 +150,36 @@ class CodexOtelTests(unittest.TestCase):
             self.assertEqual(cfg.stat().st_mtime_ns, mtime1)
             self.assertEqual(text1.count("[otel]"), 1)
 
+    def test_ensure_writes_no_plist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            result = ensure_codex_otel.ensure(home=home, port=17901, start_receiver=False)
+            self.assertEqual(result["status"], "ok")
+            agents = home / "Library/LaunchAgents"
+            self.assertFalse(agents.exists() and any(agents.iterdir()))
+            self.assertIsNone(result.get("receiver"))
+
+    def test_on_demand_receiver_idle_and_single_instance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            # Ephemeral port; short idle so the process exits.
+            port = 17911
+            first = ensure_codex_otel.start_receiver_if_needed(
+                home=home, port=port, idle_seconds=2,
+            )
+            self.assertIn(first["status"], {"started", "already_running"}, first)
+            self.assertTrue(ensure_codex_otel.port_listening(port=port))
+            second = ensure_codex_otel.start_receiver_if_needed(
+                home=home, port=port, idle_seconds=2,
+            )
+            self.assertEqual(second["status"], "already_running")
+            # Wait for idle exit.
+            import time
+            deadline = time.time() + 8
+            while time.time() < deadline and ensure_codex_otel.port_listening(port=port):
+                time.sleep(0.2)
+            self.assertFalse(ensure_codex_otel.port_listening(port=port))
+
 
 if __name__ == "__main__":
     unittest.main()
