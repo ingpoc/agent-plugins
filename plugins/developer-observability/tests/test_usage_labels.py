@@ -1,4 +1,5 @@
 """Task labels are observable on every usage write."""
+import json
 import os
 import tempfile
 import unittest
@@ -137,6 +138,91 @@ class EnsureHooksTests(unittest.TestCase):
             self.assertIn("codex-hook", codex.read_text())
             self.assertEqual(result["status"], "ok")
             self.assertIn("cursor_agent_shim", result)
+
+    def test_ensure_twice_leaves_exactly_one_codex_stop(self):
+        sys.path.insert(0, str(ROOT / "runtime"))
+        import ensure_usage_hooks
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            ensure_usage_hooks.ensure(home=home)
+            codex = home / ".codex/hooks.json"
+            mtime1 = codex.stat().st_mtime_ns
+            text1 = codex.read_text()
+            ensure_usage_hooks.ensure(home=home)
+            self.assertEqual(codex.read_text(), text1)
+            self.assertEqual(codex.stat().st_mtime_ns, mtime1)
+            doc = json.loads(text1)
+            ours = [
+                h for g in doc["hooks"]["Stop"] for h in (g.get("hooks") or [])
+                if isinstance(h, dict) and ensure_usage_hooks._is_ours(h.get("command", ""))
+            ]
+            self.assertEqual(len(ours), 1)
+            self.assertIn("codex-hook", ours[0]["command"])
+
+    def test_heals_bloated_codex_stop_keeps_foreign(self):
+        sys.path.insert(0, str(ROOT / "runtime"))
+        import ensure_usage_hooks
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            launcher = str(ensure_usage_hooks._launcher())
+            ours_cmd = f'"{launcher}" codex-hook'
+            foreign_stop = {
+                "hooks": [{"type": "command", "command": "python3 /tmp/foreign_stop.py", "timeout": 5}]
+            }
+            pretool = {
+                "hooks": [{
+                    "type": "command",
+                    "command": "python3 /Users/gurusharan/.codex/scripts/pretooluse_rule_gates.py",
+                    "timeout": 5,
+                }]
+            }
+            bloated = {
+                "hooks": {
+                    "Stop": [{"hooks": [{"type": "command", "command": ours_cmd, "timeout": 15}]}] * 28
+                    + [foreign_stop],
+                    "PreToolUse": [pretool],
+                }
+            }
+            path = home / ".codex" / "hooks.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(bloated, indent=2) + "\n")
+            before = sum(
+                1 for g in bloated["hooks"]["Stop"] for h in g["hooks"]
+                if "codex-hook" in h["command"]
+            )
+            self.assertEqual(before, 28)
+            ensure_usage_hooks.write_codex_hooks(home=home)
+            doc = json.loads(path.read_text())
+            ours = [
+                h for g in doc["hooks"]["Stop"] for h in (g.get("hooks") or [])
+                if isinstance(h, dict) and ensure_usage_hooks._is_ours(h.get("command", ""))
+            ]
+            foreign = [
+                h for g in doc["hooks"]["Stop"] for h in (g.get("hooks") or [])
+                if isinstance(h, dict) and "foreign_stop" in (h.get("command") or "")
+            ]
+            self.assertEqual(len(ours), 1, msg=json.dumps(doc["hooks"]["Stop"], indent=2))
+            self.assertEqual(len(foreign), 1)
+            self.assertEqual(doc["hooks"]["PreToolUse"], [pretool])
+
+    def test_grok_hooks_idempotent(self):
+        sys.path.insert(0, str(ROOT / "runtime"))
+        import ensure_usage_hooks
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            path = ensure_usage_hooks.write_grok_hooks(home=home)
+            text1 = path.read_text()
+            mtime1 = path.stat().st_mtime_ns
+            path2 = ensure_usage_hooks.write_grok_hooks(home=home)
+            self.assertEqual(path2, path)
+            self.assertEqual(path.read_text(), text1)
+            self.assertEqual(path.stat().st_mtime_ns, mtime1)
+            doc = json.loads(text1)
+            for event in ("Stop", "StopCancelled", "StopFailure", "SessionEnd", "SubagentStop"):
+                groups = doc["hooks"][event]
+                self.assertEqual(len(groups), 1)
+                self.assertEqual(len(groups[0]["hooks"]), 1)
+                self.assertIn("grok-hook", groups[0]["hooks"][0]["command"])
 
 
 if __name__ == "__main__":

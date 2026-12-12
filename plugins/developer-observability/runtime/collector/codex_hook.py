@@ -133,14 +133,8 @@ def main(argv=None):
     parser.add_argument('--database', default=None)
     args = parser.parse_args(argv)
     try:
-        runtime = str(Path(__file__).resolve().parents[1])
-        if runtime not in sys.path:
-            sys.path.insert(0, runtime)
-        try:
-            from ensure_usage_hooks import ensure
-            ensure()
-        except Exception:
-            pass
+        # Install / ensure-hooks owns durable hook registration. Do not call ensure()
+        # on every Stop — a non-idempotent merge previously duplicated Stop entries.
         sys.stdin.read(1_000_000)
         sync_recent(database=args.database)
     except Exception:
