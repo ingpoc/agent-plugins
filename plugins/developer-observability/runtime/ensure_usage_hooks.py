@@ -57,16 +57,65 @@ def write_grok_hooks(home=None):
     hooks_dir = root / ".grok" / "hooks"
     hooks_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = hooks_dir / "developer-observability-usage.json"
-    path.write_text(json.dumps(grok_hook_document(), indent=2) + "\n")
+    desired = json.dumps(grok_hook_document(), indent=2) + "\n"
+    if path.is_file():
+        try:
+            if path.read_text() == desired:
+                return path  # already correct — no rewrite, no mtime change
+        except OSError:
+            pass
+    path.write_text(desired)
     os.chmod(path, 0o600)
     return path
 
 
 def _is_ours(command: str) -> bool:
-    return isinstance(command, str) and MARKER in command and "grok-hook" in command
+    """True for our durable hook commands (grok-hook or codex-hook) with MARKER in path."""
+    if not isinstance(command, str) or MARKER not in command:
+        return False
+    return "grok-hook" in command or "codex-hook" in command
+
+
+def _ours_only_group(group: dict) -> bool:
+    handlers = group.get("hooks")
+    if not isinstance(handlers, list) or not handlers:
+        return False
+    if group.get("matcher"):
+        return False
+    return all(
+        isinstance(h, dict) and _is_ours(h.get("command", ""))
+        for h in handlers
+    )
+
+
+def _count_ours_stop(document, command=None) -> int:
+    hooks = document.get("hooks") if isinstance(document, dict) else None
+    if not isinstance(hooks, dict):
+        return 0
+    groups = hooks.get("Stop") or []
+    n = 0
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        for h in group.get("hooks") or []:
+            if not isinstance(h, dict):
+                continue
+            cmd = h.get("command", "")
+            if not _is_ours(cmd):
+                continue
+            if command is not None and cmd != command:
+                return -1  # ours present but wrong command string
+            n += 1
+    return n
+
+
+def _codex_stop_already_correct(document, command) -> bool:
+    """Exactly one matching ours Stop handler; duplicates or wrong command → False."""
+    return _count_ours_stop(document, command) == 1
 
 
 def _merge_codex_stop(document, command):
+    """Keep foreign Stop groups; collapse ours-only duplicates to a single entry."""
     hooks = document.setdefault("hooks", {})
     groups = hooks.setdefault("Stop", [])
     ours = {"type": "command", "command": command, "timeout": 15}
@@ -79,13 +128,18 @@ def _merge_codex_stop(document, command):
         if not isinstance(handlers, list):
             cleaned.append(group)
             continue
-        kept = [h for h in handlers if not (isinstance(h, dict) and _is_ours(h.get("command", "")))]
-        if kept or group.get("matcher"):
-            entry = dict(group)
-            entry["hooks"] = kept
-            if kept:
-                cleaned.append(entry)
-    # Prefer a dedicated group so empty Stop stubs from other tools stay intact.
+        # Drop exact duplicate groups that hold only our handler(s); one is appended below.
+        if _ours_only_group(group):
+            continue
+        kept = [
+            h for h in handlers
+            if not (isinstance(h, dict) and _is_ours(h.get("command", "")))
+        ]
+        entry = dict(group)
+        entry["hooks"] = kept
+        # Preserve foreign groups (including empty stubs / matcher-only) unchanged aside from
+        # stripping any mixed-in ours handlers.
+        cleaned.append(entry)
     cleaned.append({"hooks": [ours]})
     hooks["Stop"] = cleaned
     return document
@@ -102,6 +156,8 @@ def write_codex_hooks(home=None):
     if not isinstance(document, dict):
         document = {"hooks": {}}
     command = _command("codex-hook")
+    if path.is_file() and _codex_stop_already_correct(document, command):
+        return path  # already correct — no rewrite, no mtime change
     document = _merge_codex_stop(document, command)
     path.write_text(json.dumps(document, indent=2) + "\n")
     os.chmod(path, 0o600)

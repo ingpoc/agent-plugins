@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.47
+
+- Codex Stop hook merge is idempotent: ownership matches `codex-hook` (not only `grok-hook`), duplicate ours-only Stop groups collapse to one, and `write_codex_hooks` / `write_grok_hooks` skip rewrite when already correct (no mtime churn). `codex-hook` no longer calls `ensure()` on every Stop.
+
 ## 0.1.46
 
 - Automatic official Cursor CLI tokens: `ensure-hooks` installs a PATH shim for `agent` / `cursor-agent` so headless `-p`/`--print` runs record the same result `usage` as `cursor-capture` without a manual wrapper (DO-19 B2). Interactive sessions pass through. Set `DEVELOPER_OBSERVABILITY_WRAP_AGENT=0` to skip.
