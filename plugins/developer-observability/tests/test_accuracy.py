@@ -75,7 +75,11 @@ class AccuracyTests(unittest.TestCase):
     def test_5_status_uses_window_and_version_split(self):
         findings, _ = run()
         mic = failures(findings, 'startup/mic_preflight failed')[0]
-        self.assertEqual((mic['status'], mic['before_after']), ('recovered', {'version': '1.1', 'before': 2, 'after': 0}))
+        # Version split would recover, but DO-31 blocks recovered without a one-line fix/lesson.
+        self.assertEqual(mic['before_after'], {'version': '1.1', 'before': 2, 'after': 0})
+        self.assertNotEqual(mic['status'], 'recovered')
+        self.assertEqual(mic.get('close_blocked'), 'missing_lesson')
+        self.assertIn(mic['status'], {'active', 'stale'})
         cua = failures(findings, 'tool_error/cua_act')[0]
         self.assertEqual((cua['status'], cua['by_version']), ('active', {'1.0': 2, '1.1': 1}))
         self.assertEqual(cua['before_after'], {'version': '1.1', 'before': 2, 'after': 1})

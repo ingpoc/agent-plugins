@@ -90,6 +90,53 @@ def _test_fix(kind, finding, events):
     return None
 
 
+def close_lesson_text(finding):
+    """One-line fix or lesson already on the finding, else None. Closing requires this (DO-31)."""
+    if not isinstance(finding, dict):
+        return None
+    for key in ('lesson', 'fix'):
+        value = finding.get(key)
+        if isinstance(value, str):
+            text = value.strip()
+            if text and '\n' not in text and '\r' not in text:
+                return text
+    return None
+
+
+def require_close_lesson(lesson):
+    """Normalize a close lesson. Rejects empty or multi-line text."""
+    if not isinstance(lesson, str):
+        raise ValueError('close_requires_lesson: provide a one-line fix or lesson')
+    text = lesson.strip()
+    if not text or '\n' in text or '\r' in text:
+        raise ValueError('close_requires_lesson: provide a one-line fix or lesson')
+    return scrub(text, 240) or text[:240]
+
+
+def apply_close(finding, lesson, *, recent=False):
+    """Mark a finding recovered only when a one-line lesson is supplied. Mutates and returns it."""
+    text = require_close_lesson(lesson)
+    finding['lesson'] = text
+    if not close_lesson_text({'fix': finding.get('fix')}):
+        finding['fix'] = text
+    finding['status'] = 'recovered'
+    finding['closed_with_lesson'] = True
+    if recent:
+        finding['status'] = 'recovered'
+    return finding
+
+
+def gate_recovered_status(finding, *, recent=False):
+    """Auto-recovery without a fix/lesson stays active or stale so closed findings teach something."""
+    if finding.get('status') != 'recovered':
+        return finding
+    if close_lesson_text(finding):
+        return finding
+    finding['status'] = 'active' if recent else 'stale'
+    finding['close_blocked'] = 'missing_lesson'
+    return finding
+
+
 class Context:
     """Per-run facts shared by the analyses: version order per project, window and threshold."""
 
@@ -295,7 +342,7 @@ def _finding(ctx, kind, error_class, parts, events, headline, count, extra=None,
         finding['what_happened'] = 'A CI test process failed; its failure output was not retained.'
     if test_fix := _test_fix(kind, finding, events):
         finding['fix'] = test_fix
-    return finding
+    return gate_recovered_status(finding, recent=ctx.recent(last))
 
 
 def _occurrences(items):

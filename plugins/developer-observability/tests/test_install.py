@@ -37,8 +37,12 @@ class InstallTests(unittest.TestCase):
             text = cfg.read_text()
             self.assertNotIn(str(home), text)
             data = json.loads(text)
-            self.assertEqual((data['runtime'], data['decider_script'], data['discover_projects'], data['projects']),
-                             (configure.DEFAULT_DATA, None, True, {}))
+            self.assertEqual((data['runtime'], data['decider_script'], data['discover_projects']),
+                             (configure.DEFAULT_DATA, None, True))
+            self.assertEqual(set(data['projects']), set(configure.DEFAULT_PROJECTS))
+            self.assertNotIn('open-resource-network', data['projects'])
+            for key in ('brandgpt', 'hisab-pune', 'aadhaarchain'):
+                self.assertIn(key, data['projects'])
             self.assertTrue((home / '.local/share/developer-observability/data').is_dir())
             plist = home / 'Library/LaunchAgents/com.ingpoc.developer-observability.collect.plist'
             self.assertTrue(plist.is_file(), first.stdout)

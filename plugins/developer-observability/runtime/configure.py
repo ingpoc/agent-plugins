@@ -22,11 +22,20 @@ def _tilde(value) -> str:
     return '~' + text[len(home):] if text == home or text.startswith(home + os.sep) else text
 
 
+# Default project coverage (DO-31). Open Resource Network is intentionally omitted.
+DEFAULT_PROJECTS = {
+    'brandgpt': {'label': 'BrandGPT', 'labels': ['brandgpt'], 'owners': ['owner:brandgpt']},
+    'hisab-pune': {'label': 'Hisab Pune', 'labels': ['hisab-pune'], 'owners': ['owner:hisab-pune']},
+    'aadhaarchain': {'label': 'AadhaarChain', 'labels': ['aadhaarchain'], 'owners': ['owner:aadhaarchain']},
+}
+
+
 def default_config() -> dict:
     runtime = next((item for item in KNOWN_RUNTIMES if (Path(item).expanduser() / 'findings.json').is_file()),
                    DEFAULT_DATA)
     decider = next((item for item in KNOWN_DECIDERS if Path(item).expanduser().is_file()), None)
-    return {'runtime': runtime, 'decider_script': decider, 'discover_projects': True, 'projects': {}}
+    return {'runtime': runtime, 'decider_script': decider, 'discover_projects': True,
+            'projects': {key: dict(value) for key, value in DEFAULT_PROJECTS.items()}}
 
 
 def parse_project(spec: str) -> tuple[str, dict]:

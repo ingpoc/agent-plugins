@@ -18,6 +18,7 @@ if str(RUNTIME) not in sys.path:
     sys.path.insert(0, str(RUNTIME))
 
 from collector.analyze import ACTIVE_WINDOW_H, HOTSPOT_MS, TEST_HOTSPOT_MS, build  # noqa: E402
+from collector import close_lessons  # noqa: E402
 from collector.sources import iter_spec, known_sources, ref  # noqa: E402
 from collector import retention  # noqa: E402
 from collector import bcl_events  # noqa: E402
@@ -157,6 +158,7 @@ def collect(specs, out, now=None, include_tests=False, window_h=ACTIVE_WINDOW_H,
     writer = lambda kind, ref, detail: _write_sidecar(out, snapshot_id, kind, ref, detail, previous=previous_snapshot)
     document = build(collected, stats, now, include_tests, window_h, threshold_ms, test_threshold_ms,
                      snapshot_id=snapshot_id, sidecar_writer=writer)
+    close_lessons.merge_into(document['findings'], close_lessons.load(out))
     event_count = len(collected)
     del collected
     pruned = storage = None
@@ -203,7 +205,33 @@ def parse_source(text):
     return {'type': parts[0], 'path': ':'.join(parts[1:-1]), 'project': parts[-1]}
 
 
+def close_main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog='developer-observability close',
+                                     description='Close one finding with a required one-line fix or lesson (DO-31).')
+    parser.add_argument('--finding', required=True, help='finding_key to close')
+    parser.add_argument('--lesson', required=True, help='one-line fix or lesson; multi-line rejected')
+    parser.add_argument('--out', help='collected findings directory')
+    parser.add_argument('--config', help='read-only; never written')
+    parser.add_argument('--json', action='store_true')
+    args = parser.parse_args(argv)
+    config = load_config(args.config)
+    try:
+        result = close_lessons.close(out_dir(config, args.out), args.finding, args.lesson)
+    except ValueError as error:
+        print(f'developer-observability close: {error}', file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(result))
+    else:
+        state = 'closed' if result.get('updated_findings') else 'lesson recorded (finding not in current snapshot)'
+        print(f"{state}: {result['finding_key']} — {result['lesson']}")
+    return 0
+
+
 def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == 'close':
+        return close_main(argv[1:])
     parser = argparse.ArgumentParser(prog='developer-observability collect', description=__doc__)
     parser.add_argument('--out')
     parser.add_argument('--source', action='append', default=[], help='TYPE:PATH:PROJECT; TYPE jsonl|textlog|junit|checklog|git|hygiene')
