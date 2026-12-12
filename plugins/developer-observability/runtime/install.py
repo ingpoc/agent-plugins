@@ -1,4 +1,4 @@
-"""One install step: pinned MCP runtime in its own venv, then a default config only if none exists."""
+"""One install step: pinned MCP runtime in its own venv, default config once, daily collect schedule."""
 from __future__ import annotations
 
 import argparse
@@ -11,6 +11,7 @@ import venv
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'runtime'))
 import configure  # noqa: E402
+import schedule  # noqa: E402
 
 
 def runtime_dir() -> Path:
@@ -31,6 +32,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', type=Path, default=Path(os.environ.get('OBSERVABILITY_CONFIG') or configure.DEFAULT_CONFIG))
     parser.add_argument('--skip-deps', action='store_true', help='only write the default config (tests)')
+    parser.add_argument('--skip-schedule', action='store_true', help='do not install the daily collect LaunchAgent')
     args = parser.parse_args(argv)
     if not args.skip_deps:
         install_deps(runtime_dir())
@@ -39,6 +41,10 @@ def main(argv=None) -> int:
     print(('Wrote default config ' if wrote else 'Kept existing config ') + configure._tilde(args.config))
     if wrote and config['runtime'] == configure.DEFAULT_DATA:
         Path(configure.DEFAULT_DATA).expanduser().mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not args.skip_schedule:
+        home = Path(os.environ.get('HOME') or Path.home())
+        path = schedule.install(plugin_root=ROOT, home=home, load=os.environ.get('DEVOBS_SKIP_LAUNCHCTL') != '1')
+        print('Installed daily collect schedule ' + configure._tilde(path))
     if not args.skip_deps:
         print('Pinned local MCP runtime ready.')
     return 0

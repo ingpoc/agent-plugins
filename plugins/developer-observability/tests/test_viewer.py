@@ -112,6 +112,36 @@ class ViewerHttpTests(unittest.TestCase):
             urlopen(request, timeout=5)
         self.assertEqual(raised.exception.code, 403)
 
+    def test_health_projects_and_tasks_routes_are_not_404(self):
+        from urllib.request import urlopen
+        from urllib.error import HTTPError
+        health = json.loads(urlopen(self.url.rstrip("/") + "/api/health", timeout=5).read().decode())
+        self.assertTrue(health.get("ok"))
+        self.assertEqual(health.get("service"), "developer-observability-viewer")
+        self.assertIn("plugin_version", health)
+
+        class FakeBackend:
+            def projects(self, include_coverage=False):
+                return {"freshness": "stale", "projects": [{"project_id": "agent-plugins"}],
+                        "include_coverage": include_coverage}
+
+            def tasks(self, project_id, status="all", cursor=None, limit=20):
+                return {"project_id": project_id, "status": status, "tasks": [], "total": 0,
+                        "limit": limit, "cursor": cursor}
+
+        import server as server_module
+        with mock.patch.object(server_module, "backend", return_value=FakeBackend()):
+            projects = json.loads(urlopen(self.url.rstrip("/") + "/api/projects", timeout=5).read().decode())
+            self.assertEqual(projects["freshness"], "stale")
+            self.assertEqual(projects["projects"][0]["project_id"], "agent-plugins")
+            tasks = json.loads(urlopen(
+                self.url.rstrip("/") + "/api/tasks?project=agent-plugins&limit=5", timeout=5).read().decode())
+            self.assertEqual(tasks["total"], 0)
+            self.assertEqual(tasks["project_id"], "agent-plugins")
+        # Unknown API paths still 404.
+        with self.assertRaises(HTTPError) as raised:
+            urlopen(self.url.rstrip("/") + "/api/not-a-route", timeout=5)
+        self.assertEqual(raised.exception.code, 404)
 
 
 class ViewerFlagInjectionTests(unittest.TestCase):

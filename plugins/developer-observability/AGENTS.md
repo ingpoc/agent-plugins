@@ -11,10 +11,12 @@ it never writes another producer's file.
 1. Run `python3 runtime/install.py` (Python 3.11+) from the installed plugin
    folder. It installs pinned requirements in
    `~/.local/share/developer-observability/runtime` without changing global
-   Python, and writes a default `~/.config/developer-observability/config.json`
-   only if none exists. It never overwrites a config. `OBSERVABILITY_PYTHON`
-   may select another interpreter with the same dependencies; the launcher
-   fails loud when the runtime is absent.
+   Python, writes a default `~/.config/developer-observability/config.json`
+   only if none exists, and installs a daily no-LLM collect LaunchAgent
+   (`com.ingpoc.developer-observability.collect`). It never overwrites a
+   config. `OBSERVABILITY_PYTHON` may select another interpreter with the
+   same dependencies; the launcher fails loud when the runtime is absent.
+   Pass `--skip-schedule` to skip the LaunchAgent.
 2. Optional binding: `python3 runtime/configure.py --runtime DIR [--decider PATH]
    [--project id,label=Name,labels=a|b,owners=owner:x] [--no-discover]` before
    the first install, or edit the config by hand. `OBSERVABILITY_CONFIG` selects
@@ -36,6 +38,8 @@ it never writes another producer's file.
 5. The dashboard uses MCP Apps (`io.modelcontextprotocol/ui`,
    `text/html;profile=mcp-app`). Hosts without Apps still receive structured
    tools. A plugin listing does not prove host rendering; test it separately.
+   The loopback viewer also serves GET `/api/health`, `/api/projects`,
+   `/api/tasks`, `/api/issues`, and `/api/usage`. Health ok is not freshness.
 
 Build UI only after edits: `npm ci --ignore-scripts && npm run build`.
 The prebuilt self-contained `ui/dashboard.html` ships; runtime needs no Node or

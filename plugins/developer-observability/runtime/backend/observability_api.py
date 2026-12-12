@@ -27,6 +27,11 @@ NO_FINDINGS_HINT = (
     '~/.config/developer-observability/config.json). Run `observability_collect` (or '
     '`bin/developer-observability collect --project-dir <dir>`) to produce findings with the bundled '
     'portable collector.')
+# Daily collect keeps snapshots useful for a day; older than 24h is stale, never "no issues".
+FRESH_MAX_AGE_S = 86400
+STALE_NEXT_STEP = (
+    'Snapshot is older than 24h (stale). Call observability_collect once, then re-query. '
+    'Do not treat empty or low active counts as no issues while freshness is stale.')
 KINDS = ('all', 'failure', 'latency_hotspot', 'redundancy', 'turn_latency', 'island_layout', 'storage')
 # Local edit (0.1.7): issue pages accept up to 100 rows; larger requests clamp instead of failing.
 MAX_ISSUES_LIMIT = 100
@@ -271,7 +276,7 @@ class ObservabilityAPI:
         stamp = data.get('generated_at')
         try:
             age = time.time() - datetime.fromisoformat(stamp.replace('Z', '+00:00')).timestamp()
-            freshness = 'fresh' if 0 <= age <= 300 else 'stale'
+            freshness = 'fresh' if 0 <= age <= FRESH_MAX_AGE_S else 'stale'
         except (ValueError, TypeError, AttributeError):
             freshness = 'unknown'
         raw_details = data.get('coverage_details', {})
@@ -380,6 +385,8 @@ class ObservabilityAPI:
                     'generated_at': stamp, 'served_at': time.time(), 'freshness': freshness,
                     'coverage': coverage[:280],
                     **({'version_scope': data['version_scope']} if 'version_scope' in data else {})}
+        if freshness == 'stale':
+            envelope['next_step'] = STALE_NEXT_STEP
         if include_coverage:
             envelope.update(coverage_details=project_details,
                             coverage_gaps=gap_items,
@@ -974,10 +981,17 @@ class ObservabilityAPI:
         findings = [finding for finding in data['findings'] if self._matches(finding, project_id)]
         rows = [self._summary(finding) for finding in findings]
         blocks = self._brief_blocks(findings, top)
-        return {**self._envelope(data, revision, project_id, include_coverage),
-                'brief': {'scope': project_id, 'top': top, 'counts': self._brief_counts(rows),
-                          'digest': self._brief_digest(rows, blocks), **blocks},
-                'next_step': 'Expand selected issue IDs with observability_diagnose and this snapshot_id, then verify in the owning project.'}
+        envelope = self._envelope(data, revision, project_id, include_coverage)
+        digest = self._brief_digest(rows, blocks)
+        if envelope.get('freshness') == 'stale':
+            digest = ['STALE: snapshot older than 24h; collect before concluding there are no issues.', *digest]
+        result = {**envelope,
+                  'brief': {'scope': project_id, 'top': top, 'counts': self._brief_counts(rows),
+                            'digest': digest, **blocks}}
+        result.setdefault(
+            'next_step',
+            'Expand selected issue IDs with observability_diagnose and this snapshot_id, then verify in the owning project.')
+        return result
 
     def diagnose(self, project_id=None, issue_ids=None, snapshot_id=None, top=5, include_diagnostics=False,
                  version=None, attribution=None, include_coverage=False):
