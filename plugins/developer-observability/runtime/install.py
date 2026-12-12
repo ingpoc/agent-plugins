@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -45,6 +46,15 @@ def main(argv=None) -> int:
         home = Path(os.environ.get('HOME') or Path.home())
         path = schedule.install(plugin_root=ROOT, home=home, load=os.environ.get('DEVOBS_SKIP_LAUNCHCTL') != '1')
         print('Installed daily collect schedule ' + configure._tilde(path))
+        try:
+            import ensure_codex_otel
+            otel = ensure_codex_otel.ensure(
+                home=home, plugin_root=ROOT,
+                load_agent=os.environ.get('DEVOBS_SKIP_LAUNCHCTL') != '1',
+            )
+            print('Codex OTEL capture ' + json.dumps(otel.get('config', {}).get('status') or otel.get('status')))
+        except Exception as exc:
+            print(f'Codex OTEL capture skipped: {type(exc).__name__}', file=sys.stderr)
     if not args.skip_deps:
         print('Pinned local MCP runtime ready.')
     return 0

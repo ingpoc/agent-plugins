@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.48
+
+- Codex usage via built-in OpenTelemetry: loopback OTLP/HTTP receiver (`otel-serve` on 127.0.0.1:7438), idempotent `~/.codex/config.toml` `[otel]` merge (`log_user_prompt=false`, agent responses off, `metrics_exporter` for `turn.token_usage`), maps token types to labeled `task_usage` rows; never stores prompt/response content. Docs: https://github.com/openai/codex/blob/main/codex-rs/otel/README.md
+
 ## 0.1.47
 
 - Codex Stop hook merge is idempotent: ownership matches `codex-hook` (not only `grok-hook`), duplicate ours-only Stop groups collapse to one, and `write_codex_hooks` / `write_grok_hooks` skip rewrite when already correct (no mtime churn). `codex-hook` no longer calls `ensure()` on every Stop.

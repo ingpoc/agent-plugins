@@ -19,6 +19,6 @@ Call `observability_diagnose` or `observability_issues(scope=now)` only on the 2
 | --- | --- |
 | findings | `references/triage.md` |
 | tasks | `references/task-usage.md` |
-| Cursor or Grok | `references/cursor-cli-runs.md` `references/grok-job-tokens.md` |
+| Cursor, Grok, or Codex OTEL | `references/cursor-cli-runs.md` `references/grok-job-tokens.md` `references/codex-otel.md` |
 | issues | `references/issues-and-sessions.md` |
 | tools | `references/optional-tools.md` |
