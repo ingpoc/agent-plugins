@@ -11,6 +11,10 @@ Sources, all written by Cursor itself (nothing here is hand-entered by a caller)
   ingest   `developer-observability cursor-usage --ingest FILE` stores a saved json/stream-json output.
 Tokens are official only when Cursor's own `usage` object is present. Cursor reports no cost and no
 model version, so both stay null with a *_source of not_reported; nothing is estimated.
+
+Automatic official tokens: `ensure-hooks` installs a PATH shim for `agent` / `cursor-agent` that, on
+`-p`/`--print` headless runs, records the same result `usage` as `cursor-capture` without requiring
+a manual wrapper. Interactive (non-print) invocations pass through unchanged.
 """
 from __future__ import annotations
 
@@ -471,11 +475,30 @@ def read_runs(path, run_id=None, session_id=None, since=None, until=None, limit=
                        'cost': None, 'errors_by_kind': kinds}}
 
 
+def _is_agent_shim(path):
+    try:
+        text = Path(path).read_text(encoding='utf-8', errors='ignore')
+    except OSError:
+        return False
+    return 'developer-observability cursor agent shim' in text
+
+
 def _agent_binary():
     explicit = os.environ.get('CURSOR_AGENT_BIN')
     if explicit:
         return explicit
-    return shutil.which('agent') or shutil.which('cursor-agent')
+    target = Path.home() / '.local/share/developer-observability/shims/agent.target'
+    try:
+        saved = target.read_text().strip()
+    except OSError:
+        saved = ''
+    if saved and os.path.isfile(saved):
+        return saved
+    for name in ('agent', 'cursor-agent'):
+        found = shutil.which(name)
+        if found and not _is_agent_shim(found):
+            return found
+    return None
 
 
 VERSION_TIMEOUT = 5
@@ -497,38 +520,48 @@ def agent_version(binary, timeout=VERSION_TIMEOUT):
     return value if _VERSION.match(value) else None
 
 
-def capture(argv=None):
-    parser = argparse.ArgumentParser(prog='developer-observability cursor-capture',
-                                     description='Run Cursor CLI headless and record its own usage and outcome.')
-    parser.add_argument('--run-id', default=None)
-    parser.add_argument('--format', choices=('stream-json', 'json'), default='stream-json')
-    parser.add_argument('--database', default=DATABASE)
-    parser.add_argument('--quiet-events', action='store_true', help='do not forward Cursor output (it can carry task content)')
-    parser.add_argument('agent_args', nargs=argparse.REMAINDER)
-    args = parser.parse_args(argv)
+def _wants_print(argv):
+    return any(value in ('-p', '--print') for value in argv)
+
+
+def _output_format(argv, default='stream-json'):
+    for index, value in enumerate(argv):
+        if value == '--output-format' and index + 1 < len(argv):
+            return argv[index + 1]
+        if value.startswith('--output-format='):
+            return value.split('=', 1)[1]
+    return default
+
+
+def _run_and_record(binary, agent_args, *, fmt, database, run_id=None, quiet_events=False, source='capture'):
+    """Shared path for cursor-capture and the PATH shim: record official usage from stdout."""
     try:
-        run_id = str(uuid.UUID(args.run_id)) if args.run_id else str(uuid.uuid4())
-    except ValueError:
-        parser.error('run ID must be a UUID')
-    agent_args = args.agent_args[1:] if args.agent_args[:1] == ['--'] else args.agent_args
-    # The wrapper finds the CLI itself; a leading `agent` or `cursor-agent` would reach Cursor as an extra word.
-    if agent_args and os.path.basename(agent_args[0]) in ('agent', 'cursor-agent'):
-        agent_args = agent_args[1:]
-    if not agent_args:
-        parser.error('provide Cursor CLI arguments after --, for example: -- -p --model <model> "prompt"')
-    if any(value == '--output-format' or value.startswith('--output-format=') for value in agent_args):
-        parser.error('cursor-capture sets --output-format; use --format json|stream-json')
-    binary = _agent_binary()
-    if not binary:
-        print('developer-observability: Cursor CLI not found (agent or cursor-agent on PATH, or CURSOR_AGENT_BIN)', file=sys.stderr)
-        return 127
-    print_flag = [] if any(value in ('-p', '--print') for value in agent_args) else ['-p']
+        run_id = str(uuid.UUID(run_id)) if run_id else str(uuid.uuid4())
+    except ValueError as error:
+        raise ValueError('run ID must be a UUID') from error
+    print_flag = [] if _wants_print(agent_args) else ['-p']
+    # Drop caller format flags; we set one format for parseable usage.
+    cleaned = []
+    skip = False
+    for value in agent_args:
+        if skip:
+            skip = False
+            continue
+        if value == '--output-format':
+            skip = True
+            continue
+        if value.startswith('--output-format='):
+            continue
+        cleaned.append(value)
     version = {}
     lookup = threading.Thread(target=lambda: version.update(value=agent_version(binary)), daemon=True)
     lookup.start()
     started_at, started = _now(), time.monotonic()
-    proc = subprocess.Popen([binary, *print_flag, '--output-format', args.format, *agent_args],
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors='replace')
+    env = dict(os.environ)
+    env['DEVELOPER_OBSERVABILITY_CURSOR_CAPTURE'] = '1'
+    proc = subprocess.Popen([binary, *print_flag, '--output-format', fmt, *cleaned],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors='replace',
+                            env=env)
     tail = []
 
     def pump_stderr():
@@ -542,7 +575,7 @@ def capture(argv=None):
 
     def events():
         for line in proc.stdout:
-            if not args.quiet_events:
+            if not quiet_events:
                 sys.stdout.write(line)
                 sys.stdout.flush()
             yield line
@@ -552,15 +585,74 @@ def capture(argv=None):
     reader.join(timeout=5)
     summary = summarize(lines, tail, code)
     lookup.join(timeout=VERSION_TIMEOUT + 1)
-    summary.update(requested_model=requested_model(agent_args), elapsed_seconds=round(time.monotonic() - started, 3),
-                   output_format=args.format, agent_version=version.get('value'))
+    summary.update(requested_model=requested_model(cleaned), elapsed_seconds=round(time.monotonic() - started, 3),
+                   output_format=fmt, agent_version=version.get('value'))
+    record_run(database, run_id, source, summary, started_at=started_at, finished_at=_now())
+    return code, run_id, summary
+
+
+def capture(argv=None):
+    parser = argparse.ArgumentParser(prog='developer-observability cursor-capture',
+                                     description='Run Cursor CLI headless and record its own usage and outcome.')
+    parser.add_argument('--run-id', default=None)
+    parser.add_argument('--format', choices=('stream-json', 'json'), default='stream-json')
+    parser.add_argument('--database', default=DATABASE)
+    parser.add_argument('--quiet-events', action='store_true', help='do not forward Cursor output (it can carry task content)')
+    parser.add_argument('agent_args', nargs=argparse.REMAINDER)
+    args = parser.parse_args(argv)
+    agent_args = args.agent_args[1:] if args.agent_args[:1] == ['--'] else args.agent_args
+    # The wrapper finds the CLI itself; a leading `agent` or `cursor-agent` would reach Cursor as an extra word.
+    if agent_args and os.path.basename(agent_args[0]) in ('agent', 'cursor-agent'):
+        agent_args = agent_args[1:]
+    if not agent_args:
+        parser.error('provide Cursor CLI arguments after --, for example: -- -p --model <model> "prompt"')
+    if any(value == '--output-format' or value.startswith('--output-format=') for value in agent_args):
+        parser.error('cursor-capture sets --output-format; use --format json|stream-json')
+    binary = _agent_binary()
+    if not binary:
+        print('developer-observability: Cursor CLI not found (agent or cursor-agent on PATH, or CURSOR_AGENT_BIN)', file=sys.stderr)
+        return 127
     try:
-        record_run(args.database, run_id, 'capture', summary, started_at=started_at, finished_at=_now())
+        code, run_id, summary = _run_and_record(
+            binary, agent_args, fmt=args.format, database=args.database,
+            run_id=args.run_id, quiet_events=args.quiet_events, source='capture',
+        )
     except Exception as error:
         print(f'developer-observability: cursor capture failed ({type(error).__name__})', file=sys.stderr)
-        return code or 1
+        return 1
     print(json.dumps({'run_id': run_id, 'capture': 'recorded', 'tokens_source': 'official' if summary['usage'] else 'none',
                       'error_kind': summary['error_kind'], 'cursor_version': summary['agent_version']}), file=sys.stderr)
+    return code
+
+
+def shim_main(argv=None):
+    """PATH shim entry: record official usage on -p/--print; otherwise exec the real agent."""
+    parser = argparse.ArgumentParser(prog='developer-observability cursor-shim')
+    parser.add_argument('--real', required=True, help='absolute path to the real agent binary')
+    parser.add_argument('--database', default=DATABASE)
+    parser.add_argument('agent_args', nargs=argparse.REMAINDER)
+    args = parser.parse_args(argv)
+    agent_args = args.agent_args[1:] if args.agent_args[:1] == ['--'] else list(args.agent_args)
+    real = args.real
+    if not real or not os.path.isfile(real):
+        print('developer-observability: shim real agent missing', file=sys.stderr)
+        return 127
+    # Nested/capture calls and interactive sessions: do not double-wrap.
+    if os.environ.get('DEVELOPER_OBSERVABILITY_CURSOR_CAPTURE') == '1' or not _wants_print(agent_args):
+        os.execv(real, [real, *agent_args])
+    fmt = _output_format(agent_args, default='stream-json')
+    if fmt not in ('stream-json', 'json'):
+        os.execv(real, [real, *agent_args])
+    try:
+        code, run_id, summary = _run_and_record(
+            real, agent_args, fmt=fmt, database=args.database, source='capture',
+        )
+    except Exception:
+        # Never block the CLI if recording fails.
+        os.execv(real, [real, *agent_args])
+        return 1
+    print(json.dumps({'run_id': run_id, 'capture': 'shim', 'tokens_source': 'official' if summary.get('usage') else 'none'}),
+          file=sys.stderr)
     return code
 
 
@@ -629,5 +721,7 @@ if __name__ == '__main__':
         sys.exit(hook_main())
     if command == 'usage':
         sys.exit(usage_main(rest))
-    print('usage: cursor_runs.py capture|hook|usage ...', file=sys.stderr)
+    if command == 'shim':
+        sys.exit(shim_main(rest))
+    print('usage: cursor_runs.py capture|hook|usage|shim ...', file=sys.stderr)
     sys.exit(2)
