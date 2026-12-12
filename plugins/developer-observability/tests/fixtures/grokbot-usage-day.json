@@ -1,0 +1,26 @@
+{
+  "schema": "developer-observability.grokbot-usage.v1",
+  "source": "grok-bot-app-export",
+  "note": "Bot-side feed only. Guru wires the export after merge. Fixture-only — not live Mini data.",
+  "rows": [
+    {
+      "schema": "developer-observability.grokbot-usage.v1",
+      "bot_id": "demo-bot-1",
+      "bot_name": "demo-bot",
+      "routine_id": "morning-check",
+      "routine_name": "Morning check",
+      "day": "2026-12-12",
+      "kind": "routine",
+      "project": "agent-plugins",
+      "backlog_id": "DO-19",
+      "tokens": {
+        "inputTokens": 100,
+        "cachedReadTokens": 20,
+        "cacheCreationTokens": 0,
+        "outputTokens": 30,
+        "reasoningTokens": 5,
+        "totalTokens": 130
+      }
+    }
+  ]
+}

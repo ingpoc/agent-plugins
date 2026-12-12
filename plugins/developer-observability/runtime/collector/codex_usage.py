@@ -94,11 +94,24 @@ def summarize(lines):
             'acceptance': 'unknown', 'cost': None}
 
 
-def record(path, task_id, category, summary):
+def record(path, task_id, category, summary, labels=None, environ=None):
     task_id = str(uuid.UUID(task_id))
     if category not in ('coding', 'research', 'computer_use', 'writing', 'analysis', 'other', 'unknown'):
         raise ValueError('unknown task category')
-    allowed = {'completed_turns', 'failed_turns', 'invalid_events', 'child_spawns', 'usage', 'thread_id', 'model', 'effort', 'acceptance', 'cost', 'requested_model', 'requested_effort', 'process_exit_code', 'elapsed_seconds', 'check_status', 'check_seconds', 'failed_usage_observations', 'failed_usage_truncated'}
+    try:
+        from collector import usage_labels
+    except ImportError:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import usage_labels
+    summary = dict(summary)
+    labels = labels or usage_labels.resolve(
+        kind=summary.get('kind') or category, project=summary.get('project'),
+        backlog_id=summary.get('backlog_id'), environ=environ, default_kind=category,
+    )
+    summary = usage_labels.attach(summary, labels)
+    if labels['kind'] in ('coding', 'research', 'computer_use', 'writing', 'analysis', 'other', 'unknown'):
+        category = labels['kind']
+    allowed = {'completed_turns', 'failed_turns', 'invalid_events', 'child_spawns', 'usage', 'thread_id', 'model', 'effort', 'acceptance', 'cost', 'requested_model', 'requested_effort', 'process_exit_code', 'elapsed_seconds', 'check_status', 'check_seconds', 'failed_usage_observations', 'failed_usage_truncated', 'kind', 'project', 'backlog_id'}
     if not isinstance(summary, dict) or set(summary) - allowed or not isinstance(summary.get('usage'), dict) or set(summary['usage']) - set(FIELDS):
         raise ValueError('invalid usage summary fields')
     if summary.get('acceptance', 'unknown') != 'unknown' or summary.get('cost') is not None:

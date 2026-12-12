@@ -11,6 +11,10 @@ import uuid
 
 from codex_usage import record, summarize
 from codex_sessions import effective_config
+try:
+    from collector import usage_labels
+except ImportError:
+    import usage_labels
 
 
 def requested_config(args):
@@ -35,6 +39,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--task-id', default=None)
     parser.add_argument('--category', choices=('coding', 'research', 'computer_use', 'writing', 'analysis', 'other', 'unknown'), default='unknown')
+    parser.add_argument('--kind', default=None)
+    parser.add_argument('--project', default=None)
+    parser.add_argument('--backlog-id', default=None)
     parser.add_argument('--database', default='~/.local/share/developer-observability/task-usage.sqlite3')
     parser.add_argument('--quiet-events', action='store_true', help='do not forward raw Codex events')
     parser.add_argument('--verify', help='caller-supplied executable check, run after a successful task')
@@ -74,8 +81,13 @@ def main():
         except (OSError, subprocess.TimeoutExpired):
             summary['check_status'] = 'error'
         summary['check_seconds'] = round(time.monotonic() - check_started, 3)
+    labels = usage_labels.resolve(
+        kind=args.kind or args.category, project=args.project, backlog_id=args.backlog_id,
+        default_kind=args.category,
+    )
+    summary = usage_labels.attach(summary, labels)
     try:
-        record(args.database, task_id, args.category, summary)
+        record(args.database, task_id, args.category, summary, labels=labels)
     except Exception as error:
         print(f'developer-observability: usage capture failed ({type(error).__name__})', file=sys.stderr)
         return summary['process_exit_code'] or 1
