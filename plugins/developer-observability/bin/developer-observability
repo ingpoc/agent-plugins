@@ -37,6 +37,20 @@ if [ "${1:-}" = ensure-hooks ]; then
   fi
   exec "$PY" "$ROOT/runtime/ensure_usage_hooks.py" "$@"
 fi
+if [ "${1:-}" = ensure-codex-otel ]; then
+  shift
+  if [ ! -x "$PY" ]; then
+    PY=$(command -v python3) || { echo "developer-observability: python3 not found" >&2; exit 127; }
+  fi
+  exec "$PY" "$ROOT/runtime/ensure_codex_otel.py" "$@"
+fi
+if [ "${1:-}" = otel-serve ]; then
+  shift
+  if [ ! -x "$PY" ]; then
+    PY=$(command -v python3) || { echo "developer-observability: python3 not found" >&2; exit 127; }
+  fi
+  exec "$PY" "$ROOT/runtime/otel_server.py" "$@"
+fi
 if [ "${1:-}" = usage-efficiency ]; then
   shift
   if [ ! -x "$PY" ]; then
