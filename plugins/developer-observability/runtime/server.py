@@ -27,7 +27,7 @@ class AppsExtension(Extension):
         return {'mimeTypes': ['text/html;profile=mcp-app']}
 
 
-server = MCPServer('developer-observability', extensions=[AppsExtension()], version='0.1.44', instructions=(
+server = MCPServer('developer-observability', extensions=[AppsExtension()], version='0.1.45', instructions=(
     'Prefer compact, high-signal reads: diagnose for triage, tasks → one task → one needed step, '
     'and PR issues → one selected issue or evidence facet. '
     'Expand only for a named gap; do not relay full payloads or raw logs. '
@@ -374,6 +374,18 @@ def observability_grok_runs(job_id: str | None = None, product: str | None = Non
         result = read_jobs(path, job_id=job_id, product=product, limit=limit)
     except Exception:
         result = {'error': 'grok_runs_unavailable'}
+        return CallToolResult(isError=True, content=[TextContent(type='text', text=json.dumps(result))], structuredContent=result)
+    return CallToolResult(content=[TextContent(type='text', text=json.dumps(result))], structuredContent=result)
+
+
+@server.tool(annotations=READ)
+def observability_usage_efficiency() -> CallToolResult:
+    """Cache-hit rate per harness (cache_read / total_input) and per-job token budgets for labeled usage rows."""
+    from collector.usage_efficiency import summarize
+    try:
+        result = summarize()
+    except Exception:
+        result = {'error': 'usage_efficiency_unavailable'}
         return CallToolResult(isError=True, content=[TextContent(type='text', text=json.dumps(result))], structuredContent=result)
     return CallToolResult(content=[TextContent(type='text', text=json.dumps(result))], structuredContent=result)
 

@@ -26,6 +26,7 @@ ALLOWED_TOOLS = {
     "observability_recommendation",
     "observability_decide",
     "observability_round",
+    "observability_usage_efficiency",
 }
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -144,6 +145,11 @@ def usage_payload(query):
         series["grok"] = read_jobs(database_path())
     except Exception:
         pass
+    try:
+        from collector.usage_efficiency import summarize
+        series["efficiency"] = summarize()
+    except Exception:
+        series["efficiency"] = {"status": "unavailable"}
     return series
 
 
