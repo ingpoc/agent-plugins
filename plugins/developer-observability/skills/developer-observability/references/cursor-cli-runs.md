@@ -5,7 +5,7 @@ Cursor CLI headless runs (`agent` / `cursor-agent`) are captured by default once
 ## How capture works
 
 - **Hooks (default, every Cursor session):** `hooks/cursor-hooks.json` runs `cursor-hook` on `sessionStart`, `stop` and `sessionEnd`, resolving the launcher from `CURSOR_PLUGIN_ROOT`, then `~/.agents/plugins/developer-observability`, then `~/.cursor/plugins/local/developer-observability`. Each event is stored in `cursor_hook_events`. On `stop` / `sessionEnd` the hook also upserts a `cursor_runs` row (`source=hook`) so runs are automatic, not only events. Metadata kept: `conversation_id`, `model`, `model_id`, `model_params`, `cursor_version`, status or reason, `duration_ms`, scrubbed error, labels. Prompts, transcripts, email and tool data are dropped. The hook always exits 0 and prints `{}`. Set `DEVELOPER_OBSERVABILITY_CURSOR_HOOK=0` to switch it off. Backfill existing events with `cursor-usage --sync-hooks`.
-- **Tokens (Cursor's own result):** hooks still carry no tokens (Cursor does not put `usage` on hooks). Official tokens appear only in the terminal `result` of `-p --output-format json|stream-json`, so run headless jobs through the wrapper:
+- **Tokens (Cursor's own result, automatic):** hooks still carry no tokens. Official tokens appear only in the terminal `result` of `-p --output-format json|stream-json`. `ensure-hooks` installs a PATH shim for `agent` / `cursor-agent` so those headless print runs record usage automatically (same path as `cursor-capture`). Opt out with `DEVELOPER_OBSERVABILITY_WRAP_AGENT=0`. You can still call the wrapper explicitly:
 
   ```
   bin/developer-observability cursor-capture --format json -- --trust -p --model <model> "prompt"

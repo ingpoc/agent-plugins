@@ -136,6 +136,7 @@ class EnsureHooksTests(unittest.TestCase):
             self.assertIn("grok-hook", grok.read_text())
             self.assertIn("codex-hook", codex.read_text())
             self.assertEqual(result["status"], "ok")
+            self.assertIn("cursor_agent_shim", result)
 
 
 if __name__ == "__main__":

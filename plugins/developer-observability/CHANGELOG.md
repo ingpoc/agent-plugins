@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.46
+
+- Automatic official Cursor CLI tokens: `ensure-hooks` installs a PATH shim for `agent` / `cursor-agent` so headless `-p`/`--print` runs record the same result `usage` as `cursor-capture` without a manual wrapper (DO-19 B2). Interactive sessions pass through. Set `DEVELOPER_OBSERVABILITY_WRAP_AGENT=0` to skip.
+
 ## 0.1.45
 
 - Cache-hit rate per harness (`cache_read / total_input`) and soft per-job token budgets for labeled usage rows via `usage-efficiency`, MCP `observability_usage_efficiency`, and `GET /api/usage` `efficiency` (DO-30).

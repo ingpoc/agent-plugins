@@ -59,8 +59,9 @@ case "${1:-}" in
     fi
     exec "$PY" "$ROOT/runtime/collector/grok_usage.py" hook "$@"
     ;;
-  cursor-capture|cursor-usage|cursor-hook)
+  cursor-capture|cursor-usage|cursor-hook|cursor-shim)
     # Cursor CLI run capture (stdlib only). cursor-hook is what hooks/cursor-hooks.json runs.
+    # cursor-shim is the PATH wrapper installed by ensure-hooks for automatic official tokens.
     sub=${1#cursor-}
     shift
     if [ ! -x "$PY" ]; then

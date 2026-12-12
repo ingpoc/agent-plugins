@@ -213,6 +213,38 @@ class LauncherTests(unittest.TestCase):
                                             '--exit-code', '1').stdout)
         self.assertEqual(back['runs'][0]['error_kind'], 'plan_refusal')
 
+    def test_path_shim_records_official_tokens_on_print(self):
+        agent = self.fake_agent('success.stream.jsonl')
+        run = self.run_launcher('cursor-shim', '--real', agent, '--database', self.db, '--',
+                                '-p', '--model', 'gemini-4-neon-high', 'hello')
+        self.assertEqual(run.returncode, 0, run.stderr)
+        receipt = json.loads(run.stderr.strip().splitlines()[-1])
+        self.assertEqual(receipt['capture'], 'shim')
+        self.assertEqual(receipt['tokens_source'], 'official')
+        row = json.loads(self.run_launcher('cursor-usage', '--database', self.db, '--run', receipt['run_id']).stdout)['runs'][0]
+        self.assertEqual(row['tokens_source'], 'official')
+        self.assertEqual(row['tokens_total'], 15780)
+
+    def test_ensure_hooks_installs_agent_shim(self):
+        import ensure_usage_hooks
+        home = self.dir
+        real = Path(self.fake_agent('success.stream.jsonl'))
+        versions = home / '.local/share/cursor-agent/versions/test'
+        versions.mkdir(parents=True)
+        target = versions / 'cursor-agent'
+        target.write_bytes(real.read_bytes())
+        target.chmod(0o755)
+        bindir = home / '.local/bin'
+        bindir.mkdir(parents=True)
+        (bindir / 'agent').symlink_to(target)
+        result = ensure_usage_hooks.write_cursor_agent_shim(home=home)
+        self.assertEqual(result['status'], 'ok')
+        shim = bindir / 'agent'
+        self.assertTrue(shim.is_file())
+        self.assertIn('developer-observability cursor agent shim', shim.read_text())
+        self.assertEqual((home / '.local/share/developer-observability/shims/agent.target').read_text().strip(),
+                         str(target.resolve()))
+
     def test_hook_entry_through_the_launcher(self):
         payload = json.dumps({'hook_event_name': 'stop', 'conversation_id': 'bbbbbbbb-1111-4111-8111-bbbbbbbbbbbb',
                               'status': 'completed', 'model': 'composer-2.5', 'cursor_version': '2026.11.19-f005e9d'})

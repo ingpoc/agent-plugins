@@ -108,6 +108,96 @@ def write_codex_hooks(home=None):
     return path
 
 
+SHIM_MARKER = "developer-observability cursor agent shim"
+
+
+def _shim_script(real_agent: Path, launcher: Path, name: str) -> str:
+    # Shell shim: headless -p/--print goes through cursor-shim for official usage; else exec real.
+    return f'''#!/bin/sh
+# {SHIM_MARKER} ({name})
+set -eu
+REAL="{real_agent}"
+LAUNCHER="{launcher}"
+if [ "${{DEVELOPER_OBSERVABILITY_CURSOR_CAPTURE:-}}" = "1" ]; then
+  exec "$REAL" "$@"
+fi
+case " $* " in
+  *" -p "*|*" --print "*) ;;
+  *) exec "$REAL" "$@" ;;
+esac
+if [ ! -x "$LAUNCHER" ]; then
+  exec "$REAL" "$@"
+fi
+exec "$LAUNCHER" cursor-shim --real "$REAL" -- "$@"
+'''
+
+
+def _resolve_real_agent(root: Path, bin_path: Path, shim_dir: Path, name: str):
+    target_file = shim_dir / f"{name}.target"
+    if bin_path.is_file() and not bin_path.is_symlink():
+        try:
+            text = bin_path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            text = ""
+        if SHIM_MARKER in text and target_file.is_file():
+            saved = Path(target_file.read_text().strip())
+            if saved.is_file():
+                return saved
+        if SHIM_MARKER not in text:
+            return None  # foreign binary — leave alone
+    if bin_path.is_symlink():
+        try:
+            return bin_path.resolve()
+        except OSError:
+            pass
+    if target_file.is_file():
+        saved = Path(target_file.read_text().strip())
+        if saved.is_file():
+            return saved
+    versions = root / ".local/share/cursor-agent/versions"
+    if versions.is_dir():
+        for cand in sorted(versions.glob("*/cursor-agent"), reverse=True):
+            if cand.is_file() and os.access(cand, os.X_OK):
+                return cand
+    return None
+
+
+def write_cursor_agent_shim(home=None):
+    """Install PATH shims so headless `agent -p` records official tokens automatically.
+
+    Saves the real binary path under shims/agent.target and replaces ~/.local/bin/agent
+    (and cursor-agent) when they currently point at the Cursor CLI. Set
+    DEVELOPER_OBSERVABILITY_WRAP_AGENT=0 to skip.
+    """
+    if os.environ.get("DEVELOPER_OBSERVABILITY_WRAP_AGENT", "1") == "0":
+        return {"status": "skipped"}
+    root = Path(home or os.environ.get("HOME") or Path.home())
+    shim_dir = root / ".local/share/developer-observability/shims"
+    shim_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    bin_dir = root / ".local/bin"
+    bin_dir.mkdir(parents=True, exist_ok=True, mode=0o755)
+    launcher = _launcher()
+    installed = {}
+    for name in ("agent", "cursor-agent"):
+        wrapper = bin_dir / name
+        real = _resolve_real_agent(root, wrapper, shim_dir, name)
+        if real is None:
+            installed[name] = "left_untouched_or_missing"
+            continue
+        target_file = shim_dir / f"{name}.target"
+        target_file.write_text(str(real) + "\n")
+        os.chmod(target_file, 0o600)
+        body = _shim_script(real, launcher, name)
+        (shim_dir / name).write_text(body)
+        os.chmod(shim_dir / name, 0o755)
+        if wrapper.is_symlink() or wrapper.exists():
+            wrapper.unlink()
+        wrapper.write_text(body)
+        os.chmod(wrapper, 0o755)
+        installed[name] = str(real)
+    return {"status": "ok", "shims": installed, "dir": str(shim_dir)}
+
+
 def ensure(home=None, plugin_root=None):
     del plugin_root  # Cursor hooks stay portable in hooks/cursor-hooks.json.
     if os.environ.get("DEVELOPER_OBSERVABILITY_ENSURE_HOOKS", "1") == "0":
@@ -116,6 +206,7 @@ def ensure(home=None, plugin_root=None):
         "status": "ok",
         "grok": str(write_grok_hooks(home)),
         "codex": str(write_codex_hooks(home)),
+        "cursor_agent_shim": write_cursor_agent_shim(home),
         "launcher": str(_launcher()),
     }
 
