@@ -177,9 +177,21 @@ class APITests(unittest.TestCase):
             self.api.recommendation('a')
         self.data['generated_at'] = '2000-01-01T00:00:00Z'
         self.write()
-        self.assertEqual(self.api.projects()['freshness'], 'stale')
+        stale = self.api.projects()
+        self.assertEqual(stale['freshness'], 'stale')
+        self.assertIn('older than 24h', stale.get('next_step', ''))
+        brief = self.api.brief('a')
+        self.assertEqual(brief['freshness'], 'stale')
+        self.assertTrue(brief['brief']['digest'][0].startswith('STALE:'))
+        self.assertIn('no issues', brief['next_step'])
         with self.assertRaises(ValueError):
             self.api.decide('a', 'state', {}, self.api.projects()['snapshot_id'])
+        # Within 24h remains fresh even when older than five minutes.
+        from datetime import datetime, timezone, timedelta
+        recent = (datetime.now(timezone.utc) - timedelta(hours=12)).isoformat().replace('+00:00', 'Z')
+        self.data['generated_at'] = recent
+        self.write()
+        self.assertEqual(self.api.projects()['freshness'], 'fresh')
         path.unlink()
         empty = self.api.projects()
         self.assertEqual((empty['freshness'], empty['data_source']['status']), ('unavailable', 'no_findings'))

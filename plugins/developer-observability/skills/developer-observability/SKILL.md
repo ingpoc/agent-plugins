@@ -13,6 +13,7 @@ Findings: select IDs → `observability_diagnose(issue_ids, snapshot_id)` →
 PRs: one ID → compact `issue_id`; add one `trail`/`jobs` facet if needed.
 Diagnostics off; return evidence, uncertainty, next step; omit dumps/raw logs.
 scope=all on request.
+Call `observability_diagnose` or `observability_issues(scope=now)` only on the 2nd failure of the same step or right before a PR; check freshness first; never read the raw viewer JSON (~91 KB).
 
 | When | Load |
 | --- | --- |

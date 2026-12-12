@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.42
+
+- Daily no-LLM collect LaunchAgent is installed by `runtime/install.py` (`com.ingpoc.developer-observability.collect`). Snapshot freshness is fresh for 24h and stale after; stale queries carry a next step that forbids treating empty active counts as no issues (DO-28).
+- Skill: call diagnose or issues(scope=now) only on the 2nd failure of the same step or right before a PR; check freshness first; never read the raw viewer JSON (DO-32).
+- Viewer GET `/api/health`, `/api/projects`, and `/api/tasks` return JSON instead of 404 (DO-33).
+
 ## 0.1.41
 
 - Grok Build and Grok Bot job tokens are recorded from `grok usage`, per job and per round. Unknown fields are the string `not_reported`. `grok-usage` syncs discovered sessions, `grok-hook` records the current session, and `observability_grok_runs` reads them back.

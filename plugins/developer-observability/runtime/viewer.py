@@ -189,6 +189,61 @@ class ViewerHandler(BaseHTTPRequestHandler):
         if self.headers.get("Host") not in {f"127.0.0.1:{port}", f"localhost:{port}"}:
             self.send_error(403)
             return
+        if path == "/api/health":
+            # Presence of the route is not data freshness; clients must read freshness fields.
+            try:
+                from importlib import metadata
+                version = metadata.version("mcp")
+            except Exception:
+                version = "unknown"
+            plugin_version = "unknown"
+            try:
+                plugin_version = json.loads((ROOT / "plugin.json").read_text()).get("version", "unknown")
+            except Exception:
+                pass
+            self._send(json.dumps({
+                "ok": True,
+                "service": "developer-observability-viewer",
+                "plugin_version": plugin_version,
+                "mcp_dependency": version,
+                "note": "ok means the viewer process answered; check freshness on /api/projects before treating findings as current",
+            }), "application/json; charset=utf-8")
+            return
+        if path == "/api/projects":
+            query = parse_qs(request.query, keep_blank_values=False)
+            include = query.get("include_coverage", ["false"])[0].lower() in {"1", "true", "yes"}
+            try:
+                if str(ROOT / "runtime") not in __import__("sys").path:
+                    __import__("sys").path.insert(0, str(ROOT / "runtime"))
+                import server as module
+                payload = module.backend().projects(include_coverage=include)
+                self._send(json.dumps(payload), "application/json; charset=utf-8")
+            except (ValueError, OSError) as error:
+                code = str(error).split(":", 1)[0]
+                status = 400 if str(code).startswith("invalid_") else 500
+                self._send(json.dumps({"error": code}), "application/json; charset=utf-8", status)
+            return
+        if path == "/api/tasks":
+            query = parse_qs(request.query, keep_blank_values=False)
+            value = lambda key, default=None: query.get(key, [default])[0]
+            project = value("project", "agent-plugins")
+            status_filter = value("status", "all")
+            cursor = value("cursor")
+            try:
+                limit = int(value("limit", "20"))
+            except (TypeError, ValueError):
+                limit = 20
+            try:
+                if str(ROOT / "runtime") not in __import__("sys").path:
+                    __import__("sys").path.insert(0, str(ROOT / "runtime"))
+                import server as module
+                payload = module.backend().tasks(project, status=status_filter, cursor=cursor, limit=limit)
+                self._send(json.dumps(payload), "application/json; charset=utf-8")
+            except (ValueError, OSError) as error:
+                code = str(error).split(":", 1)[0]
+                status = 400 if str(code).startswith("invalid_") else 404
+                self._send(json.dumps({"error": code}), "application/json; charset=utf-8", status)
+            return
         if path == "/api/usage":
             query = parse_qs(request.query, keep_blank_values=False)
             try:
