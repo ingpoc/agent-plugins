@@ -27,7 +27,7 @@ class AppsExtension(Extension):
         return {'mimeTypes': ['text/html;profile=mcp-app']}
 
 
-server = MCPServer('developer-observability', extensions=[AppsExtension()], version='0.1.42', instructions=(
+server = MCPServer('developer-observability', extensions=[AppsExtension()], version='0.1.44', instructions=(
     'Prefer compact, high-signal reads: diagnose for triage, tasks → one task → one needed step, '
     'and PR issues → one selected issue or evidence facet. '
     'Expand only for a named gap; do not relay full payloads or raw logs. '

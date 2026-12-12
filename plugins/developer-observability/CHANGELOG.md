@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.44
+
+- Automatic usage capture for Codex (Stop hook over recent session files) and Cursor (launcher fallback when `CURSOR_PLUGIN_ROOT` is unset).
+- Restores Grok Build capture: durable `~/.grok/hooks/developer-observability-usage.json` plus StopCancelled/StopFailure; root cause of the 2 Dec stop was a one-shot `grok-usage sync` with plugin-only hooks that stopped writing while new sessions remained discoverable.
+- Grok Bot rows use product `grok-bot` with routine/job labels when bot sessions exist.
+- Every new usage record carries `kind`, `project`, and `backlog_id` (DO-19, DO-29).
+
 ## 0.1.42
 
 - Daily no-LLM collect LaunchAgent is installed by `runtime/install.py` (`com.ingpoc.developer-observability.collect`). Snapshot freshness is fresh for 24h and stale after; stale queries carry a next step that forbids treating empty active counts as no issues (DO-28).
