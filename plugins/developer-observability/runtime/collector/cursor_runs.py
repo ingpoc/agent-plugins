@@ -28,6 +28,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from collector.scrub import scrub  # noqa: E402
+from collector import usage_labels  # noqa: E402
 
 DATABASE = '~/.local/share/developer-observability/task-usage.sqlite3'
 HOOK_EVENTS = {'sessionStart', 'stop', 'sessionEnd', 'subagentStop'}
@@ -168,13 +169,21 @@ def _connect(path):
     return db
 
 
-def record_run(path, run_id, source, summary, started_at=None, finished_at=None):
+def record_run(path, run_id, source, summary, started_at=None, finished_at=None, labels=None, environ=None):
     run_id = str(uuid.UUID(run_id))
     if source not in ('capture', 'ingest'):
         raise ValueError('unknown source')
     allowed = {'session_id', 'request_id', 'model_display', 'envelope', 'result_subtype', 'is_error', 'duration_ms',
                'duration_api_ms', 'usage', 'error_kind', 'error_message', 'invalid_lines', 'tool_calls',
-               'process_exit_code', 'requested_model', 'elapsed_seconds', 'output_format', 'agent_version', 'available_models'}
+               'process_exit_code', 'requested_model', 'elapsed_seconds', 'output_format', 'agent_version',
+               'available_models', 'kind', 'project', 'backlog_id'}
+    summary = dict(summary)
+    labels = labels or usage_labels.resolve(
+        kind=summary.get('kind'), project=summary.get('project'), backlog_id=summary.get('backlog_id'),
+        environ=environ, cwd=(summary.get('workspace') if isinstance(summary.get('workspace'), str) else None),
+        default_kind='coding',
+    )
+    summary = usage_labels.attach(summary, labels)
     if set(summary) - allowed:
         raise ValueError('invalid cursor run fields')
     with _connect(path) as db:
@@ -196,21 +205,28 @@ def hook_row(payload, environ=None):
     status = payload.get('status') or payload.get('reason')
     error = payload.get('error_message')
     roots = payload.get('workspace_roots') if isinstance(payload.get('workspace_roots'), list) else []
-    return {'event': event, 'session_id': _id(payload.get('session_id') or payload.get('conversation_id')),
-            'generation_id': _id(payload.get('generation_id')),
-            'model': _model(payload.get('model')), 'model_id': _model(payload.get('model_id')),
-            'model_params': [{'id': str(p.get('id'))[:40], 'value': str(p.get('value'))[:40]} for p in params[:8]
-                             if isinstance(p, dict) and p.get('id') is not None],
-            'cursor_version': version,
-            'client': 'cli' if version and _CLI_VERSION.fullmatch(version) else ('ide' if version else 'unknown'),
-            'status': status if status in STATUSES else None,
-            'final_status': scrub(payload.get('final_status'), 40) or None,
-            'duration_ms': _int(payload.get('duration_ms')),
-            'is_background_agent': payload.get('is_background_agent') if isinstance(payload.get('is_background_agent'), bool) else None,
-            'composer_mode': payload.get('composer_mode') if payload.get('composer_mode') in ('agent', 'ask', 'edit', 'plan') else None,
-            'error_kind': classify_error(error) if isinstance(error, str) and error.strip() else None,
-            'error_message': scrub(error, 160) or None if isinstance(error, str) else None,
-            'workspace': scrub(roots[0], 120) or None if roots and isinstance(roots[0], str) else None}
+    workspace = scrub(roots[0], 120) or None if roots and isinstance(roots[0], str) else None
+    labels = usage_labels.resolve(
+        kind=payload.get('kind'), project=payload.get('project'), backlog_id=payload.get('backlog_id'),
+        environ=environ, cwd=workspace, default_kind='coding',
+    )
+    return usage_labels.attach({
+        'event': event, 'session_id': _id(payload.get('session_id') or payload.get('conversation_id')),
+        'generation_id': _id(payload.get('generation_id')),
+        'model': _model(payload.get('model')), 'model_id': _model(payload.get('model_id')),
+        'model_params': [{'id': str(p.get('id'))[:40], 'value': str(p.get('value'))[:40]} for p in params[:8]
+                         if isinstance(p, dict) and p.get('id') is not None],
+        'cursor_version': version,
+        'client': 'cli' if version and _CLI_VERSION.fullmatch(version) else ('ide' if version else 'unknown'),
+        'status': status if status in STATUSES else None,
+        'final_status': scrub(payload.get('final_status'), 40) or None,
+        'duration_ms': _int(payload.get('duration_ms')),
+        'is_background_agent': payload.get('is_background_agent') if isinstance(payload.get('is_background_agent'), bool) else None,
+        'composer_mode': payload.get('composer_mode') if payload.get('composer_mode') in ('agent', 'ask', 'edit', 'plan') else None,
+        'error_kind': classify_error(error) if isinstance(error, str) and error.strip() else None,
+        'error_message': scrub(error, 160) or None if isinstance(error, str) else None,
+        'workspace': workspace,
+    }, labels)
 
 
 def record_hook(path, payload, environ=None, at=None):
@@ -269,6 +285,14 @@ def _merge(session_id, runs, hooks):
         wall_ms, wall_source = None, None
     sources = sorted({run[2]} if run else set()) + (['hook'] if hooks else [])
     model_id = (hook_model or {}).get('model_id') or (hook_model or {}).get('model') or summary.get('requested_model')
+    label_source = summary if summary.get('kind') else (last or start_hook or {})
+    labels = usage_labels.resolve(
+        kind=label_source.get('kind') or summary.get('kind'),
+        project=label_source.get('project') or summary.get('project'),
+        backlog_id=label_source.get('backlog_id') or summary.get('backlog_id'),
+        cwd=label_source.get('workspace') or summary.get('workspace'),
+        default_kind='coding',
+    )
     return {'run_id': run[0] if run else None, 'session_id': session_id, 'request_id': summary.get('request_id'),
             'source': '+'.join(sources), 'client': next((h['client'] for h in hooks if h.get('client') != 'unknown'), 'cli' if run else 'unknown'),
             'cursor_version': next((h['cursor_version'] for h in hooks if h.get('cursor_version')), None) or summary.get('agent_version'),
@@ -285,7 +309,8 @@ def _merge(session_id, runs, hooks):
             'wall_ms': wall_ms, 'wall_source': wall_source, 'duration_api_ms': summary.get('duration_api_ms'),
             'exit_code': exit_code, 'status': status, 'error_kind': error_kind,
             'error_message': summary.get('error_message') or (hook_error or {}).get('error_message'),
-            'tool_calls': summary.get('tool_calls'), 'hook_events': [h['event'] for h in hooks]}
+            'tool_calls': summary.get('tool_calls'), 'hook_events': [h['event'] for h in hooks],
+            **labels}
 
 
 def read_runs(path, run_id=None, session_id=None, since=None, until=None, limit=20, client=None):

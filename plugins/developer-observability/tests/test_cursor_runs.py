@@ -209,9 +209,13 @@ class LauncherTests(unittest.TestCase):
 
     def test_cursor_hooks_manifest(self):
         hooks = json.loads((ROOT / 'hooks/cursor-hooks.json').read_text())
-        command = '"$CURSOR_PLUGIN_ROOT/bin/developer-observability" cursor-hook'
-        self.assertEqual(hooks, {'version': 1, 'hooks': {event: [{'command': command, 'timeout': 5}]
-                                                         for event in ('sessionStart', 'stop', 'sessionEnd')}})
+        self.assertEqual(hooks['version'], 1)
+        for event in ('sessionStart', 'stop', 'sessionEnd'):
+            command = hooks['hooks'][event][0]['command']
+            self.assertIn('cursor-hook', command)
+            self.assertIn('CURSOR_PLUGIN_ROOT', command)
+            self.assertIn('.agents/plugins/developer-observability', command)
+            self.assertEqual(hooks['hooks'][event][0]['timeout'], 5)
         self.assertEqual(json.loads((ROOT / '.cursor-plugin/plugin.json').read_text())['hooks'], './hooks/cursor-hooks.json')
 
 

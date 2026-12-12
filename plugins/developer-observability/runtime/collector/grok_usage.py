@@ -16,6 +16,11 @@ import sqlite3
 import subprocess
 import sys
 
+try:
+    from collector import usage_labels  # noqa: E402
+except ImportError:  # script mode: launcher runs this file directly
+    import usage_labels  # noqa: E402
+
 NOT_REPORTED = "not_reported"
 PRODUCTS = ("grok-build", "grok-bot")
 PARTS = ("uncached_input", "cache_read", "cache_write", "output", "reasoning", "total")
@@ -142,8 +147,18 @@ def _stamp(value):
     return value if isinstance(value, str) and value.strip() else NOT_REPORTED
 
 
-def unknown_job(job_id, product=NOT_REPORTED):
-    return {
+def _labels_for(product, environ=None, cwd=None, kind=None, project=None, backlog_id=None):
+    default_kind = "job" if product in PRODUCTS else None
+    if product == "grok-bot" and kind is None:
+        default_kind = "routine"
+    return usage_labels.resolve(
+        kind=kind, project=project, backlog_id=backlog_id,
+        environ=environ, cwd=cwd, default_kind=default_kind,
+    )
+
+
+def unknown_job(job_id, product=NOT_REPORTED, labels=None):
+    row = {
         "job_id": job_id,
         "product": product if product in PRODUCTS else NOT_REPORTED,
         "model": NOT_REPORTED,
@@ -157,6 +172,7 @@ def unknown_job(job_id, product=NOT_REPORTED):
         "rounds": [],
         "rounds_source": NOT_REPORTED,
     }
+    return usage_labels.attach(row, labels or _labels_for(product))
 
 
 def _round_row(turn, fallback_model):
@@ -176,7 +192,7 @@ def _round_row(turn, fallback_model):
     }
 
 
-def normalize(payload, product_default=NOT_REPORTED):
+def normalize(payload, product_default=NOT_REPORTED, labels=None, environ=None, cwd=None):
     """One `grok usage` object, or one headless result, as a job and its rounds."""
     if not isinstance(payload, dict):
         raise ValueError("invalid grok usage")
@@ -188,8 +204,13 @@ def normalize(payload, product_default=NOT_REPORTED):
     explicit = payload.get("product") if payload.get("product") in PRODUCTS else None
     product = _product(model, explicit, product_default)
     updated = _stamp(payload.get("updatedAt") or payload.get("updated_at"))
+    resolved = labels or _labels_for(
+        product, environ=environ, cwd=cwd,
+        kind=payload.get("kind"), project=payload.get("project"),
+        backlog_id=payload.get("backlog_id"),
+    )
     if payload.get("usage_is_incomplete") is True or (session or {}).get("usage_is_incomplete") is True:
-        job = unknown_job(job_id, product)
+        job = unknown_job(job_id, product, labels=resolved)
         job["model"] = model
         job["updated_at"] = updated
         return job
@@ -204,7 +225,7 @@ def normalize(payload, product_default=NOT_REPORTED):
     else:
         rounds = []
         rounds_source = NOT_REPORTED
-    return {
+    return usage_labels.attach({
         "job_id": job_id,
         "product": product,
         "model": model,
@@ -217,7 +238,7 @@ def normalize(payload, product_default=NOT_REPORTED):
         "cost_source": cost_source,
         "rounds": rounds,
         "rounds_source": rounds_source,
-    }
+    }, resolved)
 
 
 def _connect(path):
@@ -319,30 +340,33 @@ def grok_usage_cli(session_id, binary=None, timeout=15):
     return data if isinstance(data, dict) else None
 
 
-def capture_session(path, session_id, runner, product_default=NOT_REPORTED):
+def capture_session(path, session_id, runner, product_default=NOT_REPORTED, environ=None, cwd=None):
     sid = _session_id(session_id)
     if sid is None:
         raise ValueError("invalid session id")
+    labels = _labels_for(product_default, environ=environ, cwd=cwd)
     payload = runner(sid)
     if not isinstance(payload, dict):
-        return record_job(path, unknown_job(sid, product_default))
+        return record_job(path, unknown_job(sid, product_default, labels=labels))
     payload_id = _session_id(payload.get("sessionId") or payload.get("session_id") or payload.get("job_id"))
     if payload_id is None:
         payload = {**payload, "sessionId": sid}
     elif payload_id != sid:
-        return record_job(path, unknown_job(sid, product_default))
+        return record_job(path, unknown_job(sid, product_default, labels=labels))
     try:
-        job = normalize(payload, product_default=product_default)
+        job = normalize(payload, product_default=product_default, labels=labels, environ=environ, cwd=cwd)
     except ValueError:
-        job = unknown_job(sid, product_default)
+        job = unknown_job(sid, product_default, labels=labels)
     return record_job(path, job)
 
 
-def sync_homes(path, homes, runner):
+def sync_homes(path, homes, runner, environ=None, cwd=None):
     recorded = []
     for root, product in homes:
         for sid in session_ids(root):
-            recorded.append(capture_session(path, sid, runner, product_default=product))
+            recorded.append(capture_session(
+                path, sid, runner, product_default=product, environ=environ, cwd=cwd or str(root),
+            ))
     return recorded
 
 
@@ -373,8 +397,8 @@ def read_jobs(path, job_id=None, product=None, limit=100):
     return {"status": "captured" if jobs else "not_captured", "per_job": jobs, "per_round": per_round}
 
 
-def ingest_payload(path, payload, product_default=NOT_REPORTED):
-    return record_job(path, normalize(payload, product_default=product_default))
+def ingest_payload(path, payload, product_default=NOT_REPORTED, environ=None, cwd=None):
+    return record_job(path, normalize(payload, product_default=product_default, environ=environ, cwd=cwd))
 
 
 def hook_capture(raw, environ, path, runner):
@@ -385,10 +409,12 @@ def hook_capture(raw, environ, path, runner):
     except ValueError:
         body = {}
     if isinstance(body, dict):
-        session = _session_id(body.get("session_id") or body.get("sessionId")) or session
+        session = _session_id(body.get("session_id") or body.get("sessionId") or body.get("sessionID")) or session
     if session is None:
         return None
-    return capture_session(path, session, runner, product_default=environ.get("GROK_OBSERVABILITY_PRODUCT") or NOT_REPORTED)
+    product = environ.get("GROK_OBSERVABILITY_PRODUCT") or NOT_REPORTED
+    cwd = environ.get("GROK_WORKSPACE_ROOT") or environ.get("CLAUDE_PROJECT_DIR") or (body.get("cwd") if isinstance(body, dict) else None)
+    return capture_session(path, session, runner, product_default=product, environ=environ, cwd=cwd)
 
 
 def _print(payload):
@@ -404,10 +430,23 @@ def main(argv=None):
     parser.add_argument("--product", choices=PRODUCTS)
     parser.add_argument("--limit", type=int, default=100)
     parser.add_argument("--home", default=None)
+    parser.add_argument("--kind", default=None)
+    parser.add_argument("--project", default=None)
+    parser.add_argument("--backlog-id", default=None)
     args = parser.parse_args(argv)
     path = Path(args.database).expanduser() if args.database else database_path()
     if args.command == "hook":
         try:
+            # Durable hooks heal the Dec-2 stop: plugin-only hooks did not keep writing.
+            runtime = str(Path(__file__).resolve().parents[1])
+            if runtime not in sys.path:
+                sys.path.insert(0, runtime)
+            try:
+                from ensure_usage_hooks import ensure as ensure_hooks
+            except ImportError:
+                ensure_hooks = None
+            if ensure_hooks is not None:
+                ensure_hooks()
             hook_capture(sys.stdin.read(1_000_000), os.environ, path, grok_usage_cli)
         except Exception:
             pass
@@ -418,7 +457,9 @@ def main(argv=None):
             print("grok-usage ingest FILE", file=sys.stderr)
             return 2
         payload = json.loads(Path(args.source).read_text())
-        job = ingest_payload(path, payload, product_default=args.product or NOT_REPORTED)
+        labels = _labels_for(args.product or NOT_REPORTED, kind=args.kind, project=args.project,
+                             backlog_id=args.backlog_id)
+        job = ingest_payload(path, {**payload, **labels}, product_default=args.product or NOT_REPORTED)
         _print(job)
         return 0
     if args.command == "capture":
@@ -426,11 +467,26 @@ def main(argv=None):
         if not sid:
             print("grok-usage capture SESSION", file=sys.stderr)
             return 2
-        job = capture_session(path, sid, grok_usage_cli, product_default=args.product or NOT_REPORTED)
+        environ = dict(os.environ)
+        if args.kind:
+            environ["OBSERVABILITY_TASK_KIND"] = args.kind
+        if args.project:
+            environ["OBSERVABILITY_PROJECT"] = args.project
+        if args.backlog_id:
+            environ["OBSERVABILITY_BACKLOG_ID"] = args.backlog_id
+        job = capture_session(path, sid, grok_usage_cli, product_default=args.product or NOT_REPORTED,
+                              environ=environ)
         _print(job)
         return 0
     if args.command == "sync":
-        sync_homes(path, default_homes(args.home), grok_usage_cli)
+        environ = dict(os.environ)
+        if args.kind:
+            environ["OBSERVABILITY_TASK_KIND"] = args.kind
+        if args.project:
+            environ["OBSERVABILITY_PROJECT"] = args.project
+        if args.backlog_id:
+            environ["OBSERVABILITY_BACKLOG_ID"] = args.backlog_id
+        sync_homes(path, default_homes(args.home), grok_usage_cli, environ=environ)
     result = read_jobs(path, job_id=args.job, product=args.product, limit=args.limit)
     _print(result)
     return 0

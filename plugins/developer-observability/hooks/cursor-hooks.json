@@ -3,19 +3,19 @@
   "hooks": {
     "sessionStart": [
       {
-        "command": "\"$CURSOR_PLUGIN_ROOT/bin/developer-observability\" cursor-hook",
+        "command": "sh -c 'for r in \"$CURSOR_PLUGIN_ROOT\" \"$HOME/.agents/plugins/developer-observability\" \"$HOME/.cursor/plugins/local/developer-observability\"; do case \"$r\" in \"\"|\\$*) ;; *) if [ -x \"$r/bin/developer-observability\" ]; then exec \"$r/bin/developer-observability\" cursor-hook; fi ;; esac; done; exit 0'",
         "timeout": 5
       }
     ],
     "stop": [
       {
-        "command": "\"$CURSOR_PLUGIN_ROOT/bin/developer-observability\" cursor-hook",
+        "command": "sh -c 'for r in \"$CURSOR_PLUGIN_ROOT\" \"$HOME/.agents/plugins/developer-observability\" \"$HOME/.cursor/plugins/local/developer-observability\"; do case \"$r\" in \"\"|\\$*) ;; *) if [ -x \"$r/bin/developer-observability\" ]; then exec \"$r/bin/developer-observability\" cursor-hook; fi ;; esac; done; exit 0'",
         "timeout": 5
       }
     ],
     "sessionEnd": [
       {
-        "command": "\"$CURSOR_PLUGIN_ROOT/bin/developer-observability\" cursor-hook",
+        "command": "sh -c 'for r in \"$CURSOR_PLUGIN_ROOT\" \"$HOME/.agents/plugins/developer-observability\" \"$HOME/.cursor/plugins/local/developer-observability\"; do case \"$r\" in \"\"|\\$*) ;; *) if [ -x \"$r/bin/developer-observability\" ]; then exec \"$r/bin/developer-observability\" cursor-hook; fi ;; esac; done; exit 0'",
         "timeout": 5
       }
     ]

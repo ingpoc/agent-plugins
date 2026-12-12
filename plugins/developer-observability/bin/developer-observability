@@ -23,6 +23,20 @@ if [ "${1:-}" = codex-usage ]; then
   fi
   exec "$PY" "$ROOT/runtime/collector/codex_usage.py" "$@"
 fi
+if [ "${1:-}" = codex-hook ]; then
+  shift
+  if [ ! -x "$PY" ]; then
+    PY=$(command -v python3) || { echo "developer-observability: python3 not found" >&2; exit 127; }
+  fi
+  exec "$PY" "$ROOT/runtime/collector/codex_hook.py" "$@"
+fi
+if [ "${1:-}" = ensure-hooks ]; then
+  shift
+  if [ ! -x "$PY" ]; then
+    PY=$(command -v python3) || { echo "developer-observability: python3 not found" >&2; exit 127; }
+  fi
+  exec "$PY" "$ROOT/runtime/ensure_usage_hooks.py" "$@"
+fi
 case "${1:-}" in
   grok-usage)
     shift
