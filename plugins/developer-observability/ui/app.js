@@ -120,7 +120,7 @@ function urlOf(sh) {
   if (sh.day !== null && sh.day !== undefined) p.push(`d=${sh.day}`);
   if (sh.since) p.push('since=1');
   if (sh.sort !== 'priority') p.push(`sort=${sh.sort}`);
-  if (sh.bcl) p.push('bcl=1');
+  p.push(sh.bcl ? 'bcl=1' : 'bcl=0');
   if (sh.y > 0) p.push(`y=${Math.round(sh.y)}`);
   if (sh.snapshot || S.page?.snapshot_id) p.push(`snapshot=${encodeURIComponent(sh.snapshot || S.page.snapshot_id)}`);
   if (sh.card) p.push('card=1');
@@ -216,10 +216,13 @@ function heroOf(rows, sh) {
   return sh.since && flagged.length ? flagged[0] : top[0];
 }
 
-function fontCtl() {
+function fontCtl(withIds = false) {
+  const ids = withIds
+    ? [' id="smaller"', ' id="larger"']
+    : ['', ''];
   return `<span style="display:inline-flex;gap:4px">
-    <button class="pill" type="button" data-scale="-0.1" title="Smaller text">A−</button>
-    <button class="pill" type="button" data-scale="0.1" title="Larger text">A+</button>
+    <button class="pill" type="button"${ids[0]} data-scale="-0.1" title="Smaller text">A−</button>
+    <button class="pill" type="button"${ids[1]} data-scale="0.1" title="Larger text">A+</button>
   </span>`;
 }
 
@@ -250,7 +253,7 @@ function topBar() {
     <div class="top-row">
       <span class="brand">Developer Observability</span>
       ${stale ? `<button type="button" class="pill" data-tab="coverage"><span class="badge stale">▲ ${staleN} stale</span></button>` : ''}
-      ${fontCtl()}
+      ${fontCtl(true)}
       <button type="button" class="pill${S.urlOpen ? ' active' : ''}" data-url-toggle title="Same state in the browser viewer">↗ Viewer</button>
     </div>
     <div class="tabs" role="tablist">
