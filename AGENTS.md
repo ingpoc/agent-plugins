@@ -34,8 +34,8 @@ Forge: [Cursor Origin](https://cursor.com/codebase/gurusharan/agent-plugins); Gi
 | Change context-ledger MCP manifests or the serve launcher | `plugins/context-ledger/tests/test_manifests.py` and `tests/test_contract.py` (stdio shape, resolver, keychain, shell files reject or-true) |
 | Checks, CI, pre-push | `scripts/check.py` (CI: path-filtered, parallel, full nightly on GitHub); local gate `scripts/install-hooks.sh` → `.githooks/pre-push` → `scripts/prepush.py` |
 | Claim a plugin fix is done | Live-verify the installed client copy (MCP/CLI). Update the standing canvas from that run. `scripts/check.py` is not that proof. |
-| Develop, maintain, release, sync or refresh anything in this repo (every harness) | [`docs/dev-lifecycle.md`](docs/dev-lifecycle.md). Hygiene green first; one worktree under `worktree_root` per task; installs only from main or an open PR; ingpoc only via `GH_TOKEN` on the one release command |
-| Marketplace index stale after Origin main moves | `scripts/refresh_cursor_marketplace_index.sh`, run by the Origin mirror job. Team Auto Refresh does not cover the user-scoped registration. Recovery is remove, then add with no `--git-ref`. |
+| Develop, maintain, release, sync or refresh anything in this repo (every harness) | [`docs/dev-lifecycle.md`](docs/dev-lifecycle.md) |
+| Marketplace index stale after Origin main moves | `scripts/refresh_cursor_marketplace_index.sh` (Origin mirror job). Recovery: remove, then add with no `--git-ref`. |
 
 ## Plugins
 
@@ -57,7 +57,6 @@ Forge: [Cursor Origin](https://cursor.com/codebase/gurusharan/agent-plugins); Gi
 5. Verify client listing; repair via its setup page. Cursor: catalog entry missing from Customize → update or remove/re-add marketplace to re-index; never install a parallel local copy.
 6. Stop only for uncompletable OS/store consent, or a missing client/setup link; report the blocker.
 
-
 ## Repo Rules
 
 - One portable package per `plugins/<name>/`; the live spec owns shape.
@@ -66,3 +65,7 @@ Forge: [Cursor Origin](https://cursor.com/codebase/gurusharan/agent-plugins); Gi
 - Cloud: plugin not materialized. Cursor cloud can spawn `.cursor-plugin/mcp.json` with no plugin directory on the machine, so `${CURSOR_PLUGIN_ROOT}` stays literal. That manifest is `sh` with no `cwd`. The resolver execs a root only when its `plugin.json` version is at least the pinned version, else the highest `context-ledger` launcher under `~/.cursor/plugins/cache` that meets that version, else downloads tag `context-ledger-v<version>` (the `plugin.json` version, one literal per manifest) into the user cache. An older materialized copy is not executed. The portable resolver keeps its root checks, then those two fallbacks. Each release must push tag `context-ledger-v<version>` after merge. Failure is stderr `PLUGIN_BOOTSTRAP_FAILED`.
 - Before shipping changed installed runtime/skills/references/install docs, require a `plugin.json` SemVer bump and aligned runtime versions/assertions. Tests-only and collection tooling are exempt.
 - This repo is public. No personal case data.
+
+## Cloud agents
+
+Standing worker rules: Project store `docs/project-context.md` (not repeated). Placement/release: [`docs/dev-lifecycle.md`](docs/dev-lifecycle.md).
