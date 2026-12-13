@@ -1,17 +1,24 @@
-"""Public Inbox snapshot DTOs and wire-contract validator (PR 3a).
+"""Public Inbox snapshot wire: DTOs, validator (PR 3a), and emitter (PR 3).
 
-PR 3 emits this payload; PR 4's UI reads it. This module owns the closed public
-shape only — no server, viewer, or ranking wiring.
+`validate_inbox_snapshot` owns the closed `inbox-snapshot/v1` contract. PR 3's
+`build_snapshot_page` emits that shape for HTTP/MCP; PR 4's UI reads it.
 
 Illegal states are rejected at parse: unknown fields, wrong types, bad band/state
-words, and BCL fields when the snapshot has no BCL layer.
+words, and BCL fields when the snapshot has no BCL layer. All free text on the
+wire passes through `finding_text.redact` via `_clip_text`.
 """
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from datetime import datetime, timezone
 from typing import Any, Literal, Mapping
+
+from .finding_text import redact
+from .inbox_ranking import CadencePolicy, RankedIssue, band_for_score
+from .inbox_reconcile import ReconciledInventory
+from . import inbox_snapshot as snap
 
 SCHEMA_VERSION = "inbox-snapshot/v1"
 SCHEMA_KIND = "inbox_page"
@@ -306,7 +313,8 @@ def _row(raw: Any, *, index: int, bcl_available: bool) -> InboxRow:
         },
         f"rows[{index}]",
     )
-    rank = _int(obj["rank"], f"rows[{index}].rank", minimum=1, maximum=_MAX_ROWS + 1)
+    # Rank is global list position (hero is 1; page rows continue). Independent of page size.
+    rank = _int(obj["rank"], f"rows[{index}].rank", minimum=1, maximum=1_000_000)
     return InboxRow(
         id=_id(obj["id"], f"rows[{index}].id"),
         rank=rank,
@@ -568,3 +576,592 @@ def _day(raw: Any, label: str) -> str:
     if not (y.isdigit() and m.isdigit() and d.isdigit()):
         raise InboxPublicError(f"invalid_{label}")
     return value
+
+# --- PR3 public projection / compact packing (emitter) ---
+
+COMPACT_BUDGET = 2999  # strictly < 3000 UTF-8 bytes
+
+ERROR_ALLOWLIST = frozenset({
+    "tracker_unavailable", "findings_missing", "findings_unreadable",
+    "invalid_project", "inbox_unavailable", "backend_unavailable",
+    "snapshot_changed", "invalid_cursor", "compact_overflow",
+    "missing_state", "findings_invalid", "issue_not_found", "invalid_issue",
+    "page_empty_overflow",
+})
+
+# Inventory / PR2 audit rows (not the closed UI wire contract).
+PAGE_ROW_KEYS = frozenset({
+    "id", "project", "family", "score", "band", "triage", "why",
+    "latest_support_at", "needs_recheck", "confirmed_current_critical",
+    "workflow_state", "freshness",
+})
+
+_WIRE_KEYS = frozenset({
+    "schema_version", "kind", "format", "snapshot_id", "scope_digest", "band",
+    "hero", "counts", "rows", "timeline", "coverage", "paging", "projects",
+    "bcl_available",
+})
+
+_TRIAGE_STATE = {
+    "active": "Active",
+    "needs_recheck": "Needs recheck",
+    "closed_verification_missing": "Needs recheck",
+    "parked": "Needs decision",
+    "rejected": "Needs decision",
+    "verified_recovery": "Resolved",
+}
+
+_NEXT_ACTION = {
+    "Active": "Inspect",
+    "Needs recheck": "Recheck coverage source",
+    "Needs decision": "Decide keep or close",
+    "Verifying": "Wait for verification",
+    "Resolved": "-",
+}
+
+
+def compact_serialize(obj: dict) -> bytes:
+    return json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _bound_id(value: Any, limit: int = 48) -> str:
+    text = str(value or "")
+    if not text:
+        return "unknown"
+    if len(text) <= limit:
+        return text
+    tail = snap._sha([text])[:8]
+    head = max(8, limit - 1 - len(tail))
+    return f"{text[:head]}-{tail}"
+
+
+def public_error(code: str, **extra: Any) -> dict:
+    token = str(code).split(":", 1)[0]
+    if token not in ERROR_ALLOWLIST:
+        token = "inbox_unavailable"
+    body = {"error": token, "kind": "inbox"}
+    for key, value in extra.items():
+        if key in {"snapshot_id", "scope", "next_cursor", "counts"}:
+            body[key] = value
+    return body
+
+
+def _clip_text(value: Any, limit: int) -> str:
+    """Redact then clip for closed wire text fields (no newlines)."""
+    text = redact(str(value or ""), limit)
+    text = text.replace("\n", " ").replace("\r", " ").strip()
+    if len(text) > limit:
+        text = text[: max(1, limit - 1)]
+    return text or "-"
+
+
+def _ts(value: datetime | None, *, fallback: datetime) -> str:
+    at = value or fallback
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    return at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _public_state(row: RankedIssue) -> str:
+    workflow = str(row.issue.workflow_state or "").lower()
+    if "verif" in workflow and row.triage not in {"verified_recovery", "rejected"}:
+        return "Verifying"
+    return _TRIAGE_STATE.get(row.triage, "Active")
+
+
+def _public_flag(row: RankedIssue, *, now: datetime) -> str | None:
+    from .inbox_ranking import _is_regression
+    from .inbox_domain import Known
+
+    if _is_regression(row.issue):
+        return "Regressed"
+    first = row.issue.evidence.first_seen
+    if isinstance(first, Known):
+        age = (now - first.value).total_seconds()
+        if 0 <= age <= 48 * 3600:
+            return "New"
+    return None
+
+
+def _cause_parts_for(row: RankedIssue) -> dict:
+    from .inbox_domain import Known, Outcome
+
+    signature = "-"
+    check = "-"
+    diff = "-"
+    issue = row.issue
+    if isinstance(issue.impact_category, Known):
+        signature = _clip_text(issue.impact_category.value, 48)
+    for ev in issue.evidence.events:
+        if isinstance(ev.scope.check, Known):
+            check = _clip_text(ev.scope.check.value, 48)
+            break
+    failed = [ev for ev in issue.evidence.events if ev.outcome == Outcome.FAILED]
+    count = min(len(failed), 10_000)
+    if row.triage == "needs_recheck":
+        diff = "recheck"
+    elif _public_flag(row, now=row.latest_support_at or datetime.now(timezone.utc)) == "Regressed":
+        diff = "pass→fail"
+    return {
+        "signature": signature if signature else "-",
+        "check": check if check else "-",
+        "count": count,
+        "diff": diff if diff else "-",
+    }
+
+
+def _next_action_for(state: str) -> str:
+    return _NEXT_ACTION.get(state, "Inspect")
+
+
+def _title_for(row: RankedIssue) -> str:
+    return _clip_text(row.issue.identity.key, 40)
+
+
+def _fresh_label(row: RankedIssue, now: datetime, cadence: CadencePolicy) -> str:
+    from .inbox_ranking import freshness_F
+    _, label = freshness_F(row.latest_support_at, now, cadence)
+    return label
+
+
+def project_full_row(row: RankedIssue, *, now: datetime, cadence: CadencePolicy) -> dict:
+    """Inventory/PR2 audit row (not closed UI wire).
+
+    Band is derived here from the same integer ``score`` the row shows — never a
+    stale ``RankedIssue.band`` that could drift if cutoffs or cached inputs moved.
+    """
+    issue = row.issue
+    support = None
+    if row.latest_support_at is not None:
+        support = row.latest_support_at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    score = int(row.score)
+    out = {
+        "id": issue.identity.key,
+        "project": redact(str(issue.identity.project), 64),
+        "family": issue.identity.family,
+        "score": score,
+        "band": band_for_score(score),
+        "triage": redact(row.triage, 40),
+        "why": redact(row.why, 120),
+        "latest_support_at": support,
+        "needs_recheck": bool(row.needs_recheck),
+        "confirmed_current_critical": bool(row.confirmed_current_critical),
+        "workflow_state": redact(str(issue.workflow_state or "unknown"), 32),
+        "freshness": _fresh_label(row, now, cadence),
+    }
+    return {k: out[k] for k in PAGE_ROW_KEYS}
+
+
+def project_contract_row(
+    row: RankedIssue,
+    *,
+    rank: int,
+    now: datetime,
+    compact: bool = False,
+) -> dict:
+    """Closed public wire row (inbox-snapshot/v1)."""
+    issue = row.issue
+    state = _public_state(row)
+    title_limit = 24 if compact else 80
+    action_limit = 24 if compact else 80
+    cause = _cause_parts_for(row)
+    if compact:
+        cause = {
+            "signature": _clip_text(cause["signature"], 16),
+            "check": _clip_text(cause["check"], 16),
+            "count": int(cause["count"]),
+            "diff": _clip_text(cause["diff"], 12),
+        }
+    score = int(row.score)
+    return {
+        "id": _bound_id(issue.identity.key, 48 if not compact else 24),
+        "rank": int(rank),
+        "title": _clip_text(_title_for(row), title_limit),
+        "project": _clip_text(str(issue.identity.project), 24 if compact else 64),
+        "score": score,
+        "band": band_for_score(score),
+        "state": state,
+        "flag": _public_flag(row, now=now),
+        "last_seen": _ts(row.latest_support_at, fallback=now),
+        "next_action": _clip_text(_next_action_for(state), action_limit),
+        "cause_parts": cause,
+        "bcl": None,
+    }
+
+
+def project_hero(row: RankedIssue, *, now: datetime) -> dict:
+    state = _public_state(row)
+    action = _next_action_for(state)
+    from .inbox_domain import Known
+    impact = "-"
+    if isinstance(row.issue.impact_category, Known):
+        impact = _clip_text(row.issue.impact_category.value, 80)
+    cause = _clip_text(row.why, 120)
+    parts = _cause_parts_for(row)
+    score = int(row.score)
+    return {
+        "id": _bound_id(row.issue.identity.key, 48),
+        "title": _clip_text(_title_for(row), 80),
+        "cause": cause,
+        "impact": impact,
+        "last_seen": _ts(row.latest_support_at, fallback=now),
+        "primary_action": _clip_text(action, 80),
+        "score": score,
+        "band": band_for_score(score),
+        "state": state,
+        "flag": _public_flag(row, now=now),
+        "project": _clip_text(str(row.issue.identity.project), 64),
+        "next_action": _clip_text(action, 80),
+        "cause_parts": parts,
+        "bcl": None,
+    }
+
+
+def _counts_contract(ranked: list[RankedIssue], *, now: datetime) -> dict:
+    new_n = sum(1 for r in ranked if _public_flag(r, now=now) == "New")
+    reg_n = sum(1 for r in ranked if _public_flag(r, now=now) == "Regressed")
+    dec_n = sum(1 for r in ranked if _public_state(r) == "Needs decision")
+    return {
+        "new": {"value": new_n, "delta": 0},
+        "regressions": {"value": reg_n, "delta": 0},
+        "needs_decision": {"value": dec_n, "delta": 0},
+    }
+
+
+def _timeline_contract(ranked: list[RankedIssue], *, now: datetime) -> list[dict]:
+    from .inbox_domain import Known, Outcome
+    day0 = now.astimezone(timezone.utc).date()
+    days = [(day0.fromordinal(day0.toordinal() - (6 - i))) for i in range(7)]
+    counts = {d.isoformat(): 0 for d in days}
+    for row in ranked:
+        for ev in row.issue.evidence.events:
+            if ev.outcome != Outcome.FAILED:
+                continue
+            if not isinstance(ev.observed_at, Known):
+                continue
+            at = ev.observed_at.value.astimezone(timezone.utc).date().isoformat()
+            if at in counts:
+                counts[at] += 1
+    return [{"day": d.isoformat(), "count": counts[d.isoformat()]} for d in days]
+
+
+def _coverage_contract(reconciled: ReconciledInventory) -> dict:
+    sources = [
+        {
+            "source": _clip_text(c.source, 64),
+            "status": _clip_text(
+                c.status.value if hasattr(c.status, "value") else str(c.status), 32
+            ),
+        }
+        for c in reconciled.coverage
+    ]
+    stale = any(s["status"] == "stale" for s in sources)
+    return {"stale": bool(stale), "sources": sources}
+
+
+def _projects_contract(ranked: list[RankedIssue], project: str | None) -> list[str]:
+    if project:
+        return [_clip_text(project, 64)]
+    seen: list[str] = []
+    for row in ranked:
+        name = _clip_text(str(row.issue.identity.project), 64)
+        if name not in seen:
+            seen.append(name)
+        if len(seen) >= _MAX_PROJECTS:
+            break
+    return seen
+
+
+def wire_snapshot(obj: Mapping[str, Any]) -> dict:
+    """Strip transport-only keys so validate_inbox_snapshot can run."""
+    return {k: obj[k] for k in _WIRE_KEYS if k in obj}
+
+
+def build_snapshot_page(
+    ranked: list[RankedIssue],
+    reconciled: ReconciledInventory,
+    *,
+    now: datetime,
+    project: str | None = None,
+    cadence: CadencePolicy | None = None,
+    limit: int = 40,
+    cursor: str | None = None,
+    format: str = "full",  # full | compact
+) -> dict:
+    """HTTP/MCP page: closed inbox-snapshot/v1 wire + snapshot-bound cursor."""
+    cadence = cadence or CadencePolicy()
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    material = snap.snapshot_material(
+        ranked, reconciled, now=now, cadence=cadence, project=project,
+    )
+    snapshot_id = snap.compute_snapshot_id(material)
+    scope_def = {"project": project, "sort": "inbox-default", "format": format}
+    digest = snap.scope_digest(scope_def)
+    start = snap.decode_cursor(cursor, snapshot_id=snapshot_id, scope_digest_value=digest)
+
+    # Hero is always rank-1; list pages the remainder so hero is never repeated.
+    hero_row = ranked[0] if ranked else None
+    list_ranked = ranked[1:] if ranked else []
+    if start > len(list_ranked):
+        raise ValueError("invalid_cursor: offset beyond inventory")
+
+    if format == "compact":
+        return _pack_compact(
+            ranked,
+            list_ranked=list_ranked,
+            hero_row=hero_row,
+            start=start,
+            limit=limit,
+            snapshot_id=snapshot_id,
+            digest=digest,
+            reconciled=reconciled,
+            now=now,
+            project=project,
+        )
+
+    limit = max(1, min(int(limit or 40), 100))
+    window = list_ranked[start: start + limit]
+    rows = [
+        project_contract_row(r, rank=start + 2 + i, now=now, compact=False)
+        for i, r in enumerate(window)
+    ]
+    returned = len(rows)
+    more = (start + returned) < len(list_ranked)
+    next_offset = start + returned
+    next_cursor = None
+    if more:
+        next_cursor = snap.encode_cursor(
+            snapshot_id=snapshot_id,
+            scope_digest_value=digest,
+            offset=next_offset,
+        )
+    hero = project_hero(hero_row, now=now) if hero_row is not None else None
+    band = hero["band"] if hero is not None else "Low"
+    body = {
+        "schema_version": SCHEMA_VERSION,
+        "kind": SCHEMA_KIND,
+        "format": "full",
+        "snapshot_id": snapshot_id,
+        "scope_digest": digest,
+        "band": band,
+        "bcl_available": False,
+        "projects": _projects_contract(ranked, project),
+        "hero": hero,
+        "counts": _counts_contract(ranked, now=now),
+        "rows": rows,
+        "timeline": _timeline_contract(ranked, now=now),
+        "coverage": _coverage_contract(reconciled),
+        "paging": {
+            "cursor": next_cursor,
+            "next_offset": next_offset,
+            "limit": limit,
+            "has_more": more,
+            "returned": returned,
+        },
+    }
+    validate_inbox_snapshot(body)
+    # Transport aliases used by existing MCP/HTTP helpers and PR3 tests.
+    body["next_cursor"] = next_cursor
+    body["more"] = more
+    return body
+
+
+def _pack_compact(
+    ranked: list[RankedIssue],
+    *,
+    list_ranked: list[RankedIssue],
+    hero_row: RankedIssue | None,
+    start: int,
+    limit: int,
+    snapshot_id: str,
+    digest: str,
+    reconciled: ReconciledInventory,
+    now: datetime,
+    project: str | None,
+) -> dict:
+    limit = max(1, min(int(limit or 8), 20))
+    window = list_ranked[start:]
+    hero = project_hero(hero_row, now=now) if hero_row is not None else None
+    if hero is not None:
+        hero = {
+            **hero,
+            "title": _clip_text(hero["title"], 24),
+            "cause": _clip_text(hero["cause"], 40),
+            "impact": _clip_text(hero["impact"], 24),
+            "primary_action": _clip_text(hero["primary_action"], 24),
+            "next_action": _clip_text(hero["next_action"], 24),
+            "cause_parts": {
+                "signature": _clip_text(hero["cause_parts"]["signature"], 16),
+                "check": _clip_text(hero["cause_parts"]["check"], 16),
+                "count": int(hero["cause_parts"]["count"]),
+                "diff": _clip_text(hero["cause_parts"]["diff"], 12),
+            },
+        }
+    projects = _projects_contract(ranked, project)[:8]
+    counts = _counts_contract(ranked, now=now)
+    timeline = _timeline_contract(ranked, now=now)
+    coverage_full = _coverage_contract(reconciled)
+    # Compact coverage: stale bit + at most two sources (budget).
+    coverage = {
+        "stale": bool(coverage_full["stale"]),
+        "sources": list(coverage_full["sources"][:2]),
+    }
+
+    def pack(
+        rows: list[dict],
+        more_flag: bool,
+        next_offset: int,
+        *,
+        hero_obj: dict | None,
+        band_value: str,
+    ) -> dict:
+        next_cursor = None
+        if more_flag:
+            next_cursor = snap.encode_cursor(
+                snapshot_id=snapshot_id,
+                scope_digest_value=digest,
+                offset=next_offset,
+            )
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "kind": SCHEMA_KIND,
+            "format": "compact",
+            "snapshot_id": snapshot_id,
+            "scope_digest": digest,
+            "band": band_value,
+            "bcl_available": False,
+            "projects": projects,
+            "hero": hero_obj,
+            "counts": counts,
+            "rows": rows,
+            "timeline": timeline,
+            "coverage": coverage,
+            "paging": {
+                "cursor": next_cursor,
+                "next_offset": next_offset,
+                "limit": limit,
+                "has_more": more_flag,
+                "returned": len(rows),
+            },
+        }
+
+    def wire_bytes(body: dict) -> int:
+        return len(compact_serialize(wire_snapshot(body)))
+
+    band = hero["band"] if hero is not None else "Low"
+    chosen: list[dict] = []
+    more = start < len(list_ranked)
+    packed: dict | None = None
+
+    for row in window:
+        if len(chosen) >= limit:
+            more = True
+            break
+        rank = start + 2 + len(chosen)
+        trial = chosen + [project_contract_row(row, rank=rank, now=now, compact=True)]
+        trial_more = (start + len(trial)) < len(list_ranked)
+        trial_offset = start + len(trial)
+        trial_body = pack(trial, trial_more, trial_offset, hero_obj=hero, band_value=band)
+        if wire_bytes(trial_body) > COMPACT_BUDGET:
+            more = True
+            if chosen:
+                break
+            # Minimum page: one row, drop hero if still over budget.
+            slim = project_contract_row(row, rank=start + 2, now=now, compact=True)
+            for hero_obj, band_value in ((hero, band), (None, slim["band"])):
+                body = pack([slim], True, start + 1, hero_obj=hero_obj, band_value=band_value)
+                if wire_bytes(body) <= COMPACT_BUDGET:
+                    validate_inbox_snapshot(body)
+                    chosen = [slim]
+                    more = True
+                    packed = body
+                    break
+            else:
+                err = public_error(
+                    "compact_overflow",
+                    snapshot_id=_bound_id(snapshot_id, 16),
+                    scope=digest,
+                    counts={"rows": len(ranked)},
+                )
+                raw = compact_serialize(err)
+                if len(raw) >= COMPACT_BUDGET:
+                    raise ValueError("compact_overflow: inbox compact payload exceeds budget")
+                return {
+                    "structured": err,
+                    "text": "Inbox compact overflow; restart without cursor.",
+                    "bytes": len(raw),
+                    "json": raw.decode("utf-8"),
+                }
+            break
+        chosen = trial
+        more = trial_more
+
+    if packed is None:
+        next_offset = start + len(chosen)
+        packed = pack(chosen, more, next_offset, hero_obj=hero, band_value=band)
+        while chosen and wire_bytes(packed) > COMPACT_BUDGET:
+            chosen.pop()
+            more = True
+            next_offset = start + len(chosen)
+            packed = pack(chosen, more, next_offset, hero_obj=hero, band_value=band)
+        if wire_bytes(packed) > COMPACT_BUDGET:
+            # Drop hero as last resort for an empty-row page.
+            packed = pack(chosen, more, start + len(chosen), hero_obj=None, band_value=band)
+            if wire_bytes(packed) > COMPACT_BUDGET:
+                raise ValueError("compact_overflow: inbox compact payload exceeds budget")
+
+    if not chosen and list_ranked and start < len(list_ranked):
+        raise ValueError("page_empty_overflow: minimum valid page cannot fit")
+
+    validate_inbox_snapshot(packed)
+    raw = compact_serialize(wire_snapshot(packed))
+    text = (
+        f"Inbox {len(ranked)} rows "
+        f"({counts['new']['value']} new, {counts['regressions']['value']} regressed); "
+        f"top {len(chosen)} shown."
+    )
+    packed = {
+        **packed,
+        "next_cursor": packed["paging"]["cursor"],
+        "more": packed["paging"]["has_more"],
+    }
+    return {
+        "structured": packed,
+        "text": text,
+        "bytes": len(raw),
+        "json": raw.decode("utf-8"),
+    }
+
+
+def resolve_public_id(ranked: list[RankedIssue], public_id: str) -> RankedIssue | None:
+    """Reverse index: exact key or compact bound id → ranked row."""
+    for row in ranked:
+        key = row.issue.identity.key
+        if key == public_id or _bound_id(key, 48) == public_id or _bound_id(key, 24) == public_id or _bound_id(key, 16) == public_id:
+            return row
+    return None
+
+
+def project_evidence(row: RankedIssue, *, limit: int = 10) -> dict:
+    """Safe evidence DTO — no raw observed/expected/paths/dicts."""
+    from .inbox_domain import Known
+
+    events = []
+    for ev in row.issue.evidence.events[: max(1, min(int(limit), 10))]:
+        at = None
+        if isinstance(ev.observed_at, Known):
+            at = ev.observed_at.value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        run = str(ev.run_id.value) if isinstance(ev.run_id, Known) else None
+        events.append({
+            "at": at,
+            "outcome": ev.outcome.value if hasattr(ev.outcome, "value") else str(ev.outcome),
+            "run_id": _bound_id(run, 32) if run else None,
+            "source": redact(str(ev.source.value if hasattr(ev.source, "value") else ev.source), 40),
+        })
+    return {
+        "kind": "inbox_evidence",
+        "id": row.issue.identity.key,
+        "project": redact(str(row.issue.identity.project), 64),
+        "events": events,
+    }

@@ -1,0 +1,345 @@
+"""Astra #170 post-merge findings folded into #172 — production-entry tests.
+
+Each case asserts observable behavior through build_inbox / build_issues /
+HTTP·MCP. Mutations in mutate_inbox_pr3.py (and rewritten pr2 cases) must
+fail these when the fix is removed.
+"""
+from __future__ import annotations
+
+import builtins
+import io
+import json
+import sys
+import tempfile
+import threading
+import unittest
+from datetime import datetime, timezone
+from http.client import HTTPConnection
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "runtime"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from backend import inbox_authority as authority  # noqa: E402
+from backend import inbox_ingest as ingest  # noqa: E402
+from backend import unified_issues  # noqa: E402
+from backend.finding_text import redact  # noqa: E402
+from inbox_prod_helpers import write_findings, write_tracker  # noqa: E402
+
+CORPUS = Path(__file__).resolve().parent / "inbox_corpus" / "fixtures"
+NOW = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+
+
+def _copy_group(name: str, dest: Path) -> None:
+    import shutil
+    src = CORPUS / name
+    for path in src.rglob("*"):
+        if path.is_file():
+            target = dest / path.relative_to(src)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, target)
+
+
+def _disk_issue_count(root: Path) -> int:
+    n = 0
+    for path in root.rglob("*.json"):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        if "main_sha" in data and "pull_requests" in data and "tracking" not in data:
+            continue
+        findings = data.get("findings")
+        if isinstance(findings, list):
+            n += len(findings)
+    return n
+
+
+class F1ConservationContradictoryOwnership(unittest.TestCase):
+    def test_contradictory_ownership_accounts_descendants(self):
+        """Disk input count == ledger discovered; rejected descendants; no silent drop."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _copy_group("rollover", root)
+            p = root / "agent-plugins" / "117.json"
+            data = json.loads(p.read_text())
+            data["tracking"]["project"] = "agent-plugins"
+            data["tracking"]["project_id"] = "likeminded"
+            data["findings"][0]["verification_evidence"] = [
+                {"outcome": "fail", "timestamp": "2026-12-01T00:00:00Z"},
+                {"outcome": "fail", "timestamp": "2026-12-01T01:00:00Z"},
+            ]
+            p.write_text(json.dumps(data, indent=2))
+            disk_n = _disk_issue_count(root)
+            inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root))
+            self.assertEqual(disk_n, inv.issue_ledger.discovered, inv.issue_ledger)
+            self.assertTrue(inv.issue_ledger.balanced, inv.issue_ledger)
+            self.assertTrue(inv.evidence_ledger.balanced, inv.evidence_ledger)
+            self.assertGreater(inv.issue_ledger.rejected, 0)
+            self.assertTrue(
+                any(r.code == "ownership_ambiguous" for r in inv.rejections),
+                inv.rejections,
+            )
+            # Production page still builds; conservation holds.
+            page = unified_issues.build_inbox(
+                state_dir=root, findings_path=root / "none.json",
+                config_path=root / "config.json", now=NOW,
+            )
+            self.assertIn("rows", page)
+
+
+class F3AuthorityPersisted(unittest.TestCase):
+    def test_acu07_excluded_obs_r_active_through_build_inbox(self):
+        """Authority winner is not the highest number; outcomes via build_inbox."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _copy_group("rollover", root)
+            inv = ingest.load_inventory(ingest.SourcePaths(
+                state_dir=root, findings_path=root / "none.json",
+            ))
+            by_id = {i.identity.key: i for i in inv.issues}
+            self.assertEqual(str(by_id["ACU-07"].authority.tracker_id), "99")
+            self.assertEqual(by_id["ACU-07"].workflow_state, "verified_fixed")
+            self.assertEqual(str(by_id["OBS-R"].authority.tracker_id), "50")
+            self.assertEqual(by_id["OBS-R"].workflow_state, "in_progress")
+            # 99 < 117 and 50 < 100 — winner is not the highest number.
+            self.assertLess(int(str(by_id["ACU-07"].authority.tracker_id)), 117)
+            self.assertLess(int(str(by_id["OBS-R"].authority.tracker_id)), 100)
+            page = unified_issues.build_inbox(
+                state_dir=root, findings_path=root / "none.json",
+                config_path=root / "config.json", now=NOW,
+            )
+            rows = {r["id"]: r for r in page["rows"]}
+            self.assertNotIn("ACU-07", rows)  # excluded_recovery
+            self.assertIn("OBS-R", rows)
+            self.assertEqual(rows["OBS-R"]["workflow_state"], "in_progress")
+
+
+class F2CrossProjectJoin(unittest.TestCase):
+    def test_foreign_trail_and_job_do_not_cross_projects(self):
+        from backend.issue_state import build_issues
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # Two projects, shared bare issue id.
+            ap = write_tracker(
+                root, "agent-plugins", "120",
+                findings=[{"id": "SHARED-X", "status": "blocked"}],
+                written="2026-12-01T00:00:00Z",
+            )
+            write_tracker(
+                root, "other-app", "10",
+                findings=[{"id": "SHARED-X", "status": "untested"}],
+                written="2026-12-01T00:00:00Z",
+            )
+            ap_hash = authority.tracker_path_hash(ap)
+            job_dir = root / ap_hash
+            job_dir.mkdir()
+            (job_dir / "events.jsonl").write_text(
+                json.dumps({
+                    "event": "issue_failed_first",
+                    "finding_ids": ["SHARED-X"],
+                    "at": "2026-12-01T11:55:00Z",
+                    "run_id": "foreign-run",
+                    "summary": "foreign first fail",
+                }) + "\n"
+                + json.dumps({
+                    "event": "finish",
+                    "job_id": "ASTRA_F2_FOREIGN_JOB",
+                    "finding_ids": ["SHARED-X"],
+                    "at": "2026-12-01T12:00:00Z",
+                    "exit_code": 1,
+                    "repo": "agent-plugins",
+                }) + "\n"
+            )
+            import os
+            os.environ["BCL_STATE_DIR"] = str(root)
+            try:
+                other = build_issues(
+                    "other-app", issue_id="SHARED-X", include="trail,jobs", state_dir=root,
+                )
+            finally:
+                os.environ.pop("BCL_STATE_DIR", None)
+            issue = other.get("issue") or (other.get("issues") or [None])[0]
+            self.assertIsInstance(issue, dict, other)
+            trail = issue.get("trail") or []
+            first = next((s for s in trail if s.get("step") == "first_fail"), None)
+            if first:
+                self.assertNotEqual(first.get("source"), "issue_failed_first event", first)
+            jobs = issue.get("jobs_usage") or []
+            job_ids = {j.get("job_id") for j in jobs if isinstance(j, dict)}
+            self.assertNotIn("ASTRA_F2_FOREIGN_JOB", job_ids, jobs)
+
+
+class F4SingleTrackerOpen(unittest.TestCase):
+    def test_build_issues_opens_each_tracker_json_once(self):
+        from backend.issue_state import build_issues
+        import os
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            write_tracker(
+                root, "agent-plugins", "119",
+                findings=[{"id": "T-1", "status": "blocked"}],
+                written="2026-12-01T00:00:00Z",
+            )
+            write_tracker(
+                root, "agent-plugins", "120",
+                findings=[{"id": "T-2", "status": "blocked"}],
+                written="2026-12-02T00:00:00Z",
+            )
+            opens: dict[str, int] = {}
+            real_read = Path.read_text
+
+            def spy_read(self, *args, **kwargs):
+                path = str(self)
+                if path.endswith(".json") and str(root) in path:
+                    opens[path] = opens.get(path, 0) + 1
+                return real_read(self, *args, **kwargs)
+
+            os.environ["BCL_STATE_DIR"] = str(root)
+            try:
+                with mock.patch.object(Path, "read_text", spy_read):
+                    build_issues("agent-plugins", scope="now", state_dir=root)
+            finally:
+                os.environ.pop("BCL_STATE_DIR", None)
+            tracker_opens = {
+                p: n for p, n in opens.items()
+                if p.endswith("/119.json") or p.endswith("/120.json")
+            }
+            self.assertTrue(tracker_opens, opens)
+            for path, n in tracker_opens.items():
+                self.assertEqual(n, 1, f"{path} opened {n} times; all={tracker_opens}")
+
+
+class F6PrivateTextRedaction(unittest.TestCase):
+    def test_private_text_marker_stripped_by_redact(self):
+        self.assertNotIn("private-text", redact("private-text-MARKER ~/x", 120).lower())
+        self.assertNotIn("SENTINEL_SECRET_PATH_", redact("SENTINEL_SECRET_PATH_/Users/nobody/x", 120))
+
+    def test_private_text_absent_on_http_and_mcp(self):
+        import os
+        import server as mcp_server
+        from viewer import serve
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            marker = "private-text-MARKER-ASTRA-F6"
+            findings = write_findings(root, [{
+                "finding_key": "col-priv00000001",
+                "owner_ref": "owner:agent-plugins",
+                "status": f"active {marker}",
+                "kind": "failure",
+                "headline": f"leak {marker}",
+                "what_happened": f"raw {marker}",
+                "event_timeline": [{
+                    "event_at": "2026-12-13T01:00:00Z",
+                    "outcome": "failure",
+                    "safe_evidence": {"run_ref": "run-1"},
+                }],
+                "first_seen_at": "2026-12-01T00:00:00Z",
+            }])
+            cfg = root / "config.json"
+            cfg.write_text(json.dumps({
+                "projects": {"agent-plugins": {"owners": ["owner:agent-plugins"]}},
+            }))
+            write_tracker(
+                root, "agent-plugins", "1",
+                findings=[{"id": "pad", "status": "untested"}],
+                written="2026-12-13T00:00:00Z",
+            )
+            page = unified_issues.build_inbox(
+                state_dir=root, findings_path=findings, config_path=cfg, now=NOW,
+            )
+            blob = json.dumps({k: v for k, v in page.items() if not str(k).startswith("_")})
+            self.assertNotIn(marker, blob)
+
+            env_keys = ("BCL_STATE_DIR", "DEVOBS_FINDINGS_JSON", "OBSERVABILITY_CONFIG")
+            previous = {k: os.environ.get(k) for k in env_keys}
+            os.environ["BCL_STATE_DIR"] = str(root)
+            os.environ["DEVOBS_FINDINGS_JSON"] = str(findings)
+            os.environ["OBSERVABILITY_CONFIG"] = str(cfg)
+            try:
+                result = mcp_server.observability_inbox(limit=8, format="compact")
+                structured = getattr(result, "structured_content", None) or getattr(result, "structuredContent", None) or {}
+                mcp_blob = json.dumps(structured) + "".join(
+                    getattr(c, "text", "") for c in (result.content or [])
+                )
+                self.assertNotIn(marker, mcp_blob)
+                self.assertNotIn("private-text", mcp_blob.lower())
+
+                httpd, _url = serve("astra-f6", port=None, state_dir=root / "viewer-state")
+                thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    host, port = httpd.server_address
+                    conn = HTTPConnection(host, port, timeout=5)
+                    conn.request("GET", "/api/inbox?format=compact&limit=8&project=agent-plugins")
+                    body = conn.getresponse().read().decode("utf-8")
+                    conn.close()
+                    self.assertNotIn(marker, body)
+                finally:
+                    httpd.shutdown()
+                    httpd.server_close()
+            finally:
+                for key, value in previous.items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
+
+    def test_committed_fixtures_have_no_private_text_sentinel(self):
+        from inbox_corpus.redact import assert_no_secrets
+        for path in CORPUS.rglob("*.json"):
+            data = json.loads(path.read_text())
+            assert_no_secrets(data, path=str(path))
+
+
+class MiniTimelineShape(unittest.TestCase):
+    def test_1103_event_at_run_ref_through_build_inbox(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _copy_group("mini_timeline", root)
+            inv = ingest.load_inventory(ingest.SourcePaths(
+                state_dir=root, findings_path=root / "none.json",
+            ))
+            issue = next(i for i in inv.issues if i.identity.key == "MINI-TL")
+            # 1103 timeline rows accounted in evidence ledger dispositions
+            tl_disp = [
+                loc for loc, d in inv.evidence_ledger.dispositions
+                if "timeline[" in loc and d == "accepted"
+            ]
+            self.assertEqual(len(tl_disp), 1103, len(tl_disp))
+            # Distinct run_refs survived ingest (~half of Mini shape)
+            run_ids = {
+                str(ev.run_id.value)
+                for ev in issue.evidence.events
+                if hasattr(ev.run_id, "value")
+            }
+            self.assertGreaterEqual(len(run_ids), 500)
+            page = unified_issues.build_inbox(
+                state_dir=root, findings_path=root / "none.json",
+                config_path=root / "config.json", now=NOW,
+            )
+            self.assertTrue(any(r["id"] == "MINI-TL" for r in page["rows"]))
+
+
+class CoverageFixtureHasFindings(unittest.TestCase):
+    def test_coverage_fixture_findings_ingest(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            import shutil
+            shutil.copy2(CORPUS / "coverage" / "findings.json", root / "findings.json")
+            inv = ingest.load_inventory(ingest.SourcePaths(
+                state_dir=root, findings_path=root / "findings.json",
+            ))
+            self.assertGreaterEqual(len(inv.raw_findings), 1)
+            self.assertTrue(any(i.identity.family == "collector" for i in inv.issues))
+
+
+if __name__ == "__main__":
+    unittest.main()

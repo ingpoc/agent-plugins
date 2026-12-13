@@ -20,6 +20,7 @@ ALLOWED_TOOLS = {
     "observability_dashboard",
     "observability_projects",
     "observability_issues",
+    "observability_inbox",
     "observability_hotfix",
     "observability_inspect_issue",
     "observability_version_scopes",
@@ -258,6 +259,50 @@ class ViewerHandler(BaseHTTPRequestHandler):
             except (ValueError, OSError) as error:
                 code = str(error).split(":", 1)[0]
                 status = 400 if str(code).startswith("invalid_") else 500
+                self._send(json.dumps({"error": code}), "application/json; charset=utf-8", status)
+            return
+        if path == "/api/inbox" or path.startswith("/api/inbox/"):
+            query = parse_qs(request.query, keep_blank_values=False)
+            value = lambda key, default=None: query.get(key, [default])[0]
+            try:
+                if str(ROOT / "runtime") not in __import__("sys").path:
+                    __import__("sys").path.insert(0, str(ROOT / "runtime"))
+                from backend.unified_issues import build_inbox, build_inbox_evidence
+                if path.startswith("/api/inbox/evidence"):
+                    issue_id = value("issue") or value("id")
+                    if path.count("/") >= 4:
+                        # /api/inbox/evidence/<id>
+                        issue_id = unquote(path.rstrip("/").rsplit("/", 1)[-1]) or issue_id
+                    if not issue_id:
+                        raise ValueError("invalid_issue: missing issue id")
+                    payload = build_inbox_evidence(
+                        issue_id,
+                        project=value("project"),
+                        snapshot_id=value("snapshot_id"),
+                        limit=int(value("limit", "10")),
+                    )
+                    raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+                    self._send(raw, "application/json; charset=utf-8")
+                    return
+                fmt = value("format", "full")
+                limit = int(value("limit", "40" if fmt == "full" else "8"))
+                payload = build_inbox(
+                    project=value("project"),
+                    limit=limit,
+                    cursor=value("cursor"),
+                    format="compact" if fmt == "compact" else "full",
+                )
+                public = {k: v for k, v in payload.items() if not k.startswith("_") and k not in {"json", "text"}}
+                if fmt == "compact" and "bytes" in payload:
+                    # HTTP sends compact wire bytes directly.
+                    raw = payload["json"].encode("utf-8")
+                    self._send(raw, "application/json; charset=utf-8")
+                    return
+                raw = json.dumps(public, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+                self._send(raw, "application/json; charset=utf-8")
+            except (ValueError, OSError) as error:
+                code = str(error).split(":", 1)[0]
+                status = 400 if str(code).startswith(("invalid_", "snapshot_", "compact_", "page_")) else 404
                 self._send(json.dumps({"error": code}), "application/json; charset=utf-8", status)
             return
         if path == "/api/issues" or path.startswith("/api/issues/"):

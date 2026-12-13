@@ -67,8 +67,13 @@ def _root(state_dir=None):
     return Path(state_dir or os.environ.get("BCL_STATE_DIR", "~/.agents/state/batched-change-list")).expanduser()
 
 
+def trail_scope_key(tracker_hash: str | None, issue_id: str | None) -> str:
+    """Join key: always (tracker_hash, issue_id) — never bare issue id across projects."""
+    return f"{tracker_hash or ''}:{issue_id or ''}"
+
+
 def read_trail_events(state_dir=None, *, inventory=None):
-    """Emitted trail events keyed by issue id within a tracker-path-hash scope.
+    """Emitted trail events keyed by `tracker_hash:issue_id` (project-scoped).
 
     Requires the shared inventory from `inbox_ingest.load_inventory` (single-read).
     Independent filesystem trail scans are deleted (PR 2 / live D3).
@@ -88,8 +93,8 @@ def read_trail_events(state_dir=None, *, inventory=None):
             ids = item.get("finding_ids") if isinstance(item.get("finding_ids"), list) else [item.get("finding_id")]
             for issue_id in ids:
                 if isinstance(issue_id, str) and issue_id:
-                    scoped = f"{path_hash}:{issue_id}"
-                    by_issue.setdefault(issue_id, []).append(
+                    scoped = trail_scope_key(path_hash, issue_id)
+                    by_issue.setdefault(scoped, []).append(
                         {**item, "tracker_hash": path_hash, "_scope": scoped}
                     )
     return by_issue
@@ -203,16 +208,25 @@ def _job_ids(job):
 
 def linked_jobs(issue, jobs, lane_credit=None):
     """Jobs stamped with this issue id (recorded), else on the lane the issue was in when the job ran
-    (derived, shared credit). lane_credit(job, issue) decides lane membership; default is the current lane."""
+    (derived, shared credit). lane_credit(job, issue) decides lane membership; default is the current lane.
+
+    Recorded joins require matching tracker_hash when the issue carries one — never bare ID across projects.
+    """
     issue_id = issue.get("id")
+    issue_hash = issue.get("tracker_hash") or issue.get("path_hash")
     lane = issue.get("lane") if isinstance(issue.get("lane"), dict) else {}
     rows = []
     for job in jobs:
         if not job.get("job_id") or job.get("event") in TRAIL_EVENTS:
             continue
+        job_hash = job.get("tracker_hash") or job.get("_job_dir") or job.get("path_hash")
         if issue_id in _job_ids(job):
+            if issue_hash and job_hash and str(job_hash) != str(issue_hash):
+                continue
             rows.append((job, "recorded"))
         elif lane_credit(job, issue) if lane_credit else (lane.get("id") and job.get("group_id") == lane.get("id")):
+            if issue_hash and job_hash and str(job_hash) != str(issue_hash):
+                continue
             rows.append((job, "derived"))
     rows.sort(key=lambda row: _instant(row[0].get("started_at") or row[0].get("at")) or datetime.min.replace(tzinfo=timezone.utc))
     return rows
@@ -435,11 +449,29 @@ def token_counts(rows):
     return counts, sums
 
 
+def _emitted_for(issue, emitted):
+    """Lookup trail rows by (tracker_hash, issue_id); refuse bare-id cross-project hits."""
+    issue_id = issue.get("id")
+    issue_hash = issue.get("tracker_hash") or issue.get("path_hash")
+    if not issue_id:
+        return []
+    scoped = trail_scope_key(issue_hash, issue_id)
+    if scoped in emitted:
+        return emitted[scoped]
+    # Legacy callers may still key by bare id — only accept rows whose tracker_hash matches.
+    bare = emitted.get(issue_id) or []
+    if not bare:
+        return []
+    if not issue_hash:
+        return []
+    return [row for row in bare if str(row.get("tracker_hash") or "") == str(issue_hash)]
+
+
 def _trail_for(issue, ctx, end_at=None, now=None):
     linked = linked_jobs(issue, ctx["jobs"], ctx.get("lane_credit"))
     full = ctx["full_events_for"](issue) if ctx.get("full_events_for") else None
     inherited = ctx["inherited_for"](issue) if ctx.get("inherited_for") else None
-    return build_trail(issue, ctx["emitted"].get(issue.get("id"), []), linked, ctx["tracker_for"](issue),
+    return build_trail(issue, _emitted_for(issue, ctx["emitted"]), linked, ctx["tracker_for"](issue),
                        ctx["lane_plan_for"](issue, linked), ctx["merged_for"](issue), end_at=end_at, now=now,
                        full_events=full, inherited=inherited)
 

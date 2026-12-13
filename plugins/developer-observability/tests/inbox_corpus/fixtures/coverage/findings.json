@@ -49,6 +49,24 @@
       "status": "io_error"
     }
   ],
-  "findings": [],
+  "findings": [
+    {
+      "event_timeline": [
+        {
+          "event_at": "2026-12-12T17:30:00Z",
+          "outcome": "failure",
+          "safe_evidence": {
+            "classification": "error",
+            "run_ref": "run-coverage-1"
+          }
+        }
+      ],
+      "finding_key": "col-coverage0001",
+      "headline": "coverage fixture finding",
+      "kind": "failure",
+      "owner_ref": "owner:agent-plugins",
+      "status": "active"
+    }
+  ],
   "generated_at": "2026-12-12T18:00:00Z"
 }

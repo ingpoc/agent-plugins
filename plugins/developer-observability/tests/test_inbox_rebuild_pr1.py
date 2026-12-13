@@ -35,14 +35,56 @@ def _copy_corpus_group(name: str, dest: Path) -> None:
             shutil.copy2(path, target)
 
 
+def _enumerate_raw_issue_locators(root: Path) -> list[str]:
+    """Independent disk enumeration of finding locators (not from inventory ledgers).
+
+    Applies the same source-selection policy as ingest (scratch / state-root sync/)
+    but never reads ledger dispositions — counts every finding under accepted sources.
+    """
+    locs: list[str] = []
+    scratch = {"bcl-e2e-scratch"}
+    for path in sorted(root.rglob("*.json")):
+        try:
+            rel = path.resolve().relative_to(root.resolve())
+        except ValueError:
+            continue
+        if rel.parts and rel.parts[0].lower() == "sync":
+            continue
+        folder = path.parent.name
+        project_guess = folder.split("--", 1)[-1] if "--" in folder else folder
+        if project_guess in scratch or folder.endswith("--bcl-e2e-scratch"):
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        findings = data.get("findings")
+        if not isinstance(findings, list):
+            continue
+        # Skip sync-cache shape documents (not issue sources)
+        if "main_sha" in data and "pull_requests" in data and "tracking" not in data:
+            continue
+        locator = str(path)
+        for index, _finding in enumerate(findings):
+            locs.append(f"{locator}#findings[{index}]")
+    return locs
+
+
 class InventoryConservation(unittest.TestCase):
     def test_every_known_raw_record_accounted_once(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             _copy_corpus_group("inventory", root)
+            disk_locs = _enumerate_raw_issue_locators(root)
             inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root))
             self.assertTrue(inv.document_ledger.balanced, inv.document_ledger)
             self.assertTrue(inv.issue_ledger.balanced, inv.issue_ledger)
+            # Independent input enumeration must match ledger discovered count.
+            ledger_locs = [loc for loc, _ in inv.issue_ledger.dispositions]
+            self.assertEqual(len(disk_locs), inv.issue_ledger.discovered, (disk_locs, ledger_locs))
+            self.assertEqual(sorted(disk_locs), sorted(ledger_locs))
             # Scratch excluded, sync cache excluded, idless rejected
             reasons = {r.code for r in inv.rejections}
             self.assertIn("idless_finding", reasons)
@@ -158,9 +200,11 @@ class RolloverAuthority(unittest.TestCase):
             nodes = [n for n in inv.tracker_nodes if str(n.revision.project) == "agent-plugins"]
             sel_a = authority.select_authoritative(nodes, issue_id="ACU-07", project=domain.ProjectId("agent-plugins"))
             self.assertIsNotNone(sel_a.chosen)
-            self.assertEqual(str(sel_a.chosen.revision.tracker_id), "118")
+            # Winner is 99 (later write), not the higher number 117.
+            self.assertEqual(str(sel_a.chosen.revision.tracker_id), "99")
             sel_b = authority.select_authoritative(nodes, issue_id="OBS-R", project=domain.ProjectId("agent-plugins"))
-            self.assertEqual(str(sel_b.chosen.revision.tracker_id), "200")
+            # Winner is 50 (later write), not the higher number 100.
+            self.assertEqual(str(sel_b.chosen.revision.tracker_id), "50")
 
     def test_write_extraction_ignores_workflow_mtime(self):
         """Behavior: only last_written_at/written_at count (production mutation in mutate script)."""

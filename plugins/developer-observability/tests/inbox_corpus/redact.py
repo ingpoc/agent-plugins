@@ -25,7 +25,8 @@ _ALLOW_KEYS = frozenset({
 
 _SECRET = re.compile(
     r"(?i)\b(sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|Bearer\s+\S+|"
-    r"/Users/[^/\s\"']+|/home/[^/\s\"']+|~\/[^\s\"']+)"
+    r"/Users/[^/\s\"']+|/home/[^/\s\"']+|~\/[^\s\"']+|"
+    r"private-text[-_]\S+|SENTINEL_SECRET_PATH_\S*|SENTINEL_[A-Za-z0-9_]*)"
 )
 
 
@@ -35,13 +36,21 @@ def opaque_id(value: str, *, prefix: str = "fx") -> str:
 
 
 def redact_value(key: str, value: Any) -> Any:
+    """Strict structural allowlist: non-allowlisted strings with secrets/markers become opaque."""
     if isinstance(value, dict):
         return {k: redact_value(k, v) for k, v in value.items()}
     if isinstance(value, list):
         return [redact_value(key, item) for item in value]
     if isinstance(value, str):
-        if key not in _ALLOW_KEYS and (value.startswith(("/", "~")) or _SECRET.search(value)):
-            return opaque_id(value, prefix="txt")
+        if key not in _ALLOW_KEYS:
+            if (
+                value.startswith(("/", "~"))
+                or _SECRET.search(value)
+                or "private-text" in value.lower()
+                or "SENTINEL_" in value
+            ):
+                return opaque_id(value, prefix="txt")
+            return value
         if _SECRET.search(value):
             return _SECRET.sub(lambda m: opaque_id(m.group(0), prefix="sec"), value)
         return value
@@ -62,6 +71,8 @@ def assert_no_secrets(data: Any, *, path: str = "$") -> None:
         raise AssertionError(f"secret_or_home_path_in_fixture:{path}")
     if re.search(r"Bearer\s+\S+", blob, flags=re.I):
         raise AssertionError(f"bearer_token_in_fixture:{path}")
+    if re.search(r"(?i)private-text[-_]|SENTINEL_SECRET_PATH_|SENTINEL_", blob):
+        raise AssertionError(f"private_text_marker_in_fixture:{path}")
 
 
 def write_redacted(path: Path, data: Any) -> None:

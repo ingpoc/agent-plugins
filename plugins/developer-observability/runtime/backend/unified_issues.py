@@ -1,9 +1,8 @@
-"""Inbox production orchestration facade (PR 2).
+"""Inbox production orchestration facade (PR 2–3).
 
-Pipeline: load_inventory → global_inventory → rank_inventory.
-Scoring adapters `finding_to_record` / `bcl_to_record`, component maxima,
-historical reference scanners, generated-time freshness and pre-merge
-filtering are deleted — they are not defined here and must not be reintroduced.
+Pipeline: load_inventory → global_inventory → rank_inventory → public projection.
+Scoring adapters `finding_to_record` / `bcl_to_record` remain deleted.
+Snapshot + compact/public DTOs live in inbox_snapshot / inbox_public (PR 3).
 """
 from __future__ import annotations
 
@@ -12,6 +11,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .inbox_ingest import SourcePaths, load_inventory
+from .inbox_public import (
+    build_snapshot_page,
+    project_evidence,
+    project_full_row,
+    resolve_public_id,
+)
 from .inbox_ranking import (
     CadencePolicy,
     RankedIssue,
@@ -20,6 +25,7 @@ from .inbox_ranking import (
     score_priority,
 )
 from .inbox_reconcile import ReconciledInventory, global_inventory
+from . import inbox_snapshot as snap
 
 RANKING_VERSION = "inbox-priority-v1"
 SCHEMA_VERSION = "unified-issue/v2"
@@ -49,15 +55,14 @@ def _default_paths(
     )
 
 
-def build_inbox(
+def _rank_bundle(
     *,
     state_dir: Path | str | None = None,
     findings_path: Path | str | None = None,
     config_path: Path | str | None = None,
     now: datetime | None = None,
     project: str | None = None,
-) -> dict:
-    """Production Inbox entry: ingest → reconcile → rank. Filter after merge."""
+) -> tuple[list[RankedIssue], ReconciledInventory, datetime]:
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
@@ -66,29 +71,147 @@ def build_inbox(
     reconciled = global_inventory(inventory)
     scoped = reconciled.filter_project(project)
     ranked = rank_inventory(scoped, now=now)
+    return ranked, reconciled, now
+
+
+def build_inbox(
+    *,
+    state_dir: Path | str | None = None,
+    findings_path: Path | str | None = None,
+    config_path: Path | str | None = None,
+    now: datetime | None = None,
+    project: str | None = None,
+    limit: int | None = None,
+    cursor: str | None = None,
+    format: str = "full",
+) -> dict:
+    """Production Inbox entry: ingest → reconcile → rank → public projection.
+
+    Transports pass an explicit ``limit`` (compact or full page). When ``limit``
+    is omitted, return the full ranked inventory (PR 2 test / audit surface)
+    plus a stable ``snapshot_id``.
+    """
+    ranked, reconciled, now = _rank_bundle(
+        state_dir=state_dir,
+        findings_path=findings_path,
+        config_path=config_path,
+        now=now,
+        project=project,
+    )
+    cadence = CadencePolicy()
+    if limit is None and format == "full":
+        material = snap.snapshot_material(
+            ranked, reconciled, now=now, cadence=cadence, project=project,
+        )
+        snapshot_id = snap.compute_snapshot_id(material)
+        rows = [project_full_row(r, now=now, cadence=cadence) for r in ranked]
+        # PR 2 rows also exposed component floats for ranking assertions.
+        for row, ranked_row in zip(rows, ranked):
+            row["components"] = {
+                "I": ranked_row.components["I"],
+                "R": ranked_row.components["R"],
+                "G": ranked_row.components["G"],
+                "A": ranked_row.components["A"],
+                "B": ranked_row.components["B"],
+                "F": ranked_row.components["F"],
+            }
+        return {
+            "kind": "inbox_inventory",
+            "format": "full",
+            "schema": SCHEMA_VERSION,
+            "schema_version": SCHEMA_VERSION,
+            "ranking_version": RANKING_VERSION,
+            "snapshot_id": snapshot_id,
+            "now": now.isoformat(),
+            "coverage_complete": reconciled.coverage_complete,
+            "coverage": [
+                {
+                    "source": c.source,
+                    "status": c.status.value if hasattr(c.status, "value") else c.status,
+                }
+                for c in reconciled.coverage
+            ],
+            "counts": {
+                "survivors": len(reconciled.survivors),
+                "scoped": len(ranked),
+                "ranked": len(ranked),
+                "dispositions": len(reconciled.disposition_receipts),
+                "merges": len(reconciled.merge_receipts),
+                "rows": len(ranked),
+            },
+            "disposition_counts": _count_dispositions(reconciled),
+            "rows": rows,
+            "golden_79": golden_score_example()["score"],
+            "_ranked": ranked,
+            "_reconciled": reconciled,
+            "_now": now,
+        }
+
+    page = build_snapshot_page(
+        ranked,
+        reconciled,
+        now=now,
+        project=project,
+        limit=int(limit if limit is not None else 40),
+        cursor=cursor,
+        format=format,
+    )
+    if format == "compact":
+        structured = page["structured"]
+        return {
+            **structured,
+            "text": page["text"],
+            "bytes": page["bytes"],
+            "json": page["json"],
+            "golden_79": golden_score_example()["score"],
+            "_ranked": ranked,
+            "_reconciled": reconciled,
+            "_now": now,
+        }
     return {
-        "schema": SCHEMA_VERSION,
-        "ranking_version": RANKING_VERSION,
-        "now": now.isoformat(),
-        "coverage_complete": reconciled.coverage_complete,
-        "coverage": [
-            {"source": c.source, "status": c.status.value if hasattr(c.status, "value") else c.status}
-            for c in reconciled.coverage
-        ],
-        "counts": {
-            "survivors": len(reconciled.survivors),
-            "scoped": len(scoped),
-            "ranked": len(ranked),
-            "dispositions": len(reconciled.disposition_receipts),
-            "merges": len(reconciled.merge_receipts),
-        },
-        "disposition_counts": _count_dispositions(reconciled),
-        "rows": [_public_row(row) for row in ranked],
+        **page,
+        # Closed wire already carries schema_version=inbox-snapshot/v1.
         "golden_79": golden_score_example()["score"],
-        # Private audit payloads stay off the public wire; tests may read reconciled directly.
+        "disposition_counts": _count_dispositions(reconciled),
+        "_ranked": ranked,
         "_reconciled": reconciled,
-        "_inventory": inventory,
+        "_now": now,
     }
+
+
+def build_inbox_evidence(
+    issue_id: str,
+    *,
+    state_dir: Path | str | None = None,
+    findings_path: Path | str | None = None,
+    config_path: Path | str | None = None,
+    now: datetime | None = None,
+    project: str | None = None,
+    snapshot_id: str | None = None,
+    limit: int = 10,
+) -> dict:
+    """Unified evidence lookup by exact public ID (+ optional snapshot match)."""
+    ranked, reconciled, now = _rank_bundle(
+        state_dir=state_dir,
+        findings_path=findings_path,
+        config_path=config_path,
+        now=now,
+        project=project,
+    )
+    material = snap.snapshot_material(ranked, reconciled, now=now, project=project)
+    current = snap.compute_snapshot_id(material)
+    if snapshot_id is not None and snapshot_id not in {current, current[: len(snapshot_id)]}:
+        # Allow bound prefix equality via public bound id helper path
+        if not str(current).startswith(str(snapshot_id)) and str(snapshot_id) != current:
+            from .inbox_public import _bound_id
+            if _bound_id(current, 48) != snapshot_id and _bound_id(current, 16) != snapshot_id:
+                raise ValueError("snapshot_changed: inbox snapshot changed; restart evidence lookup")
+    row = resolve_public_id(ranked, issue_id)
+    if row is None:
+        raise ValueError("issue_not_found: no inbox issue with that public id")
+    body = project_evidence(row, limit=limit)
+    body["snapshot_id"] = current
+    return body
 
 
 def _count_dispositions(reconciled: ReconciledInventory) -> dict[str, int]:
@@ -98,32 +221,6 @@ def _count_dispositions(reconciled: ReconciledInventory) -> dict[str, int]:
     return counts
 
 
-def _public_row(row: RankedIssue) -> dict:
-    issue = row.issue
-    return {
-        "id": issue.identity.key,
-        "project": str(issue.identity.project),
-        "family": issue.identity.family,
-        "score": row.score,
-        "band": row.band,
-        "triage": row.triage,
-        "why": row.why,
-        "latest_support_at": row.latest_support_at.isoformat() if row.latest_support_at else None,
-        "needs_recheck": row.needs_recheck,
-        "confirmed_current_critical": row.confirmed_current_critical,
-        "workflow_state": issue.workflow_state,
-        "components": {
-            "I": row.components["I"],
-            "R": row.components["R"],
-            "G": row.components["G"],
-            "A": row.components["A"],
-            "B": row.components["B"],
-            "F": row.components["F"],
-        },
-    }
-
-
-# Explicit tombstones: these names must not exist as scoring adapters.
 def __getattr__(name: str):
     if name in {"finding_to_record", "bcl_to_record"}:
         raise AttributeError(

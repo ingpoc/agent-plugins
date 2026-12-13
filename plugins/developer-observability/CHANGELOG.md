@@ -1,8 +1,17 @@
 # Changelog
 
+## 0.1.54
+
+- Inbox rebuild PR 3: explicit `config_path` wins over stale `OBSERVABILITY_CONFIG`; public rows derive `band` from the same integer `score`; eliminate bare `inbox_ingest` imports that duplicated `_DOC_CACHE` across builds.
+
+## 0.1.52
+
+- Inbox rebuild PR 3: emit closed `inbox-snapshot/v1` wire from `build_inbox` (hero/counts/timeline/coverage/paging), validate real-sized corpus against the merged PR 3a contract; Astra #170 F1–F4/F6 fold-in (conservation, scoped trail joins, single authority persist, shared tracker docs, private-text redaction) with strengthened mutations and real-shaped fixtures.
+
 ## 0.1.51
 
 - Inbox rebuild PR 3a: public Inbox snapshot wire schema (`inbox_public` + `inbox_snapshot.schema.json`), synthetic fixture, and schema-validation tests (no server/viewer emitter yet).
+- Inbox rebuild PR 3: stable snapshots and scope-bound cursors (`inbox_snapshot`), compact <3KB public projection via the single `finding_text.redact` allowlist (`inbox_public`), merge-receipt dedupe, HTTP `/api/inbox` + MCP compact pages; inspect retains legacy args and never dispatches by identifier spelling. Score bands Critical≥25 / High≥20 / Medium≥15 (live Mini calibration; band derived once from integer score and carried on the snapshot).
 
 ## 0.1.50
 
