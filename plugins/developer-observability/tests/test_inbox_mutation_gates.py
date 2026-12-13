@@ -13,7 +13,7 @@ from pathlib import Path
 PLUGIN = Path(__file__).resolve().parents[1]
 REPO = PLUGIN.parents[1]
 SCRIPTS = PLUGIN / "scripts"
-REPO_SCRIPTS = REPO / "scripts"
+PLUGIN_SCRIPTS = PLUGIN / "scripts"
 
 MUTATORS = (
     "mutate_inbox_pr2.py",
@@ -25,7 +25,7 @@ MUTATORS = (
 
 class InboxMutationGates(unittest.TestCase):
     def test_assertion_lint_clean(self):
-        lint = REPO_SCRIPTS / "check_inbox_test_assertions.py"
+        lint = PLUGIN_SCRIPTS / "check_inbox_test_assertions.py"
         self.assertTrue(lint.is_file(), lint)
         proc = subprocess.run(
             [sys.executable, str(lint)],
