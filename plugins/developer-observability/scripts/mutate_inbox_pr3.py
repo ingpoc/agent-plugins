@@ -91,8 +91,8 @@ CASES = [
         "name": "bypass_redaction_allowlist",
         "edits": [(
             RUNTIME / "inbox_public.py",
-            '        "why": redact(row.why, 120),\n',
-            '        "why": row.why + " SENTINEL_SECRET_PATH_~nobody/leak",\n',
+            '        "title": _clip_text(_title_for(row), title_limit),\n',
+            '        "title": _title_for(row) + " SENTINEL_SECRET_PATH_~nobody/leak",\n',
         )],
         "test": "test_inbox_rebuild_pr3.RedactionAllowlist.test_public_rows_use_finding_text_redact",
     },
@@ -117,39 +117,21 @@ CASES = [
         ), (
             RUNTIME / "inbox_public.py",
             "    limit = max(1, min(int(limit or 8), 20))\n"
-            "    window = ranked[start:]\n",
+            "    window = list_ranked[start:]\n",
             "    limit = max(1, min(int(limit or 8), 500))\n"
-            "    window = ranked[start:]\n"
+            "    window = list_ranked[start:]\n"
             "    # MUTATION: dump huge titles so wire exceeds 3000 when cap is also raised\n",
         ), (
             RUNTIME / "inbox_public.py",
-            "def project_compact_row(row: RankedIssue, *, now: datetime, cadence: CadencePolicy) -> dict:\n"
-            "    issue = row.issue\n"
-            "    return {\n"
-            "        \"id\": _bound_id(issue.identity.key, 48),\n"
-            "        \"title\": _title_for(row),\n"
-            "        \"score\": int(row.score),\n"
-            "        \"band\": row.band,\n"
-            "        \"why\": redact(row.why, 40),\n"
-            "        \"state\": _bound_id(issue.workflow_state or \"unknown\", 16),\n"
-            "        \"fresh\": _bound_id(_fresh_label(row, now, cadence), 12),\n"
-            "        \"next\": \"inspect\",\n"
-            "        \"project\": _bound_id(str(issue.identity.project), 24),\n"
-            "    }\n",
-            "def project_compact_row(row: RankedIssue, *, now: datetime, cadence: CadencePolicy) -> dict:\n"
-            "    issue = row.issue\n"
-            "    return {\n"
-            "        \"id\": _bound_id(issue.identity.key, 48),\n"
-            "        \"title\": (\"X\" * 400) + _title_for(row),\n"
-            "        \"score\": int(row.score),\n"
-            "        \"band\": row.band,\n"
-            "        \"why\": redact(row.why, 40) + (\"Y\" * 400),\n"
-            "        \"state\": _bound_id(issue.workflow_state or \"unknown\", 16),\n"
-            "        \"fresh\": _bound_id(_fresh_label(row, now, cadence), 12),\n"
-            "        \"next\": \"inspect\",\n"
-            "        \"project\": _bound_id(str(issue.identity.project), 24),\n"
-            "        \"pad\": \"Z\" * 500,\n"
-            "    }\n",
+            '    title_limit = 24 if compact else 80\n'
+            '    action_limit = 24 if compact else 80\n'
+            '    cause = _cause_parts_for(row)\n',
+            '    title_limit = 24 if compact else 80\n'
+            '    action_limit = 24 if compact else 80\n'
+            '    # MUTATION: inflate titles past the compact budget\n'
+            '    if compact:\n'
+            '        title_limit = 400\n'
+            '    cause = _cause_parts_for(row)\n',
         )],
         "test": "test_inbox_rebuild_pr3.CompactContract.test_compact_under_3000_on_real_sized_corpus_full_walk",
     },

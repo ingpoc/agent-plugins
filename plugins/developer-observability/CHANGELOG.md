@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.52
+
+- Inbox rebuild PR 3: emit closed `inbox-snapshot/v1` wire from `build_inbox` (hero/counts/timeline/coverage/paging), validate real-sized corpus against the merged PR 3a contract; Astra #170 F1–F4/F6 fold-in (conservation, scoped trail joins, single authority persist, shared tracker docs, private-text redaction) with strengthened mutations and real-shaped fixtures.
+
 ## 0.1.51
 
 - Inbox rebuild PR 3a: public Inbox snapshot wire schema (`inbox_public` + `inbox_snapshot.schema.json`), synthetic fixture, and schema-validation tests (no server/viewer emitter yet).

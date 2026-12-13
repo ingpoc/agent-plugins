@@ -170,7 +170,7 @@ def build_inbox(
         }
     return {
         **page,
-        "schema": SCHEMA_VERSION,
+        # Closed wire already carries schema_version=inbox-snapshot/v1.
         "golden_79": golden_score_example()["score"],
         "disposition_counts": _count_dispositions(reconciled),
         "_ranked": ranked,

@@ -122,7 +122,7 @@ class MovingClockSnapshot(unittest.TestCase):
             )
             self.assertEqual(a["snapshot_id"], b["snapshot_id"])
             # Interchangeable cursors: walk A cursor on B clock and vice versa.
-            cur = a.get("next_cursor")
+            cur = a.get("next_cursor") or a["paging"]["cursor"]
             self.assertTrue(cur)
             a2 = unified_issues.build_inbox(
                 state_dir=root, findings_path=findings,
@@ -133,9 +133,10 @@ class MovingClockSnapshot(unittest.TestCase):
                 config_path=root / "config.json", now=t0, limit=10, format="full", cursor=cur,
             )
             self.assertEqual([r["id"] for r in a2["rows"]], [r["id"] for r in b2["rows"]])
-            # Mid-range age assertion: freshness label stable across the 2s step.
-            self.assertEqual(a["rows"][0]["freshness"], b["rows"][0]["freshness"])
+            # Mid-range age: closed wire last_seen + score stable across the 2s step.
+            self.assertEqual(a["rows"][0]["last_seen"], b["rows"][0]["last_seen"])
             self.assertEqual(a["rows"][0]["score"], b["rows"][0]["score"])
+            self.assertEqual(a["hero"]["score"], b["hero"]["score"])
 
 
 class CompactContract(unittest.TestCase):
@@ -148,14 +149,26 @@ class CompactContract(unittest.TestCase):
             seen = []
             cursor = None
             pages = 0
+            hero_id = None
             while True:
                 page = unified_issues.build_inbox(
                     state_dir=root, findings_path=findings, config_path=cfg,
                     now=_clock(), limit=8, format="compact", cursor=cursor,
                 )
                 self.assertLess(page["bytes"], 3000, page.get("json", "")[:200])
+                if page.get("hero") and hero_id is None:
+                    hero_id = page["hero"]["id"]
+                    seen.append(hero_id)
+                    hit = unified_issues.build_inbox_evidence(
+                        hero_id, state_dir=root, findings_path=findings,
+                        config_path=cfg, now=_clock(),
+                    )
+                    self.assertEqual(hit["kind"], "inbox_evidence")
                 rows = page.get("rows") or []
-                self.assertTrue(rows or pages == 0 or not page.get("more"))
+                more = page.get("more")
+                if more is None:
+                    more = page.get("paging", {}).get("has_more")
+                self.assertTrue(rows or pages == 0 or not more)
                 for row in rows:
                     seen.append(row["id"])
                     hit = unified_issues.build_inbox_evidence(
@@ -164,9 +177,9 @@ class CompactContract(unittest.TestCase):
                     )
                     self.assertEqual(hit["kind"], "inbox_evidence")
                 pages += 1
-                if not page.get("more"):
+                if not more:
                     break
-                cursor = page.get("next_cursor")
+                cursor = page.get("next_cursor") or page.get("paging", {}).get("cursor")
                 self.assertTrue(cursor)
                 self.assertLess(pages, 200)
             inventory = unified_issues.build_inbox(
@@ -282,7 +295,7 @@ class ScopeDigestInCursor(unittest.TestCase):
                 state_dir=root, findings_path=findings,
                 config_path=root / "config.json", now=_clock(), limit=5, format="full",
             )
-            cur = page["next_cursor"]
+            cur = page.get("next_cursor") or page["paging"]["cursor"]
             # Wrong digest → snapshot_changed
             bad = snap.encode_cursor(
                 snapshot_id=page["snapshot_id"],
@@ -447,10 +460,41 @@ class ScoreBandCalibration(unittest.TestCase):
                 limit=50, format="full",
             )
             self.assertEqual(page["snapshot_id"], payload["snapshot_id"])
+            from backend.inbox_public import validate_inbox_snapshot, wire_snapshot
+            validate_inbox_snapshot(wire_snapshot(page))
             for item in page["rows"]:
                 src = by_id[item["id"]]
                 self.assertEqual(item["band"], src["band"], item)
                 self.assertEqual(item["score"], src["score"], item)
+            if page.get("hero"):
+                src = by_id[page["hero"]["id"]]
+                self.assertEqual(page["hero"]["band"], src["band"])
+                self.assertEqual(page["hero"]["score"], src["score"])
+                self.assertEqual(page["band"], page["hero"]["band"])
+
+
+class ContractSchemaRealCorpus(unittest.TestCase):
+    def test_real_sized_full_and_compact_validate_against_3a(self):
+        from backend.inbox_public import validate_inbox_snapshot, wire_snapshot
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            findings = _live_shaped_corpus(root, n=584)
+            cfg = root / "config.json"
+            page = unified_issues.build_inbox(
+                state_dir=root, findings_path=findings, config_path=cfg,
+                now=_clock(), limit=40, format="full",
+            )
+            snap = validate_inbox_snapshot(wire_snapshot(page))
+            self.assertEqual(snap.schema_version, "inbox-snapshot/v1")
+            self.assertEqual(snap.kind, "inbox_page")
+            self.assertEqual(snap.format, "full")
+            compact = unified_issues.build_inbox(
+                state_dir=root, findings_path=findings, config_path=cfg,
+                now=_clock(), limit=8, format="compact",
+            )
+            self.assertLess(compact["bytes"], 3000)
+            csnap = validate_inbox_snapshot(wire_snapshot(compact))
+            self.assertEqual(csnap.format, "compact")
 
 
 if __name__ == "__main__":
