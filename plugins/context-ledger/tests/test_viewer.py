@@ -138,7 +138,8 @@ class QueryTests(ViewerBase):
         self.assertEqual(card["type"], "user_decision")
         self.assertEqual(card["rule"], "broker-session")
         self.assertEqual(card["by"], "efficient")
-        self.assertIn(card["tier"], ("trusted", "user_decision", "hint"))
+        self.assertNotIn("tier", card)
+        self.assertIsNone(card["usefulness"])
 
     def test_search_uses_find_ranking_and_hides_local_only(self) -> None:
         hits = [c["id"] for c in self.view.query({"q": "kite holdings comet"})["items"]]
@@ -147,14 +148,15 @@ class QueryTests(ViewerBase):
         self.assertEqual(self.view.query({"q": "zebra unicorn"})["items"], [])
         self.assertEqual([c["id"] for c in self.view.query({"q": self.kite[:8]})["items"]][:1], [self.kite])
 
-    def test_tier_matches_find_tier(self) -> None:
+    def test_usefulness_matches_find(self) -> None:
         for _ in range(3):
             self.apply_and_close(self.kite, "efficient")
         card = self.view.query({"q": self.kite[:8]})["items"][0]
-        self.assertEqual(card["tier"], "trusted")
+        self.assertEqual(card["usefulness"], {"helped": 3, "not_helped": 0, "n": 3})
         self.assertEqual(card["conf"]["ok"], 3)
         found = self.store.find({"query": "kite holdings comet"}, mcp=True)["matches"][0]
-        self.assertEqual(found["tier"], card["tier"])
+        self.assertEqual(found["usefulness"], card["usefulness"])
+        self.assertNotIn("tier", found)
 
 
 class ActivityTests(ViewerBase):
@@ -207,8 +209,8 @@ class StatsTests(ViewerBase):
             else:
                 os.environ["LEDGER_AB_DATE"] = previous_date
         self.assertIsNone(s["ab"])
-        self.assertEqual(s["today_arm"], "on")
-        self.assertEqual(sum(s["tiers"].values()), 31)
+        self.assertNotIn("today_arm", s)
+        self.assertEqual(s["records"], 31)
 
     def test_stats_delegate_to_ledger_stats_load_and_arm_stats(self) -> None:
         tmp = Path(self._tmp.name)
@@ -232,10 +234,7 @@ class StatsTests(ViewerBase):
             os.environ.pop("LEDGER_VIEWER_TASK_LOGS")
         self.assertEqual(s["ab"]["on"], {"gated": 1, "marker": "from-script"})
         self.assertEqual(s["ab"]["off"]["gated"], 1)
-        days = {d["date"]: d for d in s["days"]}
-        self.assertEqual(len(days), 14)
-        self.assertEqual((days["2026-10-18"]["arm"], days["2026-10-19"]["arm"]), ("off", "on"))
-        self.assertEqual(days["2026-10-19"]["hit_tasks"], 1)
+        self.assertNotIn("days", s)
 
 
 class LocalServerTests(ViewerBase):

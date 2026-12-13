@@ -209,7 +209,7 @@ class ManifestContractTests(unittest.TestCase):
             )
         ]
         self.assertEqual(versions, [context_ledger.__version__] * 3)
-        self.assertEqual(context_ledger.__version__, "0.1.43")
+        self.assertEqual(context_ledger.__version__, "0.1.44")
         descriptions = [
             json.loads((ROOT / rel).read_text(encoding="utf-8"))["description"]
             for rel in (
@@ -732,19 +732,18 @@ class LauncherModeTests(unittest.TestCase):
                 [str(LAUNCHER), "serve"],
                 cwd=base,
                 env=env,
+                input='{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find","arguments":{"query":"x"}}}\n',
                 capture_output=True,
                 text=True,
                 timeout=10,
             )
             self.assertFalse(data.exists())
             self.assertFalse((home / ".context-ledger").exists())
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertEqual(proc.stdout, "")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertNotIn(KEYCHAIN_TOKEN, proc.stdout)
         self.assertNotIn(KEYCHAIN_TOKEN, proc.stderr)
-        payload = json.loads(proc.stderr)
-        message = payload["error"]["message"]
-        self.assertEqual(payload["error"]["code"], "LEDGER_UNBOUND")
+        message = json.loads(json.loads(proc.stdout)["result"]["content"][0]["text"])["message"]
+        self.assertEqual(json.loads(json.loads(proc.stdout)["result"]["content"][0]["text"])["code"], "LEDGER_UNAVAILABLE")
         self.assertIn("bin/context_ledger.py init", message)
         self.assertIn("CONTEXT_LEDGER_MCP_TOKEN", message)
         self.assertIn("CONTEXT_LEDGER_MCP_CLIENT_TOKEN", message)
@@ -814,15 +813,15 @@ class LauncherModeTests(unittest.TestCase):
                 [str(LAUNCHER), "serve"],
                 cwd=base,
                 env=env,
+                input='{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find","arguments":{"query":"x"}}}\n',
                 capture_output=True,
                 text=True,
                 timeout=10,
             )
             self.assertFalse(data.exists())
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertEqual(proc.stdout, "")
-        payload = json.loads(proc.stderr)
-        self.assertEqual(payload["error"]["code"], "LEDGER_UNBOUND")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        payload = json.loads(json.loads(proc.stdout)["result"]["content"][0]["text"])
+        self.assertEqual(payload["code"], "LEDGER_UNAVAILABLE")
         self.assertNotIn(CLIENT_TOKEN_PLACEHOLDER, proc.stdout)
         self.assertNotIn(CLIENT_TOKEN_PLACEHOLDER, proc.stderr)
 
@@ -963,7 +962,7 @@ class ClientScriptTests(unittest.TestCase):
             home = Path(tmp)
             unbound = self._run(home, "check-ledger-access.sh")
             self.assertNotEqual(unbound.returncode, 0)
-            self.assertIn("LEDGER_UNBOUND", unbound.stderr)
+            self.assertIn("LEDGER_UNAVAILABLE", unbound.stderr)
             self.assertFalse((home / ".context-ledger").exists())
             ledger = home / "ledger"
             ledger.mkdir()

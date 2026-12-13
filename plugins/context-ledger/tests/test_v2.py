@@ -180,7 +180,7 @@ class UserDecisionRankingTests(V2Base):
         self.assertEqual(hit["override_by"], "guru")
         self.assertNotIn("summary", hit)
         self.assertNotIn("applicability", hit)
-        values = [v for k, v in hit.items() if isinstance(v, str) and k != "tier"]  # tier user_decision repeats type by spec
+        values = [v for k, v in hit.items() if isinstance(v, str)]
         self.assertEqual(len(values), len(set(values)), hit)
 
 
@@ -348,7 +348,8 @@ class LinksAndSignalsTests(V2Base):
         self.assertEqual(rows[0]["n"], 1)
         self.assertGreater(rows[0]["bytes"], 0)
         self.assertEqual(json.loads(rows[0]["ids"]), [did])
-        self.assertIn('"event":"find"', self.log.getvalue())
+        self.assertIn('"tool":"find"', self.log.getvalue())
+        self.assertIn('"state":"success"', self.log.getvalue())
         # helpful mark at closeout joins back to what find returned
         rev = self.store.get({"decision_id": did}, mcp=True)["record"]["revision"]
         self.store.append_event(
@@ -461,7 +462,7 @@ class McpOutputTests(V2Base):
 
 
 class ABSwitchTests(V2Base):
-    """2026-10-18..31 IST: find OFF on even days, ON on odd days; saves stay on; same rule in ledger_loop."""
+    """The October 2026 on/off trial is retired. A former off day still returns matches."""
 
     def test_rule_matches_ledger_loop(self) -> None:
         import importlib.util
@@ -472,44 +473,34 @@ class ABSwitchTests(V2Base):
         spec.loader.exec_module(loop)
         days = [date(2026, 10, 16) + timedelta(days=i) for i in range(18)]
         self.assertEqual([ab_arm(d) for d in days], [loop.ab_arm(d) for d in days])
-        self.assertEqual((ab_arm(date(2026, 10, 17)), ab_arm(date(2026, 10, 18)), ab_arm(date(2026, 10, 19)),
-                          ab_arm(date(2026, 10, 31)), ab_arm(date(2026, 11, 1))), ("none", "off", "on", "on", "none"))
+        self.assertTrue(all(arm == "none" for arm in (ab_arm(d) for d in days)))
 
-    def test_off_day_find_is_empty_and_save_still_works(self) -> None:
+    def test_former_off_day_find_still_returns_matches(self) -> None:
         from datetime import date
         self.save(decision="Kite connector never reads Zerodha holdings", why="Comet only")
         self.store.ab_today = lambda: date(2026, 10, 18)
-        self.assertEqual(self.find("kite zerodha holdings"), {"matches": [], "has_more": False, "arm": "off"})
-        self.save(decision="Saves stay on during OFF days", why="A/B keeps writes in both arms")
-        self.store.ab_today = lambda: date(2026, 10, 19)
-        self.assertTrue(self.ids("kite zerodha holdings"))
+        found = self.find("kite zerodha holdings")
+        self.assertTrue(found["matches"])
+        self.assertNotIn("arm", found)
 
 
 
 class TrustTierTests(V2Base):
-    """trusted needs >= TRUST_MIN_HELPED (3) helped observations from distinct tasks, failure
-    <= TRUST_MAX_FAIL (10%), each observation final, evidenced and linked to its applied event."""
+    """Usefulness counts explicit helpful votes: one per task, final, evidenced, and linked.
+    A successful status with no vote is not a vote. There is no trust tier."""
 
-    def test_pure_boundaries(self) -> None:
-        from context_ledger.ranking import trust_tier
-        self.assertEqual(trust_tier("agent_conclusion", 2, 0, 2, False), "hint")
-        self.assertEqual(trust_tier("agent_conclusion", 3, 0, 3, False), "trusted")
-        self.assertEqual(trust_tier("agent_conclusion", 9, 1, 10, False), "trusted")   # 10% fail
-        self.assertEqual(trust_tier("agent_conclusion", 8, 1, 9, False), "hint")       # 11% fail
-        self.assertEqual(trust_tier("user_decision", 2, 0, 2, False), "user_decision")
-        self.assertEqual(trust_tier("user_decision", 3, 0, 3, False), "trusted")
-        self.assertEqual(trust_tier("agent_conclusion", 9, 0, 9, True), "hint")        # superseded here
-
-    def observe(self, did: str, *, task: str, helped: bool, effect: str | None = None,
+    def observe(self, did: str, *, task: str, helped: bool | None, effect: str | None = None,
                 status: str = "success", evidence: list[dict] | None = None, link: bool = True) -> dict:
         """One task applying the decision, then the outcome that judges it. Returns the receipt."""
         rev = self.store.get({"decision_id": did}, mcp=False)["record"]["revision"]
         ap = self.store.append_event(
             {"request_id": _u(), "decision_id": did, "expected_revision": rev, "occurred_at": None,
              "event_type": "applied", "payload": {"task_id": task, "decision_ids": [did]}}, mcp=True)
-        payload: dict = {"status": status, "note": "test observation", "task_id": task, "helpful": helped,
+        payload: dict = {"status": status, "note": "test observation", "task_id": task,
                          "evidence": EVIDENCE if evidence is None else evidence}
-        if link:
+        if helped is not None:
+            payload["helpful"] = helped
+        if link and helped is not None:
             payload["applied_event_id"] = ap["event_id"]
         if effect:
             payload.update({"effect": effect, "reason": "did not fit this case"})
@@ -521,46 +512,54 @@ class TrustTierTests(V2Base):
         for k in range(helped + failed):
             self.observe(did, task=_u(), helped=k < helped, effect=None if k < helped else "not_helped")
 
-    def tier(self, query: str) -> str:
-        return self.find(query)["matches"][0]["tier"]
+    def usefulness(self, query: str):
+        hit = self.find(query)["matches"][0]
+        self.assertNotIn("tier", hit)
+        return hit.get("usefulness")
 
     def test_one_task_cannot_be_its_own_three_observations(self) -> None:
         """The rubber stamp: three applied events on one task used to read as three observations."""
         d = self.save(decision="Comet reads zerodha holdings for ACCT7", why="kite connector is the only path")
         for _ in range(3):
             self.observe(d, task=_u(), helped=True)
-        self.assertEqual(self.tier("comet zerodha holdings ACCT7"), "trusted")
+        self.assertEqual(self.usefulness("comet zerodha holdings ACCT7"),
+                         {"helped": 3, "not_helped": 0, "n": 3})
         one_task = self.save(decision="Smallcase rebalance reads basket weights first", why="avoid drift")
         task = _u()
         for _ in range(3):
             self.observe(one_task, task=task, helped=True)
-        self.assertEqual(self.tier("smallcase rebalance basket weights"), "hint",
-                         "one task reporting three times is one observation")
+        self.assertEqual(self.usefulness("smallcase rebalance basket weights"),
+                         {"helped": 1, "not_helped": 0, "n": 1})
 
     def test_an_observation_needs_a_final_status(self) -> None:
         d = self.save(decision="Comet reads zerodha holdings for ACCT7", why="kite connector is the only path")
         for _ in range(3):
             self.observe(d, task=_u(), helped=True, status="pending")
-        self.assertEqual(self.tier("comet zerodha holdings ACCT7"), "hint")
+        self.assertIsNone(self.usefulness("comet zerodha holdings ACCT7"))
         self.mark(d, 3, 0)
-        self.assertEqual(self.tier("comet zerodha holdings ACCT7"), "trusted")
+        self.assertEqual(self.usefulness("comet zerodha holdings ACCT7")["n"], 3)
 
     def test_an_observation_needs_usable_evidence(self) -> None:
         d = self.save(decision="Comet reads zerodha holdings for ACCT7", why="kite connector is the only path")
         for _ in range(3):
             self.observe(d, task=_u(), helped=True, evidence=[])
-        self.assertEqual(self.tier("comet zerodha holdings ACCT7"), "hint",
-                         "closeout demands evidence, so the tier cannot count evidence-free outcomes")
+        self.assertIsNone(self.usefulness("comet zerodha holdings ACCT7"))
         self.mark(d, 3, 0)
-        self.assertEqual(self.tier("comet zerodha holdings ACCT7"), "trusted")
+        self.assertEqual(self.usefulness("comet zerodha holdings ACCT7")["helped"], 3)
 
     def test_an_unlinked_outcome_is_not_an_observation(self) -> None:
         d = self.save(decision="Comet reads zerodha holdings for ACCT7", why="kite connector is the only path")
         for _ in range(3):
             self.observe(d, task=_u(), helped=True, link=False)
-        self.assertEqual(self.tier("comet zerodha holdings ACCT7"), "hint")
+        self.assertIsNone(self.usefulness("comet zerodha holdings ACCT7"))
         self.mark(d, 3, 0)
-        self.assertEqual(self.tier("comet zerodha holdings ACCT7"), "trusted")
+        self.assertEqual(self.usefulness("comet zerodha holdings ACCT7")["n"], 3)
+
+    def test_success_without_a_vote_is_not_helpful(self) -> None:
+        d = self.save(decision="Comet reads zerodha holdings for ACCT7", why="kite connector is the only path")
+        for _ in range(3):
+            self.observe(d, task=_u(), helped=None, status="success", link=False)
+        self.assertIsNone(self.usefulness("comet zerodha holdings ACCT7"))
 
     def test_a_corrected_outcome_is_a_new_observation(self) -> None:
         """A positive observation corrected to not_helped is the evidence the tier has to see."""
@@ -587,26 +586,19 @@ class TrustTierTests(V2Base):
         again = outcome(corrected, rev + 3)
         self.assertTrue(again["replayed"], "an identical retry is still a replay")
 
-    def test_find_tiers_from_outcomes(self) -> None:
+    def test_find_usefulness_from_explicit_votes(self) -> None:
         a = self.save(decision="Comet reads zerodha holdings for ACCT7", why="kite connector is the only path")
-        self.mark(a, 2, 0)
-        self.assertEqual(self.tier("comet zerodha holdings ACCT7"), "hint")
-        self.mark(a, 1, 0)
-        self.assertEqual(self.tier("comet zerodha holdings ACCT7"), "trusted")
-        b = self.save(decision="Tijori overview scrape uses shortlist only", why="full scrape wastes tokens")
-        self.mark(b, 9, 1)
-        self.assertEqual(self.tier("tijori overview scrape shortlist"), "trusted")
-        c = self.save(decision="Smallcase rebalance reads basket weights first", why="avoid drift")
-        self.mark(c, 8, 1)
-        self.assertEqual(self.tier("smallcase rebalance basket weights"), "hint")
+        self.mark(a, 2, 1)
+        self.assertEqual(self.usefulness("comet zerodha holdings ACCT7"),
+                         {"helped": 2, "not_helped": 1, "n": 3})
         g = self.save(type="user_decision", decision="Guru approves every Kite order himself", why="Guru rule",
                       criticality=None, approver="guru")
-        self.assertEqual(self.tier("guru approves kite order"), "hint")  # self_reported: no Guru tier
+        self.assertIsNone(self.usefulness("guru approves kite order"))
         rev = self.store.get({"decision_id": g}, mcp=False)["record"]["revision"]
         self.store.attest(g, rev, _u(), "guru", "owner attested")
-        self.assertEqual(self.tier("guru approves kite order"), "user_decision")
+        self.assertIsNone(self.usefulness("guru approves kite order"))
         self.mark(g, 3, 0)
-        self.assertEqual(self.tier("guru approves kite order"), "trusted")
+        self.assertEqual(self.usefulness("guru approves kite order")["helped"], 3)
 
 
 if __name__ == "__main__":

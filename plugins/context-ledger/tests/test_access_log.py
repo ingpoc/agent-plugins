@@ -44,7 +44,7 @@ class AccessLogTests(unittest.TestCase):
 
     def rows(self) -> list[sqlite3.Row]:
         return self.store.open().execute(
-            "select tool, version, tokens, project from access_log order by seq"
+            "select tool, version, tokens, project, state, bytes, deadline_ms, ms from access_log order by seq"
         ).fetchall()
 
     def test_lookup_rows_record_version_tokens_and_project(self) -> None:
@@ -58,8 +58,30 @@ class AccessLogTests(unittest.TestCase):
         self.assertEqual([row["tool"] for row in self.rows()], ["save", "find", "get"])
         for row in self.rows():
             self.assertEqual(row["version"], __version__)
-            self.assertEqual(row["tokens"], "not_reported")
+            self.assertEqual(row["tokens"], str(row["bytes"] // 4))
+            self.assertNotEqual(row["tokens"], "not_reported")
+            self.assertEqual(row["state"], "success")
+            self.assertGreater(row["deadline_ms"], 0)
+            self.assertGreaterEqual(row["ms"], 0)
             self.assertEqual(row["project"], "example-project")
+
+    def test_empty_error_and_missing_get_are_logged(self) -> None:
+        self.store.find({"query": "zzzz unmatched phrase"}, mcp=True)
+        with self.assertRaises(Exception):
+            self.store.find({"query": "the"}, mcp=True)
+        with self.assertRaises(Exception):
+            self.store.get({"decision_id": "00000000-0000-4000-8000-000000000001"}, mcp=True)
+        rows = self.rows()
+        empty = next(row for row in rows if row["tool"] == "find" and row["state"] == "empty")
+        self.assertEqual(empty["tokens"], str(empty["bytes"] // 4))
+        self.assertGreater(empty["bytes"], 0)
+        errors = [row for row in rows if row["state"] in {"error", "unavailable"}]
+        self.assertGreaterEqual(len(errors), 2)
+        for row in errors:
+            self.assertIsNone(row["tokens"])
+        report = self.store.access_report()
+        self.assertGreaterEqual(report["states"].get("empty", 0), 1)
+        self.assertGreaterEqual(report["states"].get("error", 0) + report["states"].get("unavailable", 0), 2)
 
     def test_old_access_log_is_migrated_additively(self) -> None:
         conn = self.store.open()
@@ -87,9 +109,12 @@ class AccessLogTests(unittest.TestCase):
         self.assertEqual(tuple(old), (None, None, None))
         decision_id = self.save()
         newest = self.store.open().execute(
-            "select version,tokens,project from access_log where tool='save' order by seq desc limit 1"
+            "select version,tokens,project,bytes from access_log where tool='save' order by seq desc limit 1"
         ).fetchone()
-        self.assertEqual(tuple(newest), (__version__, "not_reported", "example-project"))
+        self.assertEqual(newest["version"], __version__)
+        self.assertEqual(newest["tokens"], str(newest["bytes"] // 4))
+        self.assertNotEqual(newest["tokens"], "not_reported")
+        self.assertEqual(newest["project"], "example-project")
 
     def test_find_reply_unchanged(self) -> None:
         self.save()

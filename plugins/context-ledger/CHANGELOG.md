@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.44
+
+- One `serve` for Mini local agents, box Grok Bots, and Cursor cloud. No binding and no token stays up and returns `unavailable` at once. The bridge deadline is 5s; a timeout is not retried.
+- Every attempt logs caller, deadline, latency, and terminal state (`success`, `empty`, `timeout`, `error`, `unavailable`). `tokens` is bytes/4 of a returned body, or null.
+- `maintain` lists fixture drops, missing scope, and a lifetime for time-bound text. Dry-run is the default. `--apply` is idempotent and does not guess a scope.
+- Usefulness is an optional explicit vote. Success does not set helpful. The October 2026 find on/off trial is retired.
+- A semantic paraphrase stays grounded when its wording misses the lexical floor.
+
 ## 0.1.43
 
 - The ledger page shows each decision's project and whether the last lookup came from that project. All text is 16px or more, with a text-size control; zoom stays allowed.

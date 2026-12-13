@@ -51,7 +51,7 @@ if(EMBED) window.addEventListener("message",ev=>{ if(ev.source!==parent) return;
 /* ---------- real ledger data -> view model ---------- */
 const sid=id=>id?id.slice(0,8):"–";
 const OKIND={helped:"helped",unmarked:"neutral",not_helped:"not_helped",misled:"misled"};
-const TIER={trusted:{label:"trusted (self-reported)",badge:"ok",title:"3+ distinct tasks whose latest final, evidenced outcome reports this helped, failure rate 10% or less. The applying agents' own record: not independent verification"},user_decision:{label:"user decision",badge:"acc",title:"The owner's attested decision; ranked above hints"},hint:{label:"hint",badge:"",title:"Not yet self-reported trusted: fewer than 3 helped observations from distinct tasks, or more than 10% failures"}};
+function usefulText(x){ const u=x.useful; return u&&u.n?"helped "+u.helped+"/"+u.n:""; }
 let DECISIONS=[], EVENTS=[], RAW=[], AGENTS=[], STATS=null, ENTS=[], LOADED=false;
 const byId={};
 const WEEKS=8, wkStart=i=>NOW-(WEEKS-i)*7*DAY;
@@ -62,7 +62,7 @@ function lookupText(x){ if(!x.last) return "no lookup yet"; const p=x.last.proje
 function ingest(cards,raw,stats){
   NOW=Date.now(); STATS=stats; DECISIONS=cards.map(c=>({id:c.id,sid:sid(c.id),d:c.d,why:c.why||"",type:c.type,entity:(c.entities||[])[0]||"",entities:c.entities||[],
     rule:c.rule||null,override:c.exception||null,overrideBy:c.override_by||null,approver:c.approver||null,approval:c.approval,by:c.by||"unknown",at:c.at,t:Date.parse(c.at),
-    prec:c.cites||[],citedByIds:c.cited_by||[],crit:c.crit||null,context:c.context||null,state:c.state||null,tier:c.tier||"hint",lifecycle:c.lifecycle,
+    prec:c.cites||[],citedByIds:c.cited_by||[],crit:c.crit||null,context:c.context||null,state:c.state||null,useful:c.usefulness||null,lifecycle:c.lifecycle,
     confScore:c.conf.score,succ:c.conf.ok,nConf:c.conf.n,failConf:c.conf.fail,fixes:c.fixes||null,fixedBy:c.fixed_by||null,replacedBy:c.replaced_by||null,
     project:c.project||null,scope:c.scope||"fleet",last:c.last_lookup||null}));
   for(const k in byId) delete byId[k];
@@ -154,7 +154,7 @@ function applyFilters(){
     if(st.entity&&!x.entities.includes(st.entity)) return false;
     if(st.bot&&!x.agents.has(st.bot)) return false;
     if(from&&x.t<from) return false; if(to&&x.t>to) return false;
-    if(st.status==="trusted"||st.status==="hint"){ if(x.tier!==st.status) return false; } else if(st.status&&x.status!==st.status) return false;
+    if(st.status&&x.status!==st.status) return false;
     if(st.outcome){ const m=x.mix; if(st.outcome==="none"?x.nOut>0:st.outcome==="failed"?(m.misled+m.not_helped)===0:m[st.outcome]===0) return false; }
     if(terms.length&&st.qIds&&!st.qIds.has(x.id)) return false; /* server search: find's own BM25 + relevance floor */
     return true;
@@ -183,7 +183,7 @@ function renderList(){
       h("span",{class:"dtext"},highlight(x.d,st.q)),
       h("span",{class:"cit",title:x.marked?`${x.mix.helped} of ${x.marked} marked outcomes helped`:"No helpful marks yet"},citator(x),h("span",{text:x.marked?pct(x.helpful):"n/a"})),
       h("span",{class:"why"},h("i",{text:"why"}),highlight(x.why,st.q)),
-      h("span",{class:"meta"},h("span",{class:"id",text:x.sid}),h("span",{class:"proj",text:projText(x)}),h("span",{class:"lk"+(x.last&&x.last.match===false?" miss":""),text:lookupText(x)}),x.entity?h("span",{text:x.entity}):null,h("span",{text:dayStr(x.t)}),h("span",{text:x.conf!=null?"conf "+x.conf.toFixed(2)+" n"+x.nConf:"no outcomes yet"}),x.tier!=="hint"?h("span",{class:"badge "+TIER[x.tier].badge,title:TIER[x.tier].title,text:TIER[x.tier].label}):null,...badges));
+      h("span",{class:"meta"},h("span",{class:"id",text:x.sid}),h("span",{class:"proj",text:projText(x)}),h("span",{class:"lk"+(x.last&&x.last.match===false?" miss":""),text:lookupText(x)}),x.entity?h("span",{text:x.entity}):null,h("span",{text:dayStr(x.t)}),h("span",{text:x.conf!=null?"conf "+x.conf.toFixed(2)+" n"+x.nConf:"no outcomes yet"}),usefulText(x)?h("span",{class:"badge ok",text:usefulText(x)}):null,...badges));
     ul.append(h("li",null,b));
   });
 }
@@ -284,7 +284,7 @@ function renderDetail(){
   const one=x.type==="user_decision";
   const top=h("div",{class:"dtop"},rankMark(x),h("span",{class:"id",text:x.sid}),h("span",{text:one?"user decision · rank I":x.type==="legacy"?"legacy record · rank II":"agent conclusion · rank II"}),
     x.status==="superseded"?h("span",{class:"badge sup",text:x.next?"superseded by "+sid(x.next.id):"superseded"}):h("span",{class:"badge acc",text:"active"}),
-    h("span",{class:"badge "+TIER[x.tier].badge,title:TIER[x.tier].title,text:"tier: "+TIER[x.tier].label}),
+    usefulText(x)?h("span",{class:"badge ok",text:usefulText(x)}):null,
     x.mix.misled?h("span",{class:"badge mis",text:"misled ×"+x.mix.misled}):null, x.mix.not_helped?h("span",{class:"badge nh",text:"not helped ×"+x.mix.not_helped}):null);
   top.querySelector(".rank").style.cssText="flex-direction:row;padding:0";
   const wrap=h("div",{class:"dinner"+(x.status==="superseded"?" d-sup":"")},top,h("h2",{tabindex:"-1",text:x.d}),
@@ -308,7 +308,7 @@ function renderDetail(){
       h("dt",{text:"Recorded by"}),h("dd",{text:x.by}),
       h("dt",{text:"Entity"}),h("dd",null,x.entities.length?h("span",{class:"mono",text:x.entities.join(", ")}):none("none")),
       x.crit?h("dt",{text:"Criticality"}):null, x.crit?h("dd",{class:"mono",text:x.crit+" of 5"}):null,
-      h("dt",{text:"Trust tier"}),h("dd",null,h("span",{class:"badge "+TIER[x.tier].badge,text:TIER[x.tier].label}),"  ",h("span",{class:"none",text:TIER[x.tier].title})),
+      h("dt",{text:"Usefulness"}),h("dd",{text:usefulText(x)||"no explicit vote"}),
       h("dt",{text:"Confidence"}),h("dd",null,conf),
       h("dt",{text:"Helpfulness"}),h("dd",null,x.marked?h("span",{class:"mono",text:pct(x.helpful)+"  ("+x.mix.helped+" of "+x.marked+" marked helped)"}):none("no helpful marks yet")))));
   const gbox=h("div",{class:"gbox"});
@@ -378,32 +378,15 @@ function renderActivity(){
   root.append(h("footer",{class:"fp",text:"Live ledger data, read-only. Lookups come from access_log; applied and outcome events from the trace. Viewer reads are never logged."}));
 }
 
-/* ---------- outcomes + A/B ---------- */
-function renderAB(root){
-  const S=STATS; root.append(h("h3",{class:"h",text:"A/B trial: find on odd IST days, off on even days"}));
-  if(!S){ root.append(h("p",{class:"empty"},h("strong",{text:"A/B numbers unavailable."}),"The stats reader did not answer.")); return; }
-  const armTxt=a=>a==="on"?"lookups on":a==="off"?"lookups off":"outside the trial";
-  root.append(h("p",{class:"lede",text:`${S.window[0]} to ${S.window[1]} IST. Today (${S.today}) is ${armTxt(S.today_arm)}. Numbers come from the per-task log that ledger_loop.py close writes, read by ledger_stats.py; tokens are estimates (chars ÷ 4).`}));
-  if(!S.ab){ root.append(h("p",{class:"empty"},h("strong",{text:"No A/B report on this machine."}),S.ab_note||"")); return; }
-  const on=S.ab.on, off=S.ab.off, kpi=(v,sm,l,p)=>h("div",{class:"kpi"+(p?" primary":"")},h("div",{class:"v"},v,sm?h("small",{text:sm}):null),h("div",{class:"l",text:l}));
-  const f1=x=>x.toFixed(1), na=(n,v)=>n?v:"–";
-  root.append(h("div",{class:"kpis"},
-    kpi(na(on.gated,on.helpful_per15.toFixed(2)),"per 15 · n="+on.gated,"Helpful-hit rate, gated tasks (on)",true),
-    kpi(na(on.gated,String(on.tok_median)),"p90 "+na(on.gated,String(on.tok_p90)),"Overhead tokens, median (on, est)"),
-    kpi(na(on.gated,f1(on.fail_open_pct)+"%"),on.gated+" gated","Fail-open (on)"),
-    kpi(on.trusted_precision==null?"–":Math.round(on.trusted_precision)+"%",on.trusted_applied+" applied","Self-reported usefulness: trusted-tier precision (on)"),
-    kpi(na(off.gated,off.helpful_per15.toFixed(2)),"per 15 · n="+off.gated,"Helpful-hit rate (off)")));
-  const tb=h("tbody"); S.days.forEach(d=>{ const today=d.date===S.today; tb.append(h("tr",null,
-    h("td",{class:"dec"},h("span",{class:"mono",text:d.date+(today?" · today":"")})),
-    h("td",null,h("span",{class:"badge "+(d.arm==="on"?"acc":""),text:d.arm==="on"?"on · lookups":"off · no lookups"})),
-    h("td",{class:"num",text:d.tasks}),h("td",{class:"num",text:d.gated}),h("td",{class:"num",text:d.hit_tasks}),h("td",{class:"num hide-n",text:d.fail_open}))); });
-  root.append(h("table",{class:"otab"},h("caption",{class:"vh",text:"A/B arm and task counts per IST day"}),
-    h("thead",null,h("tr",null,["Day (IST)","Arm","Tasks","Gated","Helpful hits","Fail-open"].map((l,i)=>h("th",{scope:"col",class:i>=2?"num"+(i===5?" hide-n":""):"",text:l})))),tb));
-  const tiers=S.tiers||{}; root.append(h("p",{class:"fineprint",text:`Trust tiers now: ${tiers.trusted||0} trusted, ${tiers.user_decision||0} user decision, ${tiers.hint||0} hint. Trusted = 3 or more helped observations from distinct tasks, each the latest final, evidenced outcome that names the applied event it judges, and a failure rate of 10% or less; that tier is self-reported usefulness, not independent verification, and find may still demote one in a context where a fix supersedes it.`}));
+function renderFeedback(root){
+  const S=STATS; root.append(h("h3",{class:"h",text:"Usefulness"}));
+  if(!S){ root.append(h("p",{class:"empty"},h("strong",{text:"No stats."}))); return; }
+  const f=S.feedback||{}, a=S.attempts||{};
+  root.append(h("p",{class:"lede",text:`${f.with_feedback||0} decisions have an explicit vote (${f.helped||0} helped, ${f.not_helped||0} not). Attempts: ${Object.entries(a).map(([k,v])=>k+" "+v).join(", ")||"none"}.`}));
 }
 function renderOutcomes(){
   const root=$("#outcomes"); root.replaceChildren(h("h2",{class:"vh",text:"Did it help: outcomes"}));
-  renderAB(root);
+  renderFeedback(root);
   const outs=EVENTS.filter(e=>e.k==="outcome"); const n=outs.length; const c=k=>outs.filter(o=>o.outcome===k).length;
   const marked=c("helped")+c("not_helped")+c("misled");
   const lk=EVENTS.filter(e=>e.k==="lookup"&&e.id); const appliedTasks=new Set(EVENTS.filter(e=>e.k==="applied").map(e=>e.task+e.id));
@@ -436,7 +419,7 @@ function renderOutcomes(){
   const thead=h("tr",null,cols.map(([k,l,c])=>{ const sortable=!["mix","trend"].includes(k); const th=h("th",{class:c,scope:"col","aria-sort":st.oSort===k?(st.oDir>0?"ascending":"descending"):null});
     th.append(sortable?h("button",{type:"button",onclick:()=>{ if(st.oSort===k) st.oDir*=-1; else {st.oSort=k; st.oDir=k==="d"?1:-1;} renderOutcomes(); }},l,st.oSort===k?(st.oDir>0?" ↑":" ↓"):""):l); return th; }));
   const tb=h("tbody"); rows.forEach(x=>tb.append(h("tr",null,
-    h("td",{class:"dec"},h("button",{type:"button",onclick:()=>go(x.id)},h("span",{class:"mono",text:x.sid+(x.status==="superseded"?" · superseded":"")+(x.tier==="trusted"?" · self-reported":"")}),h("span",{class:"tt",text:x.d}))),
+    h("td",{class:"dec"},h("button",{type:"button",onclick:()=>go(x.id)},h("span",{class:"mono",text:x.sid+(x.status==="superseded"?" · superseded":"")+(usefulText(x)?" · "+usefulText(x):"")}),h("span",{class:"tt",text:x.d}))),
     h("td",{class:"num hide-n",text:x.nOut}),h("td",{class:"mix"},mixbar(x,W_mix())),h("td",{class:"num",text:pct(x.helpful)}),h("td",{class:"num hide-n",text:x.conf==null?"–":x.conf.toFixed(2)}),h("td",{class:"trend"},spark(x.trend,72,20)))));
   root.append(h("table",{class:"otab"},h("caption",{class:"vh",text:"Outcomes per decision"}),h("thead",null,thead),tb));
   root.append(h("div",{class:"legend"},
@@ -523,7 +506,7 @@ async function load(){
   resize();
 }
 if(EMBED){
-  rpc("ui/initialize",{protocolVersion:"2026-01-26",appInfo:{name:"context-ledger",version:"0.1.43"},appCapabilities:{availableDisplayModes:["inline","fullscreen"]}})
+  rpc("ui/initialize",{protocolVersion:"2026-01-26",appInfo:{name:"context-ledger",version:"0.1.44"},appCapabilities:{availableDisplayModes:["inline","fullscreen"]}})
     .then(()=>{ notify("ui/notifications/initialized"); resize(); load(); })
     .catch(()=>{ $("#resultCount").textContent="This view opens in a host that supports MCP Apps."; });
 } else load();

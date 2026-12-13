@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -64,12 +65,10 @@ from context_ledger import ranking  # noqa: E402
 from context_ledger.contracts import (  # noqa: E402
     HELP_EFFECTS,
     REASON_WORDS,
-    ab_arm,
     allowed_scopes,
     caller_scope_from_binding,
     _validate_caller_scope,
     parse_applicability_scope,
-    ist_today,
     now_ts,
 )
 from context_ledger.store import Store  # noqa: E402
@@ -81,6 +80,9 @@ SIMILAR_MAX_DISTANCE = 1.75
 # Need vs action, on its own. A paraphrase of the stored action is near 0.3.
 # A different action in the same situation is past 1.0.
 ACTION_SIMILAR_MAX_DISTANCE = 0.6
+# Fit is situation↔applicability plus need↔action. Both sides near means the words
+# can differ and the choice is still evidence. A merely-nearest unrelated record is higher.
+PARAPHRASE_FIT_MAX = 0.8
 # This helper's own plumbing reads (the revision a write needs, the re-read that reports confidence)
 # are not the agent's lookups: they are recorded under this actor so access reporting can tell them
 # apart from the agent's find/get.
@@ -102,10 +104,38 @@ def _fail(kind: str, error: str | None = None) -> int:
     return 1
 
 
+class _TableEmbedding:
+    """Distance table for a caller that cannot load NLEmbedding. Not a lexical stand-in."""
+
+    def __init__(self, table: dict, default: float) -> None:
+        self._table = table
+        self._default = default
+
+    def distanceBetweenString_andString_distanceType_(self, left: str, right: str, _kind: int) -> float:
+        if left == right:
+            return 0.0
+        key = f"{left}\n{right}"
+        other = f"{right}\n{left}"
+        if key in self._table:
+            return float(self._table[key])
+        if other in self._table:
+            return float(self._table[other])
+        return self._default
+
+
 def _sentence_embedding():
     """On-device English sentence embedding. No lexical stand-in."""
     global _EMBEDDING
     if _EMBEDDING is not None:
+        return _EMBEDDING
+    raw = os.environ.get("CONTEXT_LEDGER_EMBEDDING_TABLE", "").strip()
+    if raw:
+        payload = json.loads(raw)
+        distances = payload.get("distances") if isinstance(payload, dict) else None
+        if not isinstance(distances, dict):
+            raise RuntimeError("EMBEDDING_UNAVAILABLE")
+        default = payload.get("default", 1.6)
+        _EMBEDDING = _TableEmbedding(distances, float(default))
         return _EMBEDDING
     try:
         import objc
@@ -293,18 +323,21 @@ def _select(store: Store, body: dict) -> dict:
     )
     _bm25, coverage, matched = corpus.score(chosen["decision_id"], qterms)
     lexical_ok = bool(qterms) and ranking.relevant(coverage, matched, len(qterms))
+    action_distance = _distance(embedding, need, chosen["body"]["action"])
+    paraphrase = distance <= PARAPHRASE_FIT_MAX and action_distance <= ACTION_SIMILAR_MAX_DISTANCE
     # `_visible` swept the candidates on the helper's own behalf; the one decision the agent
     # receives is its lookup, so that read is billed to the caller.
     store.get({"decision_id": chosen["decision_id"], "actor": _caller(store), "task_id": task_id}, mcp=True)
     return {
         "decision": _decision_view(chosen),
         "distance": distance,
-        "verdict": "grounded" if lexical_ok else "ungrounded",
+        "verdict": "grounded" if lexical_ok or paraphrase else "ungrounded",
         "grounding": {
             "terms": len(qterms),
             "matched": matched,
             "coverage": round(coverage, 4),
             "lexical_ok": lexical_ok,
+            "paraphrase": paraphrase,
             "query": query,
         },
     }
@@ -568,21 +601,26 @@ def main() -> int:
                 body = _json_arg(args.json)
                 if "caller_scope" in body:
                     _validate_caller_scope(body["caller_scope"])
-                # The A/B treatment is the lookup the agent runs, not one route into it. select
-                # reads candidates itself and is not gated in the store, so without this the
-                # "find off" days still return records and the trial has no control arm.
-                if ab_arm(ist_today()) == "off":
-                    payload = {
-                        "decision": None,
-                        "distance": None,
-                        "verdict": "ungrounded",
-                        "grounding": {
-                            "terms": 0, "matched": 0, "coverage": 0.0, "lexical_ok": False, "query": None,
-                        },
-                        "arm": "off",
-                    }
-                else:
+                started = time.monotonic()
+                try:
                     payload = _select(store, body)
+                except Exception:
+                    store.note_attempt(
+                        tool="select", caller=_caller(store),
+                        task_id=body.get("task_id") if isinstance(body.get("task_id"), str) else None,
+                        query=body.get("query") if isinstance(body.get("query"), str) else None,
+                        ids=[], nbytes=None, started=started, state="error", measured=False,
+                    )
+                    raise
+                state = "success" if payload.get("verdict") == "grounded" and payload.get("decision") else "empty"
+                store.note_attempt(
+                    tool="select", caller=_caller(store),
+                    task_id=body.get("task_id") if isinstance(body.get("task_id"), str) else None,
+                    query=body.get("query") if isinstance(body.get("query"), str) else None,
+                    ids=[payload["decision"]["id"]] if payload.get("decision") else [],
+                    nbytes=len(json.dumps(payload).encode("utf-8")),
+                    started=started, state=state, measured=True,
+                )
             elif args.cmd == "feedback":
                 payload = _feedback(store, _json_arg(args.json))
             elif args.cmd == "append":
@@ -642,9 +680,8 @@ def main() -> int:
 def _closeout_item_ok(item: object) -> bool:
     """One outcome item: the documented keys, plus a verdict of its own.
 
-    `helpful` may be given outright (with `effect`/`reason` when it is false); when it is absent the
-    closeout derives it from the status (see `_closeout`). `effect`/`reason` describe a decision that
-    did not help, so they go only with `helpful: false` -- the same rule the outcome contract applies."""
+    `helpful` is stored only when the item sets it. A successful status is not a vote.
+    `effect`/`reason` go only with `helpful: false`."""
     required = {"id", "applied", "status", "note", "evidence_ref"}
     if not isinstance(item, dict) or not required <= set(item):
         return False
@@ -706,11 +743,8 @@ def _closeout(store: Store, body: dict) -> dict:
     feedback: list[dict] = []
     try:
         for item in outcomes:
-            # The item asserts the decision was applied, so the default verdict is the task's own:
-            # a successful task was helped by it, anything else did not help, unless the item says.
+            # Helpful is optional. Success is the task result, not a usefulness vote.
             helpful = item.get("helpful")
-            if helpful is None:
-                helpful = item["status"] == "success"
             result = _outcome(store, task_id, item["id"], item["status"],
                               item["note"], item["evidence_ref"],
                               helpful=helpful, effect=item.get("effect") or None,
