@@ -19,6 +19,8 @@ const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({
 const initialShared = () => ({
   sel: null, filt: 'all', proj: null, day: null, bcl: false, tab: 'inbox',
   y: 0, since: false, sort: 'priority', q: '', snapshot: null, card: false,
+  /** Snapshot rail filter: {kind,value} — never recomputed metrics. */
+  rail: null,
 });
 
 /** Host / List / Drawer machines with shared scope generation (design §3.8). */
@@ -137,13 +139,63 @@ function patchShared(p) {
   syncUrl();
 }
 
+function isPlaceholder(v) {
+  return v == null || v === '' || v === '-' || v === '—';
+}
+
+/** Cause line: only real parts; empty string when nothing real (hide the row). */
 function causeText(parts) {
-  if (!parts) return '-';
-  const sig = parts.signature || '-';
-  const check = parts.check || '-';
-  const n = parts.count ?? 0;
-  const diff = parts.diff || '-';
-  return `${sig} · ${check} · ×${n} · ${diff}`;
+  if (!parts) return '';
+  const bits = [];
+  if (!isPlaceholder(parts.signature)) bits.push(String(parts.signature));
+  if (!isPlaceholder(parts.check)) bits.push(String(parts.check));
+  if (parts.count != null && Number(parts.count) > 0) bits.push(`×${Number(parts.count)}`);
+  if (!isPlaceholder(parts.diff)) bits.push(String(parts.diff));
+  return bits.join(' · ');
+}
+
+function causeHtml(parts) {
+  const t = causeText(parts);
+  return t ? `<div class="cause">${esc(t)}</div>` : '';
+}
+
+/** Relative visible time; absolute local time on hover (title). Never show raw ISO in text. */
+function relativeTime(iso) {
+  if (!iso) return {text: '', title: '', datetime: ''};
+  const raw = String(iso);
+  const ms = Date.parse(raw);
+  if (Number.isNaN(ms)) return {text: raw, title: raw, datetime: ''};
+  const d = new Date(ms);
+  const title = d.toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'});
+  const sec = Math.round((Date.now() - ms) / 1000);
+  const abs = Math.abs(sec);
+  let text;
+  if (abs < 60) text = sec >= 0 ? 'just now' : 'in a moment';
+  else if (abs < 3600) {
+    const n = Math.round(abs / 60);
+    text = sec >= 0 ? `${n}m ago` : `in ${n}m`;
+  } else if (abs < 86400) {
+    const n = Math.round(abs / 3600);
+    text = sec >= 0 ? `${n}h ago` : `in ${n}h`;
+  } else if (abs < 86400 * 14) {
+    const n = Math.round(abs / 86400);
+    text = sec >= 0 ? `${n}d ago` : `in ${n}d`;
+  } else {
+    text = d.toLocaleDateString(undefined, {month: 'short', day: 'numeric', year: 'numeric'});
+  }
+  return {text, title, datetime: d.toISOString()};
+}
+
+function timeHtml(iso, prefix = '') {
+  const {text, title, datetime} = relativeTime(iso);
+  if (!text) return '';
+  const attrs = datetime ? ` datetime="${esc(datetime)}"` : '';
+  return `${prefix}<time${attrs} title="${esc(title)}">${esc(text)}</time>`;
+}
+
+/** Join only present fragments with a separator (no stray · / -). */
+function joinPresent(parts, sep = ' · ') {
+  return parts.filter((p) => p != null && String(p).trim() !== '').join(sep);
 }
 
 function sevMark(band) {
@@ -212,6 +264,7 @@ function listFromSnapshot(sh) {
     const day = page.timeline[sh.day].day;
     list = list.filter((r) => String(r.last_seen || '').startsWith(day));
   }
+  if (sh.rail) list = list.filter((r) => passRail(r, sh.rail, page));
   if (sh.sort === 'latest') {
     // Explicit user sort by last_seen only — not inbox ranking.
     list = [...list].sort((x, y) => String(y.last_seen || '').localeCompare(String(x.last_seen || '')));
@@ -229,6 +282,58 @@ function pass(r, sh) {
     if (!hay.includes(sh.q.toLowerCase())) return false;
   }
   return true;
+}
+
+function passRail(r, rail, page) {
+  if (!rail) return true;
+  if (rail.kind === 'band') return r.band === rail.value;
+  if (rail.kind === 'check') return (r.cause_parts?.check || '') === rail.value;
+  if (rail.kind === 'oldest') return r.id === (page?.rail?.oldest_open?.issue_id || rail.value);
+  if (rail.kind === 'coverage') {
+    const src = String(rail.value || '');
+    const proj = src.split(':')[0];
+    return proj ? r.project === proj || String(r.project || '').startsWith(proj) : true;
+  }
+  return true;
+}
+
+function railHasContent(rail) {
+  if (!rail) return false;
+  return Boolean(
+    (rail.bands && rail.bands.length)
+    || (rail.failing_checks && rail.failing_checks.length)
+    || rail.oldest_open
+    || (rail.coverage_gaps && rail.coverage_gaps.length),
+  );
+}
+
+function renderRail() {
+  const rail = S.page?.rail;
+  if (!railHasContent(rail)) return '';
+  const cur = S.shared.rail;
+  const pressed = (kind, value) => cur && cur.kind === kind && cur.value === value;
+  const sections = [];
+  if (rail.bands?.length) {
+    sections.push(`<div class="rail-sec"><div class="label">Severity</div>${rail.bands.map((b) =>
+      `<button type="button" class="rail-item" data-rail-kind="band" data-rail-value="${esc(b.band)}" aria-pressed="${pressed('band', b.band)}"><span class="rail-n" data-rail-metric="band:${esc(b.band)}">${esc(b.count)}</span><span>${esc(b.band)}</span></button>`).join('')}</div>`);
+  }
+  if (rail.failing_checks?.length) {
+    sections.push(`<div class="rail-sec"><div class="label">Failing checks</div>${rail.failing_checks.map((c) =>
+      `<button type="button" class="rail-item" data-rail-kind="check" data-rail-value="${esc(c.check)}" aria-pressed="${pressed('check', c.check)}"><span class="rail-n" data-rail-metric="check:${esc(c.check)}">×${esc(c.count)}</span><span>${esc(c.check)}</span></button>`).join('')}</div>`);
+  }
+  if (rail.oldest_open) {
+    const o = rail.oldest_open;
+    sections.push(`<div class="rail-sec"><div class="label">Oldest open</div>
+      <button type="button" class="rail-item" data-rail-kind="oldest" data-rail-value="${esc(o.issue_id)}" aria-pressed="${pressed('oldest', o.issue_id)}">
+        <span class="rail-n" data-rail-metric="oldest">${esc(o.age_label)}</span><span>open</span>
+      </button></div>`);
+  }
+  if (rail.coverage_gaps?.length) {
+    sections.push(`<div class="rail-sec"><div class="label">Coverage gaps</div>${rail.coverage_gaps.map((g) =>
+      `<button type="button" class="rail-item" data-rail-kind="coverage" data-rail-value="${esc(g.source)}" aria-pressed="${pressed('coverage', g.source)}"><span class="rail-n" data-rail-metric="coverage">${esc(g.status)}</span><span>${esc(g.source)}</span></button>`).join('')}</div>`);
+  }
+  if (!sections.length) return '';
+  return `<aside class="do-rail do-pane" data-rail>${sections.join('')}</aside>`;
 }
 
 function fontCtl(withIds = false) {
@@ -291,12 +396,19 @@ function renderHero(hero) {
       ${stateTag(hero.state)}
     </div>
     <div class="hero-title" data-hero-title>${esc(hero.title)}</div>
-    <div class="hero-cause">${esc(hero.cause || '')}</div>
-    <div class="cause" style="margin-top:4px">${esc(causeText(hero.cause_parts))}</div>
+    ${hero.cause ? `<div class="hero-cause">${esc(hero.cause)}</div>` : ''}
+    ${causeHtml(hero.cause_parts)}
     <div style="display:flex;flex-wrap:wrap;gap:16px;margin-top:10px;color:var(--sub);font-size:1rem">
-      <span style="color:var(--ink);font-weight:600">${esc(hero.impact || '')}</span>
-      <span>Last ${esc(hero.last_seen || '')}</span>
-      <span>${esc(hero.project)}${bcl ? ` · PR ${hero.bcl.pr != null ? '#' + hero.bcl.pr : '—'} · ${esc(hero.bcl.round)}` : ''}</span>
+      ${joinPresent([
+    hero.impact ? `<span style="color:var(--ink);font-weight:600">${esc(hero.impact)}</span>` : '',
+    hero.last_seen ? `<span>Last ${timeHtml(hero.last_seen)}</span>` : '',
+    hero.project || bcl
+      ? `<span>${joinPresent([
+        hero.project ? esc(hero.project) : '',
+        bcl && hero.bcl ? `PR ${hero.bcl.pr != null ? '#' + hero.bcl.pr : ''} ${esc(hero.bcl.round || '')}`.trim() : '',
+      ])}</span>`
+      : '',
+  ], '')}
     </div>
     <div style="margin-top:14px"><button type="button" class="btn primary" data-open="${esc(hero.id)}">${esc(hero.primary_action || hero.next_action || 'Open')} →</button></div>
   </div>`;
@@ -355,22 +467,25 @@ function renderPane(row) {
       <button type="button" aria-label="Close" data-close style="margin-left:auto;color:var(--sub);margin-bottom:6px">✕</button>
     </div>
     <div class="pane-title">${esc(row.title)}</div>
-    <div style="margin:4px 0 8px"><span class="mono">${esc(row.id)}${bcl ? ` · ${esc(row.bcl.round)}` : ''}</span></div>
-    <div style="display:flex;flex-wrap:wrap;gap:12px;margin-bottom:6px">${sevMark(row.band)} ${stateTag(row.state)}</div>
-    ${bcl ? `<div style="font-size:1rem;color:var(--sub);margin-bottom:6px">PR ${row.bcl.pr != null ? '#' + row.bcl.pr : '—'} · ${esc(row.bcl.round)} · ${esc(row.bcl.phase)}</div>` : ''}
-    <div class="cause">${esc(causeText(row.cause_parts))}</div>
+    <div style="display:flex;flex-wrap:wrap;gap:12px;margin:4px 0 8px">${sevMark(row.band)} ${stateTag(row.state)}</div>
+    ${bcl ? `<div style="font-size:1rem;color:var(--sub);margin-bottom:6px">${joinPresent([
+    row.bcl.pr != null ? `PR #${row.bcl.pr}` : '',
+    row.bcl.round ? esc(row.bcl.round) : '',
+    row.bcl.phase ? esc(row.bcl.phase) : '',
+  ])}</div>` : ''}
+    ${causeHtml(row.cause_parts)}
     <div class="factors">
       <div class="label">Why ${esc(row.score)}/100</div>
       <div class="factor"><span style="color:var(--sub)">Band (snapshot)</span><span class="v">${esc(row.band)}</span></div>
       <div class="factor"><span style="color:var(--sub)">Score</span><span class="v">${esc(row.score)}</span></div>
-      <div class="factor"><span style="color:var(--sub)">Last seen</span><span class="v">${esc(row.last_seen)}</span></div>
+      <div class="factor"><span style="color:var(--sub)">Last seen</span><span class="v">${timeHtml(row.last_seen)}</span></div>
     </div>
     <div class="factors">
       <div class="label">Evidence</div>
       <div style="font-size:1rem">${esc(ev?.summary || row.cause || 'Observed')}</div>
       <details style="margin-top:6px"><summary style="cursor:pointer;color:var(--blue)">Timeline · ${esc((ev?.events || []).length || 1)}</summary>
         <div class="do-open" style="margin-top:4px;font-size:1rem">${(ev?.events || [{at: row.last_seen, text: 'latest'}]).map((e) =>
-    `<div style="display:flex;gap:10px"><span class="mono">${esc(e.at || '')}</span><span>${esc(e.text || e.outcome || '')}</span></div>`).join('')}</div>
+    `<div style="display:flex;gap:10px">${e.at ? timeHtml(e.at) : ''}<span>${esc(e.text || e.outcome || '')}</span></div>`).join('')}</div>
       </details>
     </div>
     <div class="factors">
@@ -399,10 +514,13 @@ function renderInbox() {
   if (sh.filt !== 'all') chips.push([sh.filt === 'new' ? 'New' : sh.filt === 'regressed' ? 'Regressed' : sh.filt, 'filt']);
   if (sh.proj) chips.push([sh.proj, 'proj']);
   if (sh.day !== null && sh.day !== undefined) chips.push([S.page?.timeline?.[sh.day]?.day || String(sh.day), 'day']);
+  if (sh.rail) chips.push([`${sh.rail.kind}:${sh.rail.value}`, 'rail']);
 
   const grp = (r) => (r.bcl ? `PR ${r.bcl.pr != null ? '#' + r.bcl.pr : '—'} · ${r.bcl.round}` : 'No round');
+  const showRail = !selRow && railHasContent(S.page?.rail);
+  const bodyClass = selRow ? ' det' : (showRail ? ' with-rail' : '');
 
-  return `<div class="do-body${selRow ? ' det' : ''}">
+  return `<div class="do-body${bodyClass}">
     <nav class="do-nav" aria-label="Views">
       <div class="label">Views</div>
       ${views.map(([f, label]) => `<button type="button" class="nav-item" data-filt="${esc(f)}" aria-current="${sh.filt === f}">${esc(label)}<span class="n">${count(f)}</span></button>`).join('')}
@@ -434,11 +552,10 @@ function renderInbox() {
               <span style="min-width:0">
                 <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:baseline">
                   <span style="font-weight:600;font-size:calc(15px*var(--scale))">${esc(r.title)}</span>
-                  <span class="mono">${esc(r.id)}</span>
                   ${flag}${bclPill}
                   <span class="do-qa"><span class="pill" data-investigate="${esc(r.id)}">Investigate</span></span>
                 </div>
-                <div class="cause">${esc(causeText(r.cause_parts))}</div>
+                ${causeHtml(r.cause_parts)}
               </span>
               <span style="text-align:right">${stateTag(r.state)}</span>
             </button>`;
@@ -448,7 +565,7 @@ function renderInbox() {
         ${list.length === 0 ? `<div style="padding:12px 0;color:var(--sub)">No issues match · ${chips.length} filter${chips.length === 1 ? '' : 's'}</div>` : ''}
       </div>
     </div>
-    ${selRow ? renderPane(selRow) : ''}
+    ${selRow ? renderPane(selRow) : (showRail ? renderRail() : '')}
   </div>`;
 }
 
@@ -467,13 +584,17 @@ function renderIssue() {
         <span style="font-size:calc(22px*var(--scale));font-weight:650">${esc(r.title)}</span>
         ${sevMark(r.band)} ${stateTag(r.state)}
       </div>
-      <div class="cause">${esc(causeText(r.cause_parts))}</div>
+      ${causeHtml(r.cause_parts)}
     </div>
     <div class="view-pad">
       <div class="factor"><span style="color:var(--sub)">Score</span><span class="v">${esc(r.score)}/100</span></div>
       <div class="factor"><span style="color:var(--sub)">Band</span><span class="v">${esc(r.band)}</span></div>
-      <div class="factor"><span style="color:var(--sub)">Last seen</span><span class="v">${esc(r.last_seen)}</span></div>
-      ${bcl ? `<div class="factor"><span style="color:var(--sub)">PR / round</span><span class="v">${r.bcl.pr != null ? '#' + r.bcl.pr : '—'} · ${esc(r.bcl.round)} · ${esc(r.bcl.phase)}</span></div>` : ''}
+      <div class="factor"><span style="color:var(--sub)">Last seen</span><span class="v">${timeHtml(r.last_seen)}</span></div>
+      ${bcl ? `<div class="factor"><span style="color:var(--sub)">PR / round</span><span class="v">${joinPresent([
+    r.bcl.pr != null ? `#${r.bcl.pr}` : '',
+    r.bcl.round ? esc(r.bcl.round) : '',
+    r.bcl.phase ? esc(r.bcl.phase) : '',
+  ])}</span></div>` : ''}
       <div style="margin-top:12px"><button type="button" class="btn primary" data-investigate="${esc(r.id)}">Investigate</button></div>
     </div>
   </div>`;
@@ -548,15 +669,22 @@ function renderInline() {
     <div style="padding:14px 16px;border-bottom:1px solid var(--line)">
       <div style="display:flex;gap:10px;flex-wrap:wrap">${sevMark(hero.band)} ${stateTag(hero.state)}</div>
       <div class="hero-title" style="font-size:calc(20px*var(--scale));margin-top:4px" data-hero-title>${esc(hero.title)}</div>
-      <div style="font-size:1rem;margin-top:4px">${esc(hero.cause || '')}</div>
-      <div class="cause">${esc(causeText(hero.cause_parts))}</div>
-      <div style="font-size:1rem;color:var(--sub);margin-top:2px">${esc(hero.impact || '')} · Last ${esc(hero.last_seen)}${bcl && hero.bcl ? ` · PR ${hero.bcl.pr != null ? '#' + hero.bcl.pr : '—'} · ${esc(hero.bcl.round)}` : ''}</div>
+      ${hero.cause ? `<div style="font-size:1rem;margin-top:4px">${esc(hero.cause)}</div>` : ''}
+      ${causeHtml(hero.cause_parts)}
+      <div style="font-size:1rem;color:var(--sub);margin-top:2px">${joinPresent([
+    hero.impact ? esc(hero.impact) : '',
+    hero.last_seen ? `Last ${timeHtml(hero.last_seen)}` : '',
+    bcl && hero.bcl ? joinPresent([
+      hero.bcl.pr != null ? `PR #${hero.bcl.pr}` : '',
+      hero.bcl.round ? esc(hero.bcl.round) : '',
+    ]) : '',
+  ])}</div>
       <div style="margin-top:10px"><button type="button" class="btn primary" data-open="${esc(hero.id)}" data-expand>${esc(hero.primary_action || hero.next_action || 'Open')} →</button></div>
     </div>
     <div style="padding:0 16px">
       ${rest.slice(0, 3).map((r) => `<button type="button" data-open="${esc(r.id)}" data-expand style="display:flex;gap:12px;align-items:flex-start;padding:10px 0;border-bottom:1px solid var(--line);cursor:pointer;width:100%;text-align:left;background:none;border-left:0;border-right:0;border-top:0;color:inherit">
         <span style="width:112px;flex-shrink:0">${sevMark(r.band)}</span>
-        <span style="flex:1;min-width:0"><div style="font-weight:600">${esc(r.title)}</div><div class="cause">${esc(causeText(r.cause_parts))}</div></span>
+        <span style="flex:1;min-width:0"><div style="font-weight:600">${esc(r.title)}</div>${causeHtml(r.cause_parts)}</span>
       </button>`).join('')}
       <button type="button" class="more" data-expand>+${Math.max(0, rest.length - 3)} more issues ⤢</button>
     </div>
@@ -673,7 +801,7 @@ function closeDrawer() {
 }
 
 function onClick(ev) {
-  const t = ev.target.closest('[data-tab],[data-open],[data-close],[data-filt],[data-proj],[data-scale],[data-bcl-toggle],[data-url-toggle],[data-sort],[data-since],[data-chip-clear],[data-timeline-toggle],[data-day],[data-more],[data-investigate],[data-search],[data-card],[data-expand]');
+  const t = ev.target.closest('[data-tab],[data-open],[data-close],[data-filt],[data-proj],[data-scale],[data-bcl-toggle],[data-url-toggle],[data-sort],[data-since],[data-chip-clear],[data-timeline-toggle],[data-day],[data-more],[data-investigate],[data-search],[data-card],[data-expand],[data-rail-kind]');
   if (!t) return;
   if (t.dataset.tab) {
     if (t.dataset.tab === 'inbox' && S.shared.tab === 'issue') patchShared({tab: 'inbox'});
@@ -746,6 +874,18 @@ function onClick(ev) {
     if (k === 'filt') patchShared({filt: 'all'});
     if (k === 'proj') patchShared({proj: null});
     if (k === 'day') patchShared({day: null});
+    if (k === 'rail') patchShared({rail: null});
+    render();
+    return;
+  }
+  if (t.dataset.railKind) {
+    const next = {kind: t.dataset.railKind, value: t.dataset.railValue || ''};
+    const cur = S.shared.rail;
+    const same = cur && cur.kind === next.kind && cur.value === next.value;
+    patchShared({rail: same ? null : next, sel: null, tab: 'inbox'});
+    S.drawer = 'Closed';
+    S.evidence = null;
+    S.foc = 0;
     render();
     return;
   }

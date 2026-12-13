@@ -284,5 +284,38 @@ class HandoffUrlContract(unittest.TestCase):
         self.assertNotIn("drawer", text.split("function urlOf")[1].split("function syncUrl")[0])
 
 
+class NoiseAndRailContract(unittest.TestCase):
+    def test_ui_hides_placeholder_cause_and_iso(self):
+        text = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("function causeText", text)
+        self.assertIn("function relativeTime", text)
+        self.assertIn("function renderRail", text)
+        self.assertIn("with-rail", text)
+        # No default placeholder glyph row assembly.
+        self.assertNotIn("${sig} · ${check} · ×${n} · ${diff}", text)
+        self.assertIn("isPlaceholder", text)
+
+    def test_fixture_rail_present_and_distinct_from_hero_strip(self):
+        page = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        validate_inbox_snapshot(page)
+        rail = page["rail"]
+        self.assertTrue(rail["bands"] or rail["failing_checks"] or rail["oldest_open"] or rail["coverage_gaps"])
+        hero_metrics = {
+            ("new", page["counts"]["new"]["value"]),
+            ("regressions", page["counts"]["regressions"]["value"]),
+            ("needs_decision", page["counts"]["needs_decision"]["value"]),
+        }
+        # Rail metrics are band/check/oldest/coverage — not hero-strip keys.
+        for band in rail["bands"]:
+            self.assertNotIn(band["band"].lower(), {"new", "regressions", "needs_decision"})
+        self.assertTrue(hero_metrics)  # hero strip still present
+
+    def test_template_no_1200_cap_has_rail(self):
+        css = (ROOT / "ui" / "template.html").read_text(encoding="utf-8")
+        self.assertNotIn("max-width:1200px", css)
+        self.assertIn(".do-rail", css)
+        self.assertIn("with-rail", css)
+
+
 if __name__ == "__main__":
     unittest.main()

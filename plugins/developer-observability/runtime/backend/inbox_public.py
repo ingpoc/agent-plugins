@@ -173,6 +173,7 @@ class InboxSnapshot:
     paging: InboxPaging
     projects: tuple[str, ...]
     bcl_available: bool
+    rail: dict
 
 
 def validate_inbox_snapshot(raw: Any) -> InboxSnapshot:
@@ -196,6 +197,7 @@ def validate_inbox_snapshot(raw: Any) -> InboxSnapshot:
             "paging",
             "projects",
             "bcl_available",
+            "rail",
         },
         "snapshot",
     )
@@ -234,6 +236,7 @@ def validate_inbox_snapshot(raw: Any) -> InboxSnapshot:
         paging=_paging(obj["paging"], returned=len(rows)),
         projects=_projects(obj["projects"]),
         bcl_available=bcl_available,
+        rail=_rail(obj["rail"]),
     )
 
 
@@ -441,6 +444,80 @@ def _coverage(raw: Any) -> CoverageStaleness:
     return CoverageStaleness(stale=_bool(obj["stale"], "coverage.stale"), sources=tuple(sources))
 
 
+
+def _age_label(seconds: int) -> str:
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return "0m"
+    if seconds < 3600:
+        return f"{seconds // 60}m"
+    if seconds < 86400:
+        return f"{seconds // 3600}h"
+    return f"{seconds // 86400}d"
+
+
+def _rail(raw: Any) -> dict:
+    obj = _object(raw, "rail")
+    _exact_keys(obj, {"bands", "failing_checks", "oldest_open", "coverage_gaps"}, "rail")
+    bands_raw = obj["bands"]
+    if not isinstance(bands_raw, list) or len(bands_raw) > 4:
+        raise InboxPublicError("invalid_rail_bands")
+    bands = []
+    for i, item in enumerate(bands_raw):
+        b = _object(item, f"rail.bands[{i}]")
+        _exact_keys(b, {"band", "count"}, f"rail.bands[{i}]")
+        count = b["count"]
+        if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+            raise InboxPublicError("invalid_rail_band_count")
+        bands.append({"band": _band(b["band"], f"rail.bands[{i}].band"), "count": count})
+    checks_raw = obj["failing_checks"]
+    if not isinstance(checks_raw, list) or len(checks_raw) > 3:
+        raise InboxPublicError("invalid_rail_failing_checks")
+    failing = []
+    for i, item in enumerate(checks_raw):
+        c = _object(item, f"rail.failing_checks[{i}]")
+        _exact_keys(c, {"check", "count"}, f"rail.failing_checks[{i}]")
+        count = c["count"]
+        if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+            raise InboxPublicError("invalid_rail_check_count")
+        check = _text(c["check"], f"rail.failing_checks[{i}].check", max_len=240)
+        if check in {"-", "—"}:
+            raise InboxPublicError("invalid_rail_check_placeholder")
+        failing.append({"check": check, "count": count})
+    oldest_raw = obj["oldest_open"]
+    oldest = None
+    if oldest_raw is not None:
+        o = _object(oldest_raw, "rail.oldest_open")
+        _exact_keys(o, {"age_label", "age_seconds", "issue_id", "last_seen"}, "rail.oldest_open")
+        age_seconds = o["age_seconds"]
+        if not isinstance(age_seconds, int) or isinstance(age_seconds, bool) or age_seconds < 0:
+            raise InboxPublicError("invalid_rail_oldest_age")
+        oldest = {
+            "age_label": _text(o["age_label"], "rail.oldest_open.age_label", max_len=32),
+            "age_seconds": age_seconds,
+            "issue_id": _id(o["issue_id"], "rail.oldest_open.issue_id"),
+            "last_seen": _text(o["last_seen"], "rail.oldest_open.last_seen", max_len=40),
+        }
+    gaps_raw = obj["coverage_gaps"]
+    if not isinstance(gaps_raw, list) or len(gaps_raw) > 8:
+        raise InboxPublicError("invalid_rail_coverage_gaps")
+    gaps = []
+    for i, item in enumerate(gaps_raw):
+        g = _object(item, f"rail.coverage_gaps[{i}]")
+        _exact_keys(g, {"source", "status"}, f"rail.coverage_gaps[{i}]")
+        gaps.append({
+            "source": _text(g["source"], f"rail.coverage_gaps[{i}].source", max_len=64),
+            "status": _text(g["status"], f"rail.coverage_gaps[{i}].status", max_len=32),
+        })
+    return {
+        "bands": bands,
+        "failing_checks": failing,
+        "oldest_open": oldest,
+        "coverage_gaps": gaps,
+    }
+
+
+
 def _paging(raw: Any, *, returned: int) -> InboxPaging:
     obj = _object(raw, "paging")
     _exact_keys(obj, {"cursor", "next_offset", "limit", "has_more", "returned"}, "paging")
@@ -611,7 +688,7 @@ _WIRE_KEYS = frozenset({
     "schema_version", "kind", "format", "snapshot_id", "scope_digest",
     "ranking_version", "band",
     "hero", "counts", "rows", "timeline", "coverage", "paging", "projects",
-    "bcl_available",
+    "bcl_available", "rail",
 })
 
 _TRIAGE_STATE = {
@@ -953,6 +1030,76 @@ def _projects_contract(ranked: list[RankedIssue], project: str | None) -> list[s
     return seen
 
 
+
+def _rail_contract(
+    ranked: list[RankedIssue],
+    reconciled: ReconciledInventory,
+    *,
+    now: datetime,
+) -> dict:
+    """Right-rail glance fields; omit empty sections via empty lists / null oldest."""
+    from collections import Counter
+
+    band_counts: Counter[str] = Counter()
+    check_counts: Counter[str] = Counter()
+    oldest: tuple[datetime, RankedIssue, str] | None = None
+    for row in ranked:
+        state = _public_state(row)
+        score = int(row.score)
+        band = band_for_score(score)
+        if state != "Resolved":
+            band_counts[band] += 1
+            ls = _last_seen_real(row)
+            try:
+                at = datetime.fromisoformat(ls.replace("Z", "+00:00"))
+            except ValueError:
+                at = None
+            if at is not None and (oldest is None or at < oldest[0]):
+                oldest = (at, row, ls)
+        parts = _cause_parts_for(row)
+        check = parts.get("check") or ""
+        if check and check not in {"-", "—"}:
+            n = int(parts.get("count") or 0)
+            check_counts[check] += n if n > 0 else 1
+    bands = [
+        {"band": b, "count": band_counts[b]}
+        for b in ("Critical", "High", "Medium", "Low")
+        if band_counts[b]
+    ]
+    failing = [
+        {"check": c, "count": n}
+        for c, n in check_counts.most_common(3)
+    ]
+    oldest_open = None
+    if oldest is not None:
+        at, row, ls = oldest
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+        age = max(0, int((now - at).total_seconds()))
+        oldest_open = {
+            "age_label": _age_label(age),
+            "age_seconds": age,
+            "issue_id": scoped_public_id(row, limit=48),
+            "last_seen": ls,
+        }
+    gaps = []
+    for c in reconciled.coverage:
+        status = c.status.value if hasattr(c.status, "value") else str(c.status)
+        if status == "stale":
+            gaps.append({
+                "source": _clip_text(c.source, 64),
+                "status": "stale",
+            })
+    return {
+        "bands": bands,
+        "failing_checks": failing,
+        "oldest_open": oldest_open,
+        "coverage_gaps": gaps,
+    }
+
+
 def wire_snapshot(obj: Mapping[str, Any]) -> dict:
     """Strip transport-only keys so validate_inbox_snapshot can run."""
     return {k: obj[k] for k in _WIRE_KEYS if k in obj}
@@ -1039,6 +1186,7 @@ def build_snapshot_page(
         "rows": rows,
         "timeline": _timeline_contract(ranked, now=now),
         "coverage": _coverage_contract(reconciled),
+        "rail": _rail_contract(ranked, reconciled, now=now),
         "paging": {
             "cursor": next_cursor,
             "next_offset": next_offset,
@@ -1094,6 +1242,7 @@ def _pack_compact(
         "stale": bool(coverage_full["stale"]),
         "sources": list(coverage_full["sources"][:2]),
     }
+    rail_page = _rail_contract(ranked, reconciled, now=now)
 
     def pack(
         rows: list[dict],
@@ -1130,6 +1279,7 @@ def _pack_compact(
             "rows": rows,
             "timeline": timeline,
             "coverage": coverage,
+            "rail": rail_page,
             "paging": {
                 "cursor": next_cursor,
                 "next_offset": next_offset,

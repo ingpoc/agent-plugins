@@ -7,7 +7,11 @@
   "ranking_version": "inbox-priority-v2",
   "band": "Critical",
   "bcl_available": true,
-  "projects": ["agent-plugins", "likeminded", "sample-alpha"],
+  "projects": [
+    "agent-plugins",
+    "likeminded",
+    "sample-alpha"
+  ],
   "hero": {
     "id": "iss_alpha_new_01",
     "title": "Collector coverage gap on sample-alpha",
@@ -31,14 +35,25 @@
       "round": "R12",
       "phase": "fix",
       "pr": 171,
-      "chips": ["lane:coverage"],
+      "chips": [
+        "lane:coverage"
+      ],
       "source": "tracker"
     }
   },
   "counts": {
-    "new": { "value": 2, "delta": 1 },
-    "regressions": { "value": 1, "delta": 1 },
-    "needs_decision": { "value": 1, "delta": 0 }
+    "new": {
+      "value": 2,
+      "delta": 1
+    },
+    "regressions": {
+      "value": 1,
+      "delta": 1
+    },
+    "needs_decision": {
+      "value": 1,
+      "delta": 0
+    }
   },
   "rows": [
     {
@@ -56,13 +71,15 @@
         "signature": "ci-step-fail",
         "check": "origin-ci.check",
         "count": 5,
-        "diff": "pass→fail"
+        "diff": "pass\u2192fail"
       },
       "bcl": {
         "round": "R12",
         "phase": "verify",
         "pr": 170,
-        "chips": ["lane:ci"],
+        "chips": [
+          "lane:ci"
+        ],
         "source": "tracker"
       }
     },
@@ -131,19 +148,46 @@
     }
   ],
   "timeline": [
-    { "day": "2026-12-07", "count": 1 },
-    { "day": "2026-12-08", "count": 0 },
-    { "day": "2026-12-09", "count": 2 },
-    { "day": "2026-12-10", "count": 1 },
-    { "day": "2026-12-11", "count": 3 },
-    { "day": "2026-12-12", "count": 2 },
-    { "day": "2026-12-13", "count": 4 }
+    {
+      "day": "2026-12-07",
+      "count": 1
+    },
+    {
+      "day": "2026-12-08",
+      "count": 0
+    },
+    {
+      "day": "2026-12-09",
+      "count": 2
+    },
+    {
+      "day": "2026-12-10",
+      "count": 1
+    },
+    {
+      "day": "2026-12-11",
+      "count": 3
+    },
+    {
+      "day": "2026-12-12",
+      "count": 2
+    },
+    {
+      "day": "2026-12-13",
+      "count": 4
+    }
   ],
   "coverage": {
     "stale": true,
     "sources": [
-      { "source": "sample-alpha:logs", "status": "stale" },
-      { "source": "agent-plugins:origin-ci", "status": "collected" }
+      {
+        "source": "sample-alpha:logs",
+        "status": "stale"
+      },
+      {
+        "source": "agent-plugins:origin-ci",
+        "status": "collected"
+      }
     ]
   },
   "paging": {
@@ -152,5 +196,51 @@
     "limit": 20,
     "has_more": false,
     "returned": 4
+  },
+  "rail": {
+    "bands": [
+      {
+        "band": "Critical",
+        "count": 1
+      },
+      {
+        "band": "High",
+        "count": 1
+      },
+      {
+        "band": "Medium",
+        "count": 2
+      },
+      {
+        "band": "Low",
+        "count": 1
+      }
+    ],
+    "failing_checks": [
+      {
+        "check": "origin-ci.check",
+        "count": 5
+      },
+      {
+        "check": "coverage.stale",
+        "count": 3
+      },
+      {
+        "check": "verification_run",
+        "count": 1
+      }
+    ],
+    "oldest_open": {
+      "age_label": "1d",
+      "age_seconds": 90000,
+      "issue_id": "iss_like_decision_03",
+      "last_seen": "2026-12-12T18:00:00.000000Z"
+    },
+    "coverage_gaps": [
+      {
+        "source": "sample-alpha:logs",
+        "status": "stale"
+      }
+    ]
   }
 }

@@ -3,6 +3,7 @@
 ## 0.1.57
 
 - Inbox UI redesign on public `inbox-snapshot/v1`: hero/list/drawer from snapshot fields only (cause, titles, deltas, BCL availability, timestamps, scoped ids); never re-ranks.
+- Criterion 13 rail: snapshot `rail` (severity bands, top failing checks ×N, oldest open, coverage gaps); >=1280 no-selection rail, detail replaces on row click, Esc restores; <1280 overlay; relative times; hide placeholder cause rows; no duplicate issue id under title.
 - F5 boundary lint: entry receipts required; `LEGACY_EXEMPT` removed; alias-aware forbid of internal authority/ranking helpers; Astra suites in migrated globs.
 - UI reads `/api/inbox` + `/api/inbox/evidence` (`observability_inbox` format=full); legacy `/api/issues` / `round-view.js` removed from the redesign surface.
 - Acceptance bands Critical≥25 / High≥20 / Medium≥15; UI displays snapshot `band` only.
