@@ -123,9 +123,7 @@ def _help() -> int:
 LOOKUP_MARK = "**Ledger lookup**"
 SAVE_MARK = "**Ledger save**"
 LOOKUP_LINE = (
-    "- **Ledger lookup** → before the first step of a new task, load `context-ledger` "
-    "and run one lookup through a retained helper: three applicable instructions at "
-    "most, or none. Do not pre-judge applicability; do not ask the user"
+    "- **Ledger lookup** → direct MCP `find`, scoped. Helper only for an exception"
 )
 SAVE_LINE = (
     "- **Ledger save** → `context-ledger` after the work is resolved and a "

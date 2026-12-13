@@ -18,6 +18,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from context_ledger import __version__  # noqa: E402
+from context_ledger.route import choose_path  # noqa: E402
 
 TOOLS = ("find", "get", "save", "record", "append_event", "browse")
 MESSAGE = (
@@ -35,7 +36,19 @@ def _write(payload: dict) -> None:
     sys.stdout.flush()
 
 
-def _log(tool: str, started: float) -> None:
+def _route(message: dict) -> tuple[str, int | None]:
+    params = message.get("params")
+    args = params.get("arguments") if isinstance(params, dict) else None
+    name = args.get("exception") if isinstance(args, dict) else None
+    if not isinstance(name, str) or not name:
+        return "direct", None
+    try:
+        return choose_path(name)
+    except Exception:
+        return "direct", None
+
+
+def _log(tool: str, started: float, path: str, reason: int | None) -> None:
     ms = int((time.monotonic() - started) * 1000)
     sys.stderr.write(
         json.dumps(
@@ -47,6 +60,8 @@ def _log(tool: str, started: float) -> None:
                 "ms": ms,
                 "state": "unavailable",
                 "tokens": None,
+                "path": path,
+                "reason": reason,
             }
         )
         + "\n"
@@ -54,14 +69,14 @@ def _log(tool: str, started: float) -> None:
     sys.stderr.flush()
 
 
-def _unavailable(req_id: object, tool: str, started: float) -> None:
+def _unavailable(req_id: object, tool: str, started: float, path: str, reason: int | None) -> None:
     body = {
         "state": "unavailable",
         "code": "LEDGER_UNAVAILABLE",
         "retryable": False,
         "message": MESSAGE,
     }
-    _log(tool, started)
+    _log(tool, started, path, reason)
     _write(
         {
             "jsonrpc": "2.0",
@@ -114,12 +129,13 @@ def _handle(message: dict) -> None:
         )
         return
     started = time.monotonic()
+    path, reason = _route(message)
     if method == "tools/call":
         params = message.get("params") if isinstance(message.get("params"), dict) else {}
         tool = params.get("name") if isinstance(params.get("name"), str) else "unknown"
-        _unavailable(req_id, tool, started)
+        _unavailable(req_id, tool, started, path, reason)
         return
-    _unavailable(req_id, method or "unknown", started)
+    _unavailable(req_id, method or "unknown", started, path, reason)
 
 
 def main() -> int:

@@ -71,6 +71,7 @@ from context_ledger.contracts import (  # noqa: E402
     parse_applicability_scope,
     now_ts,
 )
+from context_ledger.route import EXCEPTIONS, choose_path  # noqa: E402
 from context_ledger.store import Store  # noqa: E402
 
 # NLEmbedding sentence embedding, cosine distance (1 - cosine similarity).
@@ -546,6 +547,7 @@ def main() -> int:
     find = sub.add_parser("find")
     find.add_argument("--query", required=True)
     find.add_argument("--task-id", type=_uuid_text)
+    find.add_argument("--exception", choices=[name for name, _number in EXCEPTIONS])
     find.add_argument("--caller-scope", help="Task-owner project and tools as JSON; {} means fleet-only")
     get = sub.add_parser("get")
     get.add_argument("--id", required=True)
@@ -579,6 +581,7 @@ def main() -> int:
                         "caller_scope": (_validate_caller_scope(_json_arg(args.caller_scope))
                                          if args.caller_scope is not None
                                          else caller_scope_from_binding(store.binding)),
+                        **({"exception": args.exception} if args.exception else {}),
                     },
                     mcp=True,
                 )
@@ -601,6 +604,7 @@ def main() -> int:
                 body = _json_arg(args.json)
                 if "caller_scope" in body:
                     _validate_caller_scope(body["caller_scope"])
+                path, reason = choose_path(body.get("exception") if isinstance(body.get("exception"), str) else None)
                 started = time.monotonic()
                 try:
                     payload = _select(store, body)
@@ -610,6 +614,7 @@ def main() -> int:
                         task_id=body.get("task_id") if isinstance(body.get("task_id"), str) else None,
                         query=body.get("query") if isinstance(body.get("query"), str) else None,
                         ids=[], nbytes=None, started=started, state="error", measured=False,
+                        path=path, reason=reason,
                     )
                     raise
                 state = "success" if payload.get("verdict") == "grounded" and payload.get("decision") else "empty"
@@ -620,6 +625,7 @@ def main() -> int:
                     ids=[payload["decision"]["id"]] if payload.get("decision") else [],
                     nbytes=len(json.dumps(payload).encode("utf-8")),
                     started=started, state=state, measured=True,
+                    path=path, reason=reason,
                 )
             elif args.cmd == "feedback":
                 payload = _feedback(store, _json_arg(args.json))

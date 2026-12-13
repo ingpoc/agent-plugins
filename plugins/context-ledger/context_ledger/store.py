@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from context_ledger import __version__
+from context_ledger.route import choose_path
 from context_ledger.contracts import (
     APPEND_TYPES,
     ist_today,
@@ -517,6 +518,8 @@ class Store:
                 ("project", "text"),
                 ("state", "text"),
                 ("deadline_ms", "integer"),
+                ("path", "text"),
+                ("reason", "integer"),
             ):
                 if column not in access_log_columns:
                     conn.execute(f"alter table access_log add column {column} {decl}")
@@ -1061,6 +1064,7 @@ class Store:
         self._reachable = False
         self._ensure_reachable()
         parsed = validate_find_input(arguments)
+        path, reason = choose_path(parsed.get("exception"))
         qterms = ranking.query_terms(parsed["query"])
         if not qterms and not parsed["scope"]:
             raise LedgerError(
@@ -1197,6 +1201,8 @@ class Store:
                 state="empty" if not matches else "success",
                 deadline_ms=deadline,
                 measured=True,
+                path=path,
+                reason=reason,
             )
             return result
 
@@ -1344,6 +1350,8 @@ class Store:
         state: str = "success",
         deadline_ms: int | None = None,
         measured: bool = True,
+        path: str = "direct",
+        reason: int | None = None,
     ) -> None:
         ms = int((time.monotonic() - started) * 1000)
         who = caller or "unnamed"
@@ -1354,16 +1362,18 @@ class Store:
         if deadline_ms is None:
             deadline_ms = _deadline_ms()
         conn.execute(
-            "insert into access_log(ts,tool,caller,task_id,query,n,bytes,ids,ms,version,tokens,project,state,deadline_ms) "
-            "values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "insert into access_log(ts,tool,caller,task_id,query,n,bytes,ids,ms,version,tokens,project,state,deadline_ms,path,reason) "
+            "values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (now_ts(), tool, who, task_id, (query or "")[:240], len(ids), stored_bytes, canonical_json(ids), ms,
-             __version__, tokens, project or self._lookup_project(self.binding.get("scope_id")), state, deadline_ms),
+             __version__, tokens, project or self._lookup_project(self.binding.get("scope_id")), state, deadline_ms,
+             path, reason),
         )
         if who == "ledger-internal":
             return
         line = {
             "event": "attempt", "tool": tool, "caller": who, "n": len(ids),
             "bytes": stored_bytes, "ms": ms, "state": state, "deadline_ms": deadline_ms, "tokens": tokens,
+            "path": path, "reason": reason,
         }
         if query:
             line["query"] = query[:120]
@@ -1384,6 +1394,13 @@ class Store:
             arguments = {}
         task_id = arguments.get("task_id")
         query = arguments.get("query")
+        path, reason = "direct", None
+        raw = arguments.get("exception")
+        if isinstance(raw, str) and raw:
+            try:
+                path, reason = choose_path(raw)
+            except LedgerError:
+                path, reason = "direct", None
         try:
             self.note_attempt(
                 tool=tool,
@@ -1397,6 +1414,8 @@ class Store:
                 deadline_ms=deadline,
                 project=None,
                 measured=False,
+                path=path,
+                reason=reason,
             )
         except Exception:
             return

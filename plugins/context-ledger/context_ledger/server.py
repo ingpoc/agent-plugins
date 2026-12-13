@@ -132,6 +132,7 @@ def build_server(store: Store) -> MCPServer:
         caller_scope: dict | None = None,
         scope: str | None = None,
         rule: str | None = None,
+        exception: str | None = None,
     ) -> CallToolResult:
         args: dict[str, Any] = {
             "query": query,
@@ -151,6 +152,8 @@ def build_server(store: Store) -> MCPServer:
             args["scope"] = scope
         if rule is not None:
             args["rule"] = rule
+        if exception:
+            args["exception"] = exception
         return _call(lambda a: store.find(a, mcp=True), args, structured=False)
 
     @server.tool(

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.45
+
+- Default lookup is a scoped MCP `find`. The helper runs only for an exception: Mac-worker-only, many records, conflict, one reword still empty, or repeated capture/closeout.
+- Every attempt log line has `path` (`direct` or `helper`) and `reason` (1–5, or null).
+
 ## 0.1.44
 
 - One `serve` for Mini local agents, box Grok Bots, and Cursor cloud. No binding and no token stays up and returns `unavailable` at once. The bridge deadline is 5s; a timeout is not retried.

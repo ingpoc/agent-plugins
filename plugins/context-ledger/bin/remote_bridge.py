@@ -13,8 +13,15 @@ import ssl
 import sys
 import time
 import urllib.error
+from pathlib import Path
 import urllib.request
 from urllib.parse import urlparse
+
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from context_ledger.route import choose_path  # noqa: E402
 
 DEFAULT_URL = "https://gurusharan-mac-codex.taild2e98e.ts.net/mcp"
 TOKEN_ENV = "CONTEXT_LEDGER_MCP_TOKEN"
@@ -57,7 +64,22 @@ def _fail_startup(code: str, message: str) -> int:
     return 2
 
 
-def _attempt(tool: str, state: str, started: float, deadline_ms: int, tokens: int | None) -> None:
+def _route(message: dict) -> tuple[str, int | None]:
+    params = message.get("params")
+    args = params.get("arguments") if isinstance(params, dict) else None
+    name = args.get("exception") if isinstance(args, dict) else None
+    if not isinstance(name, str) or not name:
+        return "direct", None
+    try:
+        return choose_path(name)
+    except Exception:
+        return "direct", None
+
+
+def _attempt(
+    tool: str, state: str, started: float, deadline_ms: int, tokens: int | None,
+    path: str = "direct", reason: int | None = None,
+) -> None:
     ms = int((time.monotonic() - started) * 1000)
     sys.stderr.write(
         json.dumps(
@@ -69,6 +91,8 @@ def _attempt(tool: str, state: str, started: float, deadline_ms: int, tokens: in
                 "ms": ms,
                 "state": state,
                 "tokens": tokens,
+                "path": path,
+                "reason": reason,
             }
         )
         + "\n"
@@ -297,7 +321,8 @@ def _forward(message: dict, url: str, token: str, timeout: float, session: dict[
     def note(state: str, tokens: int | None) -> None:
         if message.get("method") != "tools/call":
             return
-        _attempt(tool, state, started, deadline_ms, tokens)
+        path, reason = _route(message)
+        _attempt(tool, state, started, deadline_ms, tokens, path, reason)
 
     try:
         status, headers, body = _post(
@@ -370,12 +395,15 @@ def main() -> int:
             started = time.monotonic()
             failure = _ensure_ledger(url, token, timeout, session, health)
             if failure is not None:
+                path, reason = _route(message)
                 _attempt(
                     "find",
                     "timeout" if "TIMEOUT" in failure else "unavailable",
                     started,
                     int(timeout * 1000),
                     None,
+                    path,
+                    reason,
                 )
                 req_id, is_request = _request_id(message)
                 _fail(is_request, req_id, "UNAVAILABLE", failure, retryable=True)

@@ -459,6 +459,8 @@ class ServeSwitchTests(_ServerCase):
         attempt = json.loads(proc.stderr.strip().splitlines()[-1])
         self.assertEqual(attempt["state"], "unavailable")
         self.assertEqual(attempt["tool"], "find")
+        self.assertEqual(attempt["path"], "direct")
+        self.assertIsNone(attempt["reason"])
         self.assertIsNone(attempt["tokens"])
         self.assertIn("deadline_ms", attempt)
         self.assertIn("ms", attempt)
@@ -485,8 +487,27 @@ class ServeSwitchTests(_ServerCase):
         attempt = json.loads([line for line in proc.stderr.splitlines() if line.startswith("{")][-1])
         self.assertEqual(attempt["state"], "timeout")
         self.assertEqual(attempt["tool"], "find")
+        self.assertEqual(attempt["path"], "direct")
+        self.assertIsNone(attempt["reason"])
         self.assertIsNone(attempt["tokens"])
         self.assertGreaterEqual(attempt["ms"], attempt["deadline_ms"] - 50)
+
+    def test_timeout_state_unchanged_when_call_names_an_exception(self) -> None:
+        url = self._start([{"hang": True}])
+        call = json.dumps(
+            {"jsonrpc": "2.0", "id": 10, "method": "tools/call",
+             "params": {"name": "find", "arguments": {"query": "kite", "exception": "mac_worker_only"}}}
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self._env(Path(tmp), CONTEXT_LEDGER_MCP_TOKEN=TOKEN, CONTEXT_LEDGER_MCP_URL=url,
+                            CONTEXT_LEDGER_MCP_TIMEOUT="0.4")
+            proc = self._bridge(call + "\n", env)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("TIMEOUT", proc.stdout)
+        attempt = json.loads([line for line in proc.stderr.splitlines() if line.startswith("{")][-1])
+        self.assertEqual(attempt["state"], "timeout")
+        self.assertEqual(attempt["path"], "helper")
+        self.assertEqual(attempt["reason"], 1)
 
     def test_serve_http_is_not_the_bridge(self) -> None:
         url = self._start([{"status": 200, "body": b'{"jsonrpc":"2.0","id":1,"result":{}}'}])

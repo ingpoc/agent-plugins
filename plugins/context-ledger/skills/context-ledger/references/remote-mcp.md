@@ -12,4 +12,4 @@ Box Grok Bots and Cursor cloud call MCP `find` on this server. The connector sta
 
 `serve-http` listens on 127.0.0.1, requires `CONTEXT_LEDGER_MCP_TOKEN` (32+ characters), and answers 401 without `Authorization: Bearer`. Owner scripts: `scripts/remote/serve-http.sh` and `scripts/remote/tunnel.sh`.
 
-Every attempt, including empty, timeout, error, and unavailable, is one JSON line on stderr: `event`, `tool`, `caller`, `deadline_ms`, `ms`, `state`, `tokens`. `tokens` is bytes/4 of a body that was returned, or null.
+Every attempt line has `state`, `path` (`direct` or `helper`), and `reason` (1–5 or null). `tokens` is bytes/4 of a returned body, or null.
