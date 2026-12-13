@@ -258,12 +258,7 @@ class SecretSentinelPrivacy(unittest.TestCase):
 class LegacyInspectArgs(unittest.TestCase):
     def test_no_identifier_spelling_dispatch(self):
         """col-/sto-/colon ids alone must not switch inspect to inbox mode."""
-        import inspect as py_inspect
         import server as mcp_server
-        src = py_inspect.getsource(mcp_server.observability_inspect_issue)
-        self.assertIn("inbox: bool = False", src)
-        self.assertNotIn('startswith(("col-"', src)
-        self.assertNotIn('":" in token', src)
         # Behavior: without inbox=True, invoke path is used (legacy), even for col- ids.
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -282,6 +277,8 @@ class LegacyInspectArgs(unittest.TestCase):
                 # Not an inbox_evidence DTO
                 structured = getattr(result, "structured_content", None) or getattr(result, "structuredContent", None) or {}
                 self.assertNotEqual(structured.get("kind"), "inbox_evidence")
+                # Identifier spelling alone must not select the inbox evidence builder.
+                self.assertNotIn("snapshot_id", structured)
             finally:
                 for key, value in previous.items():
                     if value is None:
@@ -471,21 +468,25 @@ class ScoreBandCalibration(unittest.TestCase):
             self.assertEqual(bands.get("Medium"), 68, bands)
             self.assertEqual(bands.get("Low"), 500, bands)
             # Snapshot path: format=full pages carry the same band/score as inventory.
-            by_id = {r["id"]: r for r in rows}
+            # Public wire uses scoped opaque ids; inventory audit rows keep bare keys.
+            from backend.inbox_public import scoped_public_id, validate_inbox_snapshot, wire_snapshot
+            by_scoped = {
+                scoped_public_id(r, limit=48): inv_row
+                for r, inv_row in zip(payload["_ranked"], rows)
+            }
             page = unified_issues.build_inbox(
                 state_dir=root, findings_path=findings,
                 config_path=root / "config.json", now=_clock(),
                 limit=50, format="full",
             )
             self.assertEqual(page["snapshot_id"], payload["snapshot_id"])
-            from backend.inbox_public import validate_inbox_snapshot, wire_snapshot
             validate_inbox_snapshot(wire_snapshot(page))
             for item in page["rows"]:
-                src = by_id[item["id"]]
+                src = by_scoped[item["id"]]
                 self.assertEqual(item["band"], src["band"], item)
                 self.assertEqual(item["score"], src["score"], item)
             if page.get("hero"):
-                src = by_id[page["hero"]["id"]]
+                src = by_scoped[page["hero"]["id"]]
                 self.assertEqual(page["hero"]["band"], src["band"])
                 self.assertEqual(page["hero"]["score"], src["score"])
                 self.assertEqual(page["band"], page["hero"]["band"])

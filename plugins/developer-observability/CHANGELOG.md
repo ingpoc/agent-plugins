@@ -1,7 +1,8 @@
 # Changelog
 
-## 0.1.54
+## 0.1.55
 
+- Inbox rebuild PR 3 Astra REWORK follow-up: structural boundary fixes for F1–F4/F6 and P1–P2 (raw evidence enumeration, hash-scoped joins, path_hash authority, per-build doc cache, public redaction, wire_snapshot-only MCP/HTTP, exact snapshot binding, scoped opaque ids, timeline_day in snapshot material, public_error, real hero/deltas/BCL/timestamps); sibling production-entry tests; strengthened `mutate_inbox_pr3` with baseline/proof/pyc purge; F5 deferred to PR 4.
 - Inbox rebuild PR 3: explicit `config_path` wins over stale `OBSERVABILITY_CONFIG`; public rows derive `band` from the same integer `score`; eliminate bare `inbox_ingest` imports that duplicated `_DOC_CACHE` across builds.
 
 ## 0.1.52

@@ -269,27 +269,34 @@ def select_authoritative(
     eligible = [node for node in nodes if issue_id in node.finding_ids]
     if not eligible:
         return AuthoritySelection(chosen=None)
-    # Successor supersedes predecessor when edge exists
-    by_id = {str(node.revision.tracker_id): node for node in eligible}
-    superseded: set[str] = set()
+    # Identity is path_hash — two aliases may share a stem (e.g. 120.json) without
+    # collapsing into one candidate. Predecessor edges still key by tracker_id.
+    by_hash = {node.revision.path_hash: node for node in eligible}
+    by_stem: dict[str, list[RolloverNode]] = {}
+    for node in eligible:
+        by_stem.setdefault(str(node.revision.tracker_id), []).append(node)
+    superseded: set[str] = set()  # path_hashes
     for node in eligible:
         pred = node.revision.predecessor
-        if isinstance(pred, Known) and str(pred.value) in by_id:
-            superseded.add(str(pred.value))
-    heads = [node for node in eligible if str(node.revision.tracker_id) not in superseded]
+        if isinstance(pred, Known):
+            for cand in by_stem.get(str(pred.value), []):
+                # Only supersede when the predecessor edge points at a distinct path.
+                if cand.revision.path_hash != node.revision.path_hash:
+                    superseded.add(cand.revision.path_hash)
+    heads = [node for node in eligible if node.revision.path_hash not in superseded]
     if not heads:
         heads = list(eligible)
     dated = [node for node in heads if isinstance(node.revision.written_at, Known)]
     undated = [node for node in heads if not isinstance(node.revision.written_at, Known)]
     ambiguities: list[AmbiguityReceipt] = []
-    # Competing heads with no write chronology → ambiguity (not numeric id)
+    # Competing heads with no write chronology → ambiguity (not numeric id / stem)
     if len(heads) > 1 and len(dated) == 0:
         ambiguities.append(AmbiguityReceipt(
             identity_key=issue_id,
             project=project,
             code="missing_write_chronology",
             detail="competing heads without last_written_at",
-            candidates=tuple(sorted(str(n.revision.tracker_id) for n in heads)),
+            candidates=tuple(sorted(n.revision.path_hash for n in heads)),
         ))
     elif len(heads) > 1 and len(dated) >= 1 and len(undated) >= 1:
         # Mix of dated/undated heads: chronology incomplete
@@ -298,8 +305,9 @@ def select_authoritative(
             project=project,
             code="incomplete_write_chronology",
             detail="competing heads; some lack last_written_at",
-            candidates=tuple(sorted(str(n.revision.tracker_id) for n in heads)),
+            candidates=tuple(sorted(n.revision.path_hash for n in heads)),
         ))
+    # Write chronology primary — never prefer shared file stem over later written_at.
     heads_sorted = sorted(heads, key=_authority_key)
     chosen = heads_sorted[-1]
     return AuthoritySelection(

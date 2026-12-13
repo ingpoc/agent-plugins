@@ -27,7 +27,7 @@ class AppsExtension(Extension):
         return {'mimeTypes': ['text/html;profile=mcp-app']}
 
 
-server = MCPServer('developer-observability', extensions=[AppsExtension()], version='0.1.54', instructions=(
+server = MCPServer('developer-observability', extensions=[AppsExtension()], version='0.1.55', instructions=(
     'Prefer compact, high-signal reads: diagnose for triage, tasks → one task → one needed step, '
     'and PR issues → one selected issue or evidence facet. '
     'Expand only for a named gap; do not relay full payloads or raw logs. '
@@ -203,23 +203,31 @@ def observability_inbox(project_id: str | None = None, limit: int = 20,
             cursor=cursor,
             format=fmt,
         )
+        from backend.inbox_public import public_error, wire_snapshot
+        # Serialize closed wire only — never transport extras the validator rejects (P1).
+        structured = wire_snapshot(payload)
         if fmt == 'compact':
-            structured = {k: v for k, v in payload.items() if not k.startswith('_') and k not in {'json', 'text', 'bytes'}}
             text = payload.get('text') or f"Inbox {structured.get('counts', {}).get('rows', 0)} rows."
-            # Structured object + separate summary — no duplicate full JSON in text.
+            # Budget is measured on the exact structuredContent bytes sent.
+            sent = json.dumps(structured, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+            if len(sent) >= 3000:
+                raise ValueError('compact_overflow: inbox compact payload exceeds budget')
             return CallToolResult(
                 content=[TextContent(type='text', text=text)],
                 structuredContent=structured,
             )
-        public = {k: v for k, v in payload.items() if not k.startswith('_')}
-        wire = json.dumps(public, separators=(',', ':'), ensure_ascii=False)
+        wire = json.dumps(structured, separators=(',', ':'), ensure_ascii=False)
         return CallToolResult(
             content=[TextContent(type='text', text=wire)],
-            structuredContent=public,
+            structuredContent=structured,
         )
     except Exception as error:
+        from backend.inbox_public import public_error
+        # Public error surface only — never exception text (P2).
         code = str(error).split(':', 1)[0] or 'inbox_unavailable'
-        payload = {'error': code, 'next_step': 'Check BCL state and collector findings paths.'}
+        payload = public_error(
+            code, next_step='Check BCL state and collector findings paths.',
+        )
         return CallToolResult(isError=True, content=[TextContent(type='text', text=json.dumps(payload))],
                               structuredContent=payload)
 
@@ -315,8 +323,11 @@ def observability_inspect_issue(project_id: str, issue_id: str, cursor: str | No
                 structuredContent=payload,
             )
         except Exception as error:
+            from backend.inbox_public import public_error
             code = str(error).split(':', 1)[0] or 'issue_not_found'
-            payload = {'error': code, 'next_step': 'Use an id from observability_inbox for this snapshot.'}
+            payload = public_error(
+                code, next_step='Use an id from observability_inbox for this snapshot.',
+            )
             return CallToolResult(isError=True, content=[TextContent(type='text', text=json.dumps(payload))],
                                   structuredContent=payload)
     return invoke('inspect', project_id, issue_id, cursor, limit, include_diagnostics, version, attribution, include_coverage)

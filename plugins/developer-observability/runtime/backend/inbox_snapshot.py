@@ -93,6 +93,9 @@ def snapshot_material(
             support = row.latest_support_at.astimezone(timezone.utc).strftime(
                 "%Y-%m-%dT%H:%M:%SZ"
             )
+        # Timeline day membership (UTC date of `now`) is hashed so crossing midnight
+        # without data change cannot keep the same snapshot_id (P1 snapshot-consistency).
+        timeline_day = now.astimezone(timezone.utc).strftime("%Y-%m-%d")
         survivors.append({
             "id": issue.identity.key,
             "project": str(issue.identity.project),
@@ -106,6 +109,7 @@ def snapshot_material(
             "latest_support_at": support,
             "executions_30d": _execution_membership(row, now),
             "workflow_state": issue.workflow_state,
+            "timeline_day": timeline_day,
         })
     coverage = [
         {

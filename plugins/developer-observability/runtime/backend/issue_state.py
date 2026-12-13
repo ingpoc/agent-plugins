@@ -596,7 +596,11 @@ def _pr_key(value):
 
 
 def _issue_authority_key(issue):
-    """Write chronology primary (content last_written_at only); then live/PR."""
+    """Write chronology primary (content last_written_at only); then live/PR.
+
+    Used only to order same-id rows already emitted from disk trackers for the
+    legacy issues API (carry + dedupe). Inbox ranking authority stays in ingest.
+    """
     from .inbox_authority import parse_instant
     written = parse_instant(
         issue.get("tracker_written_at")
@@ -607,13 +611,11 @@ def _issue_authority_key(issue):
     has_write = 1 if written else 0
     pr = str(issue.get("pr") or "")
     live_boost = 0 if issue.get("merged") else 1
-    # Write chronology + live boost only — never numeric PR as authority tiebreak
-    # (ingest already persisted the chosen revision; this path must not reverse it).
     return (has_write, written_ts, live_boost, pr)
 
 
 def _dedupe_latest_pr(issues):
-    """Keep one row per issue id using persisted write chronology (no numeric PR fallback)."""
+    """Keep one row per issue id using write chronology (no numeric-PR primary)."""
     chosen = {}
     order = []
     for issue in issues:
@@ -854,17 +856,24 @@ def build_issues(project, pr="current", scope="now", from_time=None, to_time=Non
     """
     # Package-relative only — bare imports create a second module copy and a
     # second ``_DOC_CACHE`` that survives ``load_inventory``'s reset.
-    from .round_view import (_canonical_project, _configured_projects, _fold_jobs,
+    from .round_view import (_canonical_project, _configured_projects,
                              _history_for_cycle, _iter_all_trackers, _iter_trackers,
                              _list_projects, _plan_groups, _round_from_group_id,
                              _latest_tracker_key, _tracker_sort_key, _state_root)
     from .inbox_ingest import SourcePaths, load_inventory
 
     inventory = load_inventory(SourcePaths(state_dir=_state_root(state_dir)))
+    # Same-build document reuse only — never a process-wide cache.
+    from . import inbox_ingest as _ingest
+    _ingest.bind_inventory_documents(inventory)
+
+    def _release_docs():
+        _ingest._BUILD_DOC_CACHE.set(None)
 
     timed = from_time is not None or to_time is not None
     all_trackers = list(_iter_trackers(project, state_dir))
     if not all_trackers:
+        _release_docs()
         raise ValueError("tracker_unavailable: no tracker for this project")
     latest_path, latest, latest_pr = max(all_trackers, key=_latest_tracker_key)
     requested_pr = None if pr in (None, "", "current") else str(pr).lstrip("#")
@@ -952,8 +961,7 @@ def build_issues(project, pr="current", scope="now", from_time=None, to_time=Non
 
     source_trackers = all_trackers
 
-    # Prefer folded hashed-job inventory; union legacy _fold_jobs only for
-    # non-hash layouts still used by trail fixtures. Inbox ranking uses build_inbox.
+    # Hashed-job inventory only — independent _fold_jobs reread deleted (Astra deletes).
     by_id: dict[str, dict] = {}
     orphan: list[dict] = []
     for rows in (inventory.jobs_by_hash or {}).values():
@@ -963,19 +971,6 @@ def build_issues(project, pr="current", scope="now", from_time=None, to_time=Non
                 by_id[jid] = row
             else:
                 orphan.append(row)
-    for row in _fold_jobs(state_dir):
-        jid = str(row.get("job_id") or "")
-        if not jid:
-            orphan.append(row)
-            continue
-        prior = by_id.get(jid)
-        if prior is None:
-            by_id[jid] = row
-            continue
-        # Inventory already folded hashed dirs; keep fold only when richer (model).
-        if prior.get("model") or not row.get("model"):
-            continue
-        by_id[jid] = {**prior, **row}
     jobs = list(by_id.values()) + orphan
     prior_findings = {}
     built = []
@@ -1482,8 +1477,9 @@ def build_issues(project, pr="current", scope="now", from_time=None, to_time=Non
                   "include": includes, "issues": selected}
         if compact_detail:
             result["next_step"] = "Request one include facet only if a specific evidence gap remains."
+        _release_docs()
         return result
-    return {"schema_version": 1, "project": project, "pr": display_pr, "cycle": current_tracking.get("cycle"),
+    out = {"schema_version": 1, "project": project, "pr": display_pr, "cycle": current_tracking.get("cycle"),
             **_hotfix_summary(current_tracking),
             "round": display_round, "round_started_at": current_tracking.get("round_started_at"),
             "pull_request": ({**pull, "opened_at": pull.get("opened_at")} if pull else None),
@@ -1505,6 +1501,8 @@ def build_issues(project, pr="current", scope="now", from_time=None, to_time=Non
             "next_step": "Select issue IDs from issues, then request issue_id for one issue or observability_task_detail for one task step. Use scope=all for historical round and run lists.",
             **({"rollup": rollup_rows} if rollup_rows is not None else {}),
             "issues": selected}
+    _release_docs()
+    return out
 
 
 def _hotfix_summary(tracking):
@@ -1536,7 +1534,7 @@ def compact_agent_issue_list(payload):
 def _carry_failures(selected, catalog, end_at=None):
     """Carry failure history from earlier authoritative trackers for the same issue id.
 
-    Ordering matches `_issue_authority_key` (write chronology), not bare numeric PR.
+    Ordering uses write chronology on carried rows only — never re-picks authority.
     State and counts were already computed, so they do not move.
     """
     kinds = {"fail", "review_failed", "owner_rejected"}
@@ -1548,6 +1546,7 @@ def _carry_failures(selected, catalog, end_at=None):
         keys = {(event.get("kind"), event.get("at")) for event in own}
         carried = []
         for prior in earlier.get(issue.get("id"), []):
+            # Carry only from strictly earlier write chronology / live boost.
             if _issue_authority_key(prior) >= _issue_authority_key(issue):
                 continue
             for event in prior.get("events") or []:

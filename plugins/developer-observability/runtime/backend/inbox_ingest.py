@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -46,8 +47,19 @@ from .inbox_domain import (
 )
 
 _READ_LOG: list[str] = []
-# Shared document bodies for one inventory/build pass — round_view/issue_state reuse.
-_DOC_CACHE: dict[str, Any] = {}
+# Per-build document cache only (ContextVar). Process-wide bleed across
+# independent build_round / build_inbox calls is a production bug (F4 / N6).
+_BUILD_DOC_CACHE: ContextVar[dict[str, Any] | None] = ContextVar(
+    "inbox_build_doc_cache", default=None,
+)
+
+
+def _doc_cache() -> dict[str, Any]:
+    cache = _BUILD_DOC_CACHE.get()
+    if cache is None:
+        cache = {}
+        _BUILD_DOC_CACHE.set(cache)
+    return cache
 
 
 def _record_read(path: Path) -> None:
@@ -56,7 +68,8 @@ def _record_read(path: Path) -> None:
 
 def reset_read_log() -> None:
     _READ_LOG.clear()
-    _DOC_CACHE.clear()
+    # Start a fresh per-build cache; do not keep a process-wide map.
+    _BUILD_DOC_CACHE.set({})
 
 
 def read_log() -> tuple[str, ...]:
@@ -64,8 +77,8 @@ def read_log() -> tuple[str, ...]:
 
 
 def cached_document(path: Path) -> Any | None:
-    """Return a previously loaded JSON document body, or None."""
-    return _DOC_CACHE.get(str(Path(path).resolve()))
+    """Return a document body loaded in the current build, or None."""
+    return _doc_cache().get(str(Path(path).resolve()))
 
 
 def assert_single_reads() -> None:
@@ -103,6 +116,8 @@ class Inventory:
     ambiguities: list = field(default_factory=list)
     path_hash_index: dict[str, Path] = field(default_factory=dict)
     raw_findings: list[dict] = field(default_factory=list)
+    # Per-build document bodies — never a process-wide map (F4 / N6).
+    documents_by_path: dict[str, Any] = field(default_factory=dict)
     now: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
     def conservation_ok(self) -> bool:
@@ -130,6 +145,45 @@ def is_sync_cache_document(data: dict) -> bool:
         and "pull_requests" in data
         and "tracking" not in data
     )
+
+
+def _enumerate_raw_evidence_locators(
+    finding: dict,
+    *,
+    loc: str,
+    evidence_disp: list,
+    disposition: str,
+) -> None:
+    """Count every raw evidence locator under a finding, independent of issue disposition.
+
+    Conservation must see timeline / verification_evidence even when the finding is
+    idless or otherwise rejected — dispositions only label, they do not gate discovery.
+    """
+    ve = finding.get("verification_evidence")
+    if isinstance(ve, list):
+        for v_i, _row in enumerate(ve):
+            evidence_disp.append((f"{loc}/ve[{v_i}]", disposition))
+    timeline = finding.get("event_timeline")
+    if isinstance(timeline, list):
+        for t_i, _row in enumerate(timeline):
+            evidence_disp.append((f"{loc}/timeline[{t_i}]", disposition))
+
+
+def raw_evidence_locator_count(data: dict, *, locator: str = "doc") -> int:
+    """Independent walk of raw evidence sites (for conservation assertions / mutations)."""
+    n = 0
+    findings = data.get("findings") if isinstance(data.get("findings"), list) else []
+    for index, finding in enumerate(findings):
+        if not isinstance(finding, dict):
+            continue
+        loc = f"{locator}#findings[{index}]"
+        ve = finding.get("verification_evidence")
+        if isinstance(ve, list):
+            n += len(ve)
+        timeline = finding.get("event_timeline")
+        if isinstance(timeline, list):
+            n += len(timeline)
+    return n
 
 
 def _account_rejected_descendants(
@@ -160,21 +214,17 @@ def _account_rejected_descendants(
         ))
         if not isinstance(finding, dict):
             continue
-        ve = finding.get("verification_evidence")
-        if isinstance(ve, list):
-            for v_i, _row in enumerate(ve):
-                evidence_disp.append((f"{loc}/ve[{v_i}]", "rejected"))
-        timeline = finding.get("event_timeline")
-        if isinstance(timeline, list):
-            for t_i, _row in enumerate(timeline):
-                evidence_disp.append((f"{loc}/timeline[{t_i}]", "rejected"))
+        _enumerate_raw_evidence_locators(
+            finding, loc=loc, evidence_disp=evidence_disp, disposition="rejected",
+        )
     return raw_issue_count, rejected_issue_count, len(findings)
 
 
 def _read_json(path: Path) -> tuple[dict | list | None, str | None]:
     key = str(path.resolve())
-    if key in _DOC_CACHE:
-        cached = _DOC_CACHE[key]
+    cache = _doc_cache()
+    if key in cache:
+        cached = cache[key]
         if isinstance(cached, tuple):
             return cached  # (None, err)
         return cached, None
@@ -183,15 +233,15 @@ def _read_json(path: Path) -> tuple[dict | list | None, str | None]:
         text = path.read_text(encoding="utf-8")
     except OSError as error:
         err = f"unreadable:{type(error).__name__}"
-        _DOC_CACHE[key] = (None, err)
+        cache[key] = (None, err)
         return None, err
     try:
         data = json.loads(text)
     except ValueError as error:
         err = f"invalid_json:{type(error).__name__}"
-        _DOC_CACHE[key] = (None, err)
+        cache[key] = (None, err)
         return None, err
-    _DOC_CACHE[key] = data
+    cache[key] = data
     return data, None
 
 
@@ -526,7 +576,11 @@ def _classify_coverage(stats: dict, source: str, now: datetime) -> CoverageHealt
 
 
 def load_inventory(paths: SourcePaths, *, now: datetime | None = None) -> Inventory:
-    """Ingest once. Capture now once per build (caller may pass it)."""
+    """Ingest once. Capture now once per build (caller may pass it).
+
+    Document cache is scoped to this call via ContextVar — a later independent
+    build_round / load_inventory cannot read this build's bodies.
+    """
     reset_read_log()
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
@@ -665,6 +719,10 @@ def load_inventory(paths: SourcePaths, *, now: datetime | None = None) -> Invent
                 inv.rejections.append(Rejection(
                     source=Source.TRACKER, revision=path.name, locator=loc, code="idless_finding",
                 ))
+                # Evidence under idless findings still exists on disk — count it.
+                _enumerate_raw_evidence_locators(
+                    finding, loc=loc, evidence_disp=evidence_disp, disposition="rejected",
+                )
                 continue
             fid = str(fid)
             finding_ids.add(fid)
@@ -968,12 +1026,13 @@ def load_inventory(paths: SourcePaths, *, now: datetime | None = None) -> Invent
         if selection.chosen is None:
             authoritative.append(group[0])
             continue
-        chosen_tid = str(selection.chosen.revision.tracker_id)
+        # Match by path_hash (revision identity), not file stem — aliases can share 120.json.
+        chosen_hash = selection.chosen.revision.path_hash
         winner = next(
             (
                 issue for issue in group
                 if not isinstance(issue.authority, Unknown)
-                and str(issue.authority.tracker_id) == chosen_tid
+                and str(issue.authority.path_hash) == chosen_hash
             ),
             None,
         )
@@ -1008,7 +1067,16 @@ def load_inventory(paths: SourcePaths, *, now: datetime | None = None) -> Invent
         excluded=0,
         dispositions=tuple(evidence_disp),
     )
+    # Hand ownership of bodies to this Inventory; clear the ContextVar so an
+    # independent build_round cannot read this build's docs (F4 / N6).
+    inv.documents_by_path = dict(_doc_cache())
+    _BUILD_DOC_CACHE.set(None)
     return inv
+
+
+def bind_inventory_documents(inventory: Inventory):
+    """Re-bind a prior inventory's document map for same-build round_view reads."""
+    return _BUILD_DOC_CACHE.set(inventory.documents_by_path)
 
 
 def jobs_for_issue(

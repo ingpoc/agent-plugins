@@ -292,18 +292,22 @@ class ViewerHandler(BaseHTTPRequestHandler):
                     cursor=value("cursor"),
                     format="compact" if fmt == "compact" else "full",
                 )
-                public = {k: v for k, v in payload.items() if not k.startswith("_") and k not in {"json", "text"}}
-                if fmt == "compact" and "bytes" in payload:
-                    # HTTP sends compact wire bytes directly.
-                    raw = payload["json"].encode("utf-8")
+                from backend.inbox_public import public_error, wire_snapshot
+                # Closed wire only — same object the validator accepts (P1).
+                public = wire_snapshot(payload)
+                if fmt == "compact":
+                    raw = json.dumps(public, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+                    if len(raw) >= 3000:
+                        raise ValueError("compact_overflow: inbox compact payload exceeds budget")
                     self._send(raw, "application/json; charset=utf-8")
                     return
                 raw = json.dumps(public, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
                 self._send(raw, "application/json; charset=utf-8")
             except (ValueError, OSError) as error:
+                from backend.inbox_public import public_error
                 code = str(error).split(":", 1)[0]
                 status = 400 if str(code).startswith(("invalid_", "snapshot_", "compact_", "page_")) else 404
-                self._send(json.dumps({"error": code}), "application/json; charset=utf-8", status)
+                self._send(json.dumps(public_error(code)), "application/json; charset=utf-8", status)
             return
         if path == "/api/issues" or path.startswith("/api/issues/"):
             query = parse_qs(request.query, keep_blank_values=False)
