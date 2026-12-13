@@ -200,13 +200,10 @@ def build_inbox_evidence(
     )
     material = snap.snapshot_material(ranked, reconciled, now=now, project=project)
     current = snap.compute_snapshot_id(material)
-    if snapshot_id is not None and snapshot_id not in {current, current[: len(snapshot_id)]}:
-        # Allow bound prefix equality via public bound id helper path
-        if not str(current).startswith(str(snapshot_id)) and str(snapshot_id) != current:
-            from .inbox_public import _bound_id
-            if _bound_id(current, 48) != snapshot_id and _bound_id(current, 16) != snapshot_id:
-                raise ValueError("snapshot_changed: inbox snapshot changed; restart evidence lookup")
-    row = resolve_public_id(ranked, issue_id)
+    # Exact snapshot_id equality only — never accept an `inbox-` / prefix sibling.
+    if snapshot_id is not None and str(snapshot_id) != str(current):
+        raise ValueError("snapshot_changed: inbox snapshot changed; restart evidence lookup")
+    row = resolve_public_id(ranked, issue_id, project=project)
     if row is None:
         raise ValueError("issue_not_found: no inbox issue with that public id")
     body = project_evidence(row, limit=limit)

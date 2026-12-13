@@ -64,17 +64,21 @@ CASES = [
             '            "needs_recheck": bool(row.needs_recheck),\n'
             '            "latest_support_at": support,\n'
             '            "executions_30d": _execution_membership(row, now),\n'
-            '            "workflow_state": issue.workflow_state,\n',
+            '            "workflow_state": issue.workflow_state,\n'
+            '            "timeline_day": timeline_day,\n',
             '            "freshness": _freshness_label(row, now, cadence),\n'
             '            "confirmed_current_critical": bool(row.confirmed_current_critical),\n'
             '            "needs_recheck": bool(row.needs_recheck),\n'
             '            "latest_support_at": support,\n'
             '            "executions_30d": _execution_membership(row, now),\n'
             '            "workflow_state": issue.workflow_state,\n'
+            '            "timeline_day": timeline_day,\n'
+            '            # MUTATION: reintroduce raw age into snapshot payloads\n'
             '            "raw_age_s": (now - row.latest_support_at).total_seconds() if row.latest_support_at else None,\n'
             '            "raw_score_float": float(row.raw),\n',
         )],
         "test": "test_inbox_rebuild_pr3.MovingClockSnapshot.test_t_and_t_plus_2s_identical_snapshot_and_cursors",
+        "proof": "MUTATION: reintroduce raw age",
     },
     {
         "name": "remove_scope_digest_from_cursor",
@@ -107,9 +111,11 @@ CASES = [
         "edits": [(
             RUNTIME / "inbox_public.py",
             '        "title": _clip_text(_title_for(row), title_limit),\n',
+            '        # MUTATION: skip redaction allowlist / clip on title\n'
             '        "title": _title_for(row) + " SENTINEL_SECRET_PATH_~nobody/leak",\n',
         )],
         "test": "test_inbox_rebuild_pr3.RedactionAllowlist.test_public_rows_use_finding_text_redact",
+        "proof": "MUTATION: skip redaction allowlist",
     },
     {
         "name": "restore_identifier_based_inspection_dispatch",
@@ -117,11 +123,13 @@ CASES = [
             SERVER,
             "    if inbox:\n"
             "        from backend.unified_issues import build_inbox_evidence\n",
+            "    # MUTATION: infer inbox mode from identifier spelling\n"
             "    token = str(issue_id or \"\")\n"
             "    if inbox or (\":\" in token) or token.startswith((\"col-\", \"sto-\", \"id-\")):\n"
             "        from backend.unified_issues import build_inbox_evidence\n",
         )],
         "test": "test_inbox_rebuild_pr3.LegacyInspectArgs.test_no_identifier_spelling_dispatch",
+        "proof": "MUTATION: infer inbox mode",
     },
     {
         "name": "break_compact_cap",
@@ -177,11 +185,13 @@ CASES = [
             "BAND_CRITICAL = 25\n"
             "BAND_HIGH = 20\n"
             "BAND_MEDIUM = 15\n",
+            "# MUTATION: restore mockup 80/60/35 cutoffs\n"
             "BAND_CRITICAL = 80\n"
             "BAND_HIGH = 60\n"
             "BAND_MEDIUM = 35\n",
         )],
         "test": "test_inbox_rebuild_pr3.ScoreBandCalibration.test_real_sized_corpus_band_counts_and_score_identity",
+        "proof": "MUTATION: restore mockup 80/60/35",
     },
     {
         "name": "skip_rejected_descendant_accounting",
@@ -225,32 +235,42 @@ CASES = [
             ),
             (
                 RUNTIME / "issue_trail.py",
-                "    if scoped in emitted:\n"
-                "        return emitted[scoped]\n"
-                "    # Legacy callers may still key by bare id — only accept rows whose tracker_hash matches.\n"
-                "    bare = emitted.get(issue_id) or []\n"
-                "    if not bare:\n"
+                "def _emitted_for(issue, emitted):\n"
+                "    \"\"\"Lookup trail rows by (tracker_hash, issue_id) only — no bare-id fallback.\"\"\"\n"
+                "    issue_id = issue.get(\"id\")\n"
+                "    issue_hash = issue.get(\"tracker_hash\") or issue.get(\"path_hash\")\n"
+                "    if not issue_id or not issue_hash:\n"
                 "        return []\n"
-                "    if not issue_hash:\n"
-                "        return []\n"
-                "    return [row for row in bare if str(row.get(\"tracker_hash\") or \"\") == str(issue_hash)]\n",
+                "    scoped = trail_scope_key(issue_hash, issue_id)\n"
+                "    return list(emitted.get(scoped) or [])\n",
+                "def _emitted_for(issue, emitted):\n"
                 "    # MUTATION: bare-id lookup with no hash filter\n"
-                "    if scoped in emitted:\n"
-                "        return emitted[scoped]\n"
+                "    issue_id = issue.get(\"id\")\n"
+                "    issue_hash = issue.get(\"tracker_hash\") or issue.get(\"path_hash\")\n"
+                "    scoped = trail_scope_key(issue_hash, issue_id) if issue_hash else None\n"
+                "    if scoped and scoped in emitted:\n"
+                "        return list(emitted.get(scoped) or [])\n"
                 "    return list(emitted.get(issue_id) or [])\n",
             ),
             (
                 RUNTIME / "issue_trail.py",
+                "        # When the issue carries a tracker_hash, refuse missing-hash or mismatched-hash\n"
+                "        # credit (foreign un-hashed jobs must not appear). Bare-id joins remain only\n"
+                "        # for issues that themselves lack a hash (legacy callers).\n"
+                "        if issue_hash and (not job_hash or str(job_hash) != str(issue_hash)):\n"
+                "            continue\n"
                 "        if issue_id in _job_ids(job):\n"
-                "            if issue_hash and job_hash and str(job_hash) != str(issue_hash):\n"
-                "                continue\n"
                 "            rows.append((job, \"recorded\"))\n",
+                "        # MUTATION: ignore tracker_hash mismatch on recorded jobs\n"
                 "        if issue_id in _job_ids(job):\n"
-                "            # MUTATION: ignore tracker_hash mismatch on recorded jobs\n"
-                "            rows.append((job, \"recorded\"))\n",
+                "            rows.append((job, \"recorded\"))\n"
+                "            continue\n"
+                "        if issue_hash and (not job_hash or str(job_hash) != str(issue_hash)):\n"
+                "            continue\n",
             ),
         ],
         "test": "test_inbox_astra_pr170.F2CrossProjectJoin.test_foreign_trail_and_job_do_not_cross_projects",
+        "proof": "MUTATION: bare-id lookup",
     },
     {
         "name": "discard_authority_selection",
@@ -259,12 +279,13 @@ CASES = [
             "        if selection.chosen is None:\n"
             "            authoritative.append(group[0])\n"
             "            continue\n"
-            "        chosen_tid = str(selection.chosen.revision.tracker_id)\n"
+            "        # Match by path_hash (revision identity), not file stem — aliases can share 120.json.\n"
+            "        chosen_hash = selection.chosen.revision.path_hash\n"
             "        winner = next(\n"
             "            (\n"
             "                issue for issue in group\n"
             "                if not isinstance(issue.authority, Unknown)\n"
-            "                and str(issue.authority.tracker_id) == chosen_tid\n"
+            "                and str(issue.authority.path_hash) == chosen_hash\n"
             "            ),\n"
             "            None,\n"
             "        )\n"
@@ -275,11 +296,12 @@ CASES = [
             "        # MUTATION: keep first-seen revision (numeric/order fallback — F3 past bug)\n"
             "        authoritative.append(group[0])\n"
             "        continue\n"
-            "        chosen_tid = str(selection.chosen.revision.tracker_id) if selection.chosen else \"\"\n"
+            "        chosen_hash = \"\"\n"
             "        winner = group[0]\n"
             "        authoritative.append(winner)\n",
         )],
         "test": "test_inbox_astra_pr170.F3AuthorityPersisted.test_acu07_excluded_obs_r_active_through_build_inbox",
+        "proof": "MUTATION: keep first-seen revision",
     },
     {
         "name": "bypass_document_cache",
@@ -315,6 +337,36 @@ CASES = [
             "    line = line if True else _PRIVATE_MARKER.sub(\"[redacted]\", line)\n",
         )],
         "test": "test_inbox_astra_pr170.F6PrivateTextRedaction.test_private_text_marker_stripped_by_redact",
+        "proof": "MUTATION: leave private-text",
+    },
+    {
+        "name": "skip_idless_evidence_enumeration",
+        "edits": [(
+            RUNTIME / "inbox_ingest.py",
+            "                # Evidence under idless findings still exists on disk — count it.\n"
+            "                _enumerate_raw_evidence_locators(\n"
+            "                    finding, loc=loc, evidence_disp=evidence_disp, disposition=\"rejected\",\n"
+            "                )\n"
+            "                continue\n",
+            "                # MUTATION: drop evidence under idless findings (F1 past bug)\n"
+            "                continue\n",
+        )],
+        "test": "test_inbox_astra_pr170.F1IdlessFindingEvidence.test_idless_finding_with_timeline_counts_evidence",
+        "proof": "MUTATION: drop evidence under idless",
+    },
+    {
+        "name": "accept_snapshot_prefix",
+        "edits": [(
+            RUNTIME / "unified_issues.py",
+            "    # Exact snapshot_id equality only — never accept an `inbox-` / prefix sibling.\n"
+            "    if snapshot_id is not None and str(snapshot_id) != str(current):\n"
+            "        raise ValueError(\"snapshot_changed: inbox snapshot changed; restart evidence lookup\")\n",
+            "    # MUTATION: accept prefix / bound slices as snapshot proof (P1 past bug)\n"
+            "    if snapshot_id is not None and not str(current).startswith(str(snapshot_id)):\n"
+            "        raise ValueError(\"snapshot_changed: inbox snapshot changed; restart evidence lookup\")\n",
+        )],
+        "test": "test_inbox_astra_pr170.P1SnapshotBindingExact.test_inbox_prefix_sibling_does_not_bind",
+        "proof": "MUTATION: accept prefix",
     },
 ]
 
@@ -324,10 +376,25 @@ def main() -> int:
     for case in CASES:
         originals = {path: path.read_text(encoding="utf-8") for path, _, _ in case["edits"]}
         print(f"== mutation {case['name']} ==")
+        # (1) clean baseline must pass
+        base_code, base_out = run_tests(case["test"])
+        if base_code != 0:
+            print(base_out[-1500:])
+            failures.append(case["name"] + ":baseline")
+            print(f"FAIL: baseline for {case['name']} did not pass")
+            continue
         try:
             for path, old, new in case["edits"]:
                 mutate_file(path, old, new)
+            # (3) proof mutant branch text is present on disk
+            proof = case.get("proof") or "MUTATION:"
+            mutated_blob = "\n".join(path.read_text(encoding="utf-8") for path, _, _ in case["edits"])
+            if proof not in mutated_blob:
+                failures.append(case["name"] + ":no-proof")
+                print(f"FAIL: mutation {case['name']} proof marker missing: {proof!r}")
+                continue
             code, out = run_tests(case["test"])
+            # (4) assertion on named production output — not import/spelling failures
             real_fail = code != 0 and (
                 "AssertionError" in out or "FAIL:" in out
             ) and "ModuleNotFoundError" not in out and "ImportError: Failed to import" not in out

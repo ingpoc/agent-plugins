@@ -1022,6 +1022,9 @@ def _enrich_group(group, jobs):
 
 def build_round(project, pr=None, round=None, state_dir=None):
     """Return plan groups, annotated jobs and the gate for one project/PR/round. Read only."""
+    # Independent build: never inherit another build's document cache (F4 / N6).
+    from . import inbox_ingest as ingest
+    ingest.reset_read_log()
     requested_pr = pr
     path, data, found_pr = find_tracker(project, pr, state_dir, prefer_lanes=(pr in (None, "")))
     lists = list_trackers(project, state_dir)

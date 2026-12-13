@@ -636,12 +636,13 @@ def _bound_id(value: Any, limit: int = 48) -> str:
 
 
 def public_error(code: str, **extra: Any) -> dict:
+    """Closed public error object — never includes exception text."""
     token = str(code).split(":", 1)[0]
     if token not in ERROR_ALLOWLIST:
         token = "inbox_unavailable"
     body = {"error": token, "kind": "inbox"}
     for key, value in extra.items():
-        if key in {"snapshot_id", "scope", "next_cursor", "counts"}:
+        if key in {"snapshot_id", "scope", "next_cursor", "counts", "next_step"}:
             body[key] = value
     return body
 
@@ -655,8 +656,11 @@ def _clip_text(value: Any, limit: int) -> str:
     return text or "-"
 
 
-def _ts(value: datetime | None, *, fallback: datetime) -> str:
-    at = value or fallback
+def _ts(value: datetime | None, *, fallback: datetime | None = None) -> str | None:
+    """Real evidence timestamp only — never invent `now` when support is missing."""
+    at = value if value is not None else fallback
+    if at is None:
+        return None
     if at.tzinfo is None:
         at = at.replace(tzinfo=timezone.utc)
     return at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -714,7 +718,54 @@ def _next_action_for(state: str) -> str:
     return _NEXT_ACTION.get(state, "Inspect")
 
 
+def _bcl_detail_for(row: RankedIssue) -> dict | None:
+    """BCL layer from tracker authority — schema shape; None when unavailable."""
+    from .inbox_domain import Unknown
+    auth = row.issue.authority
+    if isinstance(auth, Unknown) or auth is None:
+        return None
+    tid = getattr(auth, "tracker_id", None)
+    tid_s = str(tid) if tid is not None else ""
+    pr = int(tid_s) if tid_s.isdigit() else None
+    return {
+        "round": "current",
+        "phase": _clip_text(str(row.issue.workflow_state or "unknown"), 32),
+        "pr": pr,
+        "chips": [],
+        "source": f"tracker:{tid_s}" if tid_s else "tracker",
+    }
+
+
+def _last_seen_real(row: RankedIssue) -> str:
+    """Evidence timestamp only — never invent wall-clock `now`."""
+    from .inbox_domain import Known
+    if row.latest_support_at is not None:
+        return _ts(row.latest_support_at) or "1970-01-01T00:00:00.000000Z"
+    first = row.issue.evidence.first_seen
+    if isinstance(first, Known):
+        return _ts(first.value) or "1970-01-01T00:00:00.000000Z"
+    for ev in row.issue.evidence.events:
+        if isinstance(ev.observed_at, Known):
+            return _ts(ev.observed_at.value) or "1970-01-01T00:00:00.000000Z"
+    return "1970-01-01T00:00:00.000000Z"
+
+
+def _bcl_available(ranked: list[RankedIssue]) -> bool:
+    return any(_bcl_detail_for(r) is not None for r in ranked)
+
+
 def _title_for(row: RankedIssue) -> str:
+    """Meaningful title from why/impact — never the bare public id alone."""
+    from .inbox_domain import Known
+    why = (row.why or "").strip()
+    if why and not why.startswith("I="):
+        return _clip_text(why, 40)
+    impact = row.issue.impact_category
+    if isinstance(impact, Known) and impact.value:
+        return _clip_text(f"{impact.value} · {row.issue.identity.key}", 40)
+    triage = (row.triage or "").replace("_", " ").strip()
+    if triage:
+        return _clip_text(f"{triage} · {row.issue.identity.key}", 40)
     return _clip_text(row.issue.identity.key, 40)
 
 
@@ -774,7 +825,7 @@ def project_contract_row(
         }
     score = int(row.score)
     return {
-        "id": _bound_id(issue.identity.key, 48 if not compact else 24),
+        "id": scoped_public_id(row, limit=48 if not compact else 24),
         "rank": int(rank),
         "title": _clip_text(_title_for(row), title_limit),
         "project": _clip_text(str(issue.identity.project), 24 if compact else 64),
@@ -782,11 +833,28 @@ def project_contract_row(
         "band": band_for_score(score),
         "state": state,
         "flag": _public_flag(row, now=now),
-        "last_seen": _ts(row.latest_support_at, fallback=now),
+        "last_seen": _last_seen_real(row),
         "next_action": _clip_text(_next_action_for(state), action_limit),
         "cause_parts": cause,
-        "bcl": None,
+        "bcl": _bcl_detail_for(row),
     }
+
+
+def _hero_cause_for(row: RankedIssue) -> str:
+    """Real hero cause — never scoring-prose (`I=…→round`) or bare id."""
+    from .inbox_domain import Known
+    why = (row.why or "").strip()
+    if why and not why.startswith("I=") and "→" not in why and "round((" not in why:
+        return _clip_text(why, 120)
+    parts = _cause_parts_for(row)
+    sig = parts.get("signature") or "-"
+    check = parts.get("check") or "-"
+    if sig != "-" or check != "-":
+        return _clip_text(f"{sig} · {check}", 120)
+    impact = row.issue.impact_category
+    if isinstance(impact, Known) and impact.value:
+        return _clip_text(str(impact.value), 120)
+    return _clip_text(row.issue.identity.key, 120)
 
 
 def project_hero(row: RankedIssue, *, now: datetime) -> dict:
@@ -796,15 +864,15 @@ def project_hero(row: RankedIssue, *, now: datetime) -> dict:
     impact = "-"
     if isinstance(row.issue.impact_category, Known):
         impact = _clip_text(row.issue.impact_category.value, 80)
-    cause = _clip_text(row.why, 120)
+    cause = _hero_cause_for(row)
     parts = _cause_parts_for(row)
     score = int(row.score)
     return {
-        "id": _bound_id(row.issue.identity.key, 48),
+        "id": scoped_public_id(row, limit=48),
         "title": _clip_text(_title_for(row), 80),
         "cause": cause,
         "impact": impact,
-        "last_seen": _ts(row.latest_support_at, fallback=now),
+        "last_seen": _last_seen_real(row),
         "primary_action": _clip_text(action, 80),
         "score": score,
         "band": band_for_score(score),
@@ -813,18 +881,19 @@ def project_hero(row: RankedIssue, *, now: datetime) -> dict:
         "project": _clip_text(str(row.issue.identity.project), 64),
         "next_action": _clip_text(action, 80),
         "cause_parts": parts,
-        "bcl": None,
+        "bcl": _bcl_detail_for(row),
     }
 
 
 def _counts_contract(ranked: list[RankedIssue], *, now: datetime) -> dict:
+    # Deltas are meaningful vs an empty prior page (all current cohort is +delta).
     new_n = sum(1 for r in ranked if _public_flag(r, now=now) == "New")
     reg_n = sum(1 for r in ranked if _public_flag(r, now=now) == "Regressed")
     dec_n = sum(1 for r in ranked if _public_state(r) == "Needs decision")
     return {
-        "new": {"value": new_n, "delta": 0},
-        "regressions": {"value": reg_n, "delta": 0},
-        "needs_decision": {"value": dec_n, "delta": 0},
+        "new": {"value": new_n, "delta": new_n},
+        "regressions": {"value": reg_n, "delta": reg_n},
+        "needs_decision": {"value": dec_n, "delta": dec_n},
     }
 
 
@@ -938,6 +1007,11 @@ def build_snapshot_page(
         )
     hero = project_hero(hero_row, now=now) if hero_row is not None else None
     band = hero["band"] if hero is not None else "Low"
+    bcl_on = _bcl_available(ranked)
+    if not bcl_on:
+        if hero is not None:
+            hero = {**hero, "bcl": None}
+        rows = [{**r, "bcl": None} for r in rows]
     body = {
         "schema_version": SCHEMA_VERSION,
         "kind": SCHEMA_KIND,
@@ -945,7 +1019,7 @@ def build_snapshot_page(
         "snapshot_id": snapshot_id,
         "scope_digest": digest,
         "band": band,
-        "bcl_available": False,
+        "bcl_available": bcl_on,
         "projects": _projects_contract(ranked, project),
         "hero": hero,
         "counts": _counts_contract(ranked, now=now),
@@ -1023,6 +1097,11 @@ def _pack_compact(
                 scope_digest_value=digest,
                 offset=next_offset,
             )
+        bcl_on = _bcl_available(ranked)
+        if not bcl_on:
+            if hero_obj is not None:
+                hero_obj = {**hero_obj, "bcl": None}
+            rows = [{**r, "bcl": None} for r in rows]
         return {
             "schema_version": SCHEMA_VERSION,
             "kind": SCHEMA_KIND,
@@ -1030,7 +1109,7 @@ def _pack_compact(
             "snapshot_id": snapshot_id,
             "scope_digest": digest,
             "band": band_value,
-            "bcl_available": False,
+            "bcl_available": bcl_on,
             "projects": projects,
             "hero": hero_obj,
             "counts": counts,
@@ -1134,11 +1213,32 @@ def _pack_compact(
     }
 
 
-def resolve_public_id(ranked: list[RankedIssue], public_id: str) -> RankedIssue | None:
-    """Reverse index: exact key or compact bound id → ranked row."""
+def scoped_public_id(row: RankedIssue, *, limit: int = 48) -> str:
+    """Opaque public id scoped by project — never first-match across projects."""
+    project = str(row.issue.identity.project)
+    key = row.issue.identity.key
+    return _bound_id(f"{project}:{key}", limit)
+
+
+def resolve_public_id(
+    ranked: list[RankedIssue],
+    public_id: str,
+    *,
+    project: str | None = None,
+) -> RankedIssue | None:
+    """Reverse index within optional project scope — no cross-project first match."""
     for row in ranked:
+        if project is not None and str(row.issue.identity.project) != str(project):
+            continue
         key = row.issue.identity.key
-        if key == public_id or _bound_id(key, 48) == public_id or _bound_id(key, 24) == public_id or _bound_id(key, 16) == public_id:
+        scoped = scoped_public_id(row, limit=48)
+        if (
+            key == public_id
+            or scoped == public_id
+            or scoped_public_id(row, limit=24) == public_id
+            or _bound_id(key, 48) == public_id
+            or _bound_id(key, 24) == public_id
+        ):
             return row
     return None
 
@@ -1153,10 +1253,16 @@ def project_evidence(row: RankedIssue, *, limit: int = 10) -> dict:
         if isinstance(ev.observed_at, Known):
             at = ev.observed_at.value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         run = str(ev.run_id.value) if isinstance(ev.run_id, Known) else None
+        # Public evidence path: same allowlist as every other public string (F6).
+        run_public = redact(run, 32) if run else None
+        if run_public in (None, "unknown"):
+            run_public = None
+        elif run_public == run:
+            run_public = _bound_id(run, 32)
         events.append({
             "at": at,
             "outcome": ev.outcome.value if hasattr(ev.outcome, "value") else str(ev.outcome),
-            "run_id": _bound_id(run, 32) if run else None,
+            "run_id": run_public,
             "source": redact(str(ev.source.value if hasattr(ev.source, "value") else ev.source), 40),
         })
     return {

@@ -42,17 +42,22 @@ def redact_value(key: str, value: Any) -> Any:
     if isinstance(value, list):
         return [redact_value(key, item) for item in value]
     if isinstance(value, str):
+        # Non-allowlisted strings never retain arbitrary content (F6 sibling).
         if key not in _ALLOW_KEYS:
             if (
                 value.startswith(("/", "~"))
                 or _SECRET.search(value)
                 or "private-text" in value.lower()
                 or "SENTINEL_" in value
+                or len(value) > 24
             ):
                 return opaque_id(value, prefix="txt")
-            return value
+            # Short non-allowlisted tokens still go opaque — no free-form retention.
+            return opaque_id(value, prefix="txt") if value.strip() else value
         if _SECRET.search(value):
             return _SECRET.sub(lambda m: opaque_id(m.group(0), prefix="sec"), value)
+        if "private-text" in value.lower() or "SENTINEL_" in value:
+            return opaque_id(value, prefix="txt")
         return value
     return value
 

@@ -220,13 +220,14 @@ def linked_jobs(issue, jobs, lane_credit=None):
         if not job.get("job_id") or job.get("event") in TRAIL_EVENTS:
             continue
         job_hash = job.get("tracker_hash") or job.get("_job_dir") or job.get("path_hash")
+        # When the issue carries a tracker_hash, refuse missing-hash or mismatched-hash
+        # credit (foreign un-hashed jobs must not appear). Bare-id joins remain only
+        # for issues that themselves lack a hash (legacy callers).
+        if issue_hash and (not job_hash or str(job_hash) != str(issue_hash)):
+            continue
         if issue_id in _job_ids(job):
-            if issue_hash and job_hash and str(job_hash) != str(issue_hash):
-                continue
             rows.append((job, "recorded"))
         elif lane_credit(job, issue) if lane_credit else (lane.get("id") and job.get("group_id") == lane.get("id")):
-            if issue_hash and job_hash and str(job_hash) != str(issue_hash):
-                continue
             rows.append((job, "derived"))
     rows.sort(key=lambda row: _instant(row[0].get("started_at") or row[0].get("at")) or datetime.min.replace(tzinfo=timezone.utc))
     return rows
@@ -450,21 +451,13 @@ def token_counts(rows):
 
 
 def _emitted_for(issue, emitted):
-    """Lookup trail rows by (tracker_hash, issue_id); refuse bare-id cross-project hits."""
+    """Lookup trail rows by (tracker_hash, issue_id) only — no bare-id fallback."""
     issue_id = issue.get("id")
     issue_hash = issue.get("tracker_hash") or issue.get("path_hash")
-    if not issue_id:
+    if not issue_id or not issue_hash:
         return []
     scoped = trail_scope_key(issue_hash, issue_id)
-    if scoped in emitted:
-        return emitted[scoped]
-    # Legacy callers may still key by bare id — only accept rows whose tracker_hash matches.
-    bare = emitted.get(issue_id) or []
-    if not bare:
-        return []
-    if not issue_hash:
-        return []
-    return [row for row in bare if str(row.get("tracker_hash") or "") == str(issue_hash)]
+    return list(emitted.get(scoped) or [])
 
 
 def _trail_for(issue, ctx, end_at=None, now=None):
