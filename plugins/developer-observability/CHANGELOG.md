@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.51
+
+- Inbox rebuild PR 3a: public Inbox snapshot wire schema (`inbox_public` + `inbox_snapshot.schema.json`), synthetic fixture, and schema-validation tests (no server/viewer emitter yet).
+
 ## 0.1.50
 
 - Inbox rebuild PR 2: global reconcile + pure ranking through `build_inbox`, owners-list indexing, hashed-job trail load, producer coverage through ingest, disposition audit; deleted `finding_to_record`/`bcl_to_record` scoring adapters.
