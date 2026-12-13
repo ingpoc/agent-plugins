@@ -230,22 +230,40 @@ function issuesQuery() {
   return q;
 }
 
-async function loadInbox() {
+let inboxCursor = null;
+
+function isInboxPayload(payload) {
+  return Boolean(payload && (payload.kind === 'inbox' || payload.ranking_version === 'inbox-priority-v1') && !payload.error);
+}
+
+async function loadInbox(append = false) {
   const request = ++generation;
   try {
     $('error').hidden = true;
-    const q = new URLSearchParams({project: inboxProject || 'all', limit: '80'});
+    const q = new URLSearchParams({project: inboxProject || 'all', limit: '40'});
+    if (append && inboxCursor) q.set('cursor', inboxCursor);
+    else inboxCursor = null;
     const result = http
       ? await (await fetch(`/api/inbox?${q}`)).json()
-      : await tool('observability_inbox', {project: inboxProject || 'all', limit: 40, compact: false});
+      : await tool('observability_inbox', {
+          project: inboxProject || 'all', limit: 40, compact: false,
+          cursor: append && inboxCursor ? inboxCursor : undefined,
+        });
     if (request !== generation) return;
     if (result.error) throw Error(result.error);
-    inboxData = result;
-    const ids = [...new Set((result.issues || []).map(r => r.project_id).filter(Boolean))];
-    if (!data.lists) data.lists = {projects: [], prs: []};
-    if (!(data.lists.projects || []).length) {
-      data.lists.projects = ids.map(id => ({id, label: id}));
+    if (!isInboxPayload(result)) throw Error('inbox_unavailable');
+    if (append && inboxData.issues) {
+      inboxData = {
+        ...result,
+        issues: [...(inboxData.issues || []), ...(result.issues || [])],
+      };
+    } else {
+      inboxData = result;
     }
+    inboxCursor = result.next_cursor || null;
+    const facet = (result.projects || []).map(p => ({id: p.id, label: p.label || p.id}));
+    if (!data.lists) data.lists = {projects: [], prs: []};
+    if (facet.length) data.lists.projects = facet;
     render();
   } catch (e) {
     if (request !== generation) return;
@@ -294,6 +312,7 @@ function setViewMode(mode) {
 
 function rememberInboxProject(id) {
   inboxProject = id || 'all';
+  inboxCursor = null;
   try { localStorage.setItem('devobs-inbox-project', inboxProject); } catch {}
 }
 
@@ -455,11 +474,17 @@ function scopeBar() {
   $('time-label').textContent = timeLabel;
 }
 
+function fmtComponent(value, label) {
+  if (label === 'unknown' || value == null) return 'unknown';
+  return typeof value === 'number' ? value.toFixed(2) : String(value);
+}
+
 function renderInbox() {
   const rows = inboxData.issues || [];
   const warn = inboxData.coverage?.warning;
   const counts = inboxData.counts || {};
-  let h = `<div class="headline">Inbox · ${counts.rows ?? rows.length} ranked · ${counts.active_incidents ?? 0} active · ${counts.needs_recheck ?? 0} need recheck</div>`;
+  const shown = rows.length;
+  let h = `<div class="headline">Inbox · ${counts.rows ?? shown} ranked · ${counts.active_incidents ?? 0} active · ${counts.needs_recheck ?? 0} need recheck · showing ${shown}</div>`;
   if (warn) h += `<div class="inbox-warn" role="status">${esc(warn)}</div>`;
   const active = rows.filter(r => r.triage_state !== 'needs_recheck');
   const recheck = rows.filter(r => r.triage_state === 'needs_recheck');
@@ -467,13 +492,29 @@ function renderInbox() {
     if (!list.length) return '';
     return `<h2 class="section-title">${title} · ${list.length}</h2>` + list.map(r => {
       const c = r.score_components || {};
-      const why = r.why || `I=${c.I} R=${c.R} G=${c.G} A=${c.A} B=${c.B} F=${c.F}`;
-      return `<div class="inbox-row"><div class="score">${esc(r.score)}<div class="inbox-band">${esc(r.band || '')}</div></div><div><div class="mono">${esc(r.issue_id)}</div><div class="title">${esc(r.title)}</div></div><div class="meta">${esc(r.project_id || '')} · ${esc(r.source_family || '')}</div><div class="why" title="Why this priority?">${esc(why)}</div></div>`;
+      const labels = r.labels || c.labels || {};
+      const why = r.why || '';
+      const consequence = r.consequence || 'See priority breakdown';
+      const rec = labels.R === 'unknown' ? 'recurrence unknown' : `${r.failed_runs_30d ?? 0} fails / 30d`;
+      const fresh = labels.F === 'unknown' || r.freshness === 'unknown' ? 'evidence age unknown' : esc(r.freshness || '');
+      return `<div class="inbox-row" tabindex="0" data-inbox-id="${esc(r.issue_id)}" role="button" aria-label="Open ${esc(r.title)}">
+        <div class="score">${esc(r.score)}<div class="inbox-band">${esc(r.band || '')}</div></div>
+        <div class="inbox-main">
+          <div class="title">${esc(r.title)}</div>
+          <div class="consequence">${esc(consequence)}</div>
+          <div class="meta">${esc(r.workflow_state || r.triage_state || '')} · ${esc(rec)} · ${fresh} · ${esc(r.project_id || '')}</div>
+          <details class="why-details"><summary>Why this priority?</summary><div class="why">${esc(why)} · I ${fmtComponent(c.I, labels.I)} (${esc(labels.I || '')}) · R ${fmtComponent(c.R, labels.R)} · G ${fmtComponent(c.G, labels.G)} · A ${fmtComponent(c.A, labels.A)} · B ${fmtComponent(c.B, labels.B)} · F ${fmtComponent(c.F, labels.F)}</div></details>
+        </div>
+        <div class="meta mono">${esc(r.issue_id)}</div>
+      </div>`;
     }).join('');
   };
   h += block(active, 'Active');
   h += block(recheck, 'Needs recheck');
   if (!rows.length) h += '<div class="empty">Inbox is empty for this scope</div>';
+  if (inboxData.more || inboxCursor) {
+    h += `<div class="inbox-more"><button type="button" data-inbox-more>Show more</button></div>`;
+  }
   return h;
 }
 
@@ -980,6 +1021,7 @@ document.addEventListener('click', event => {
   }
   if (b.id === 'view-inbox') { setViewMode('inbox'); return; }
   if (b.id === 'view-issues') { setViewMode('issues'); return; }
+  if (b.dataset.inboxMore !== undefined) { loadInbox(true); return; }
   if (b.id === 'time') { toggle('time-pop'); return; }
   if (b.id === 'round') { toggle('round-pop'); return; }
   if (b.id === 'pr') { toggle('pr-pop'); return; }
@@ -1114,8 +1156,11 @@ function init() {
   else {
     app.ontoolresult = result => {
       const payload = result.structuredContent ?? JSON.parse(result.content?.find(x => x.type === 'text')?.text ?? '{}');
-      if (viewMode === 'inbox') inboxData = payload;
-      else data = payload;
+      if (viewMode === 'inbox') {
+        if (isInboxPayload(payload)) inboxData = payload;
+        return;
+      }
+      data = payload;
       render();
     };
     app.connect().then(() => load()).catch(e => {

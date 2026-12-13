@@ -1,7 +1,7 @@
 """Phase-1 unified read-only Inbox: BCL tracker issues + collector findings.
 
-One priority formula for MCP and HTTP. Ranking version: inbox-priority-v1.
-Schema version for unified records: unified-issue/v2.
+Ranking version: inbox-priority-v1. Schema: unified-issue/v2.
+Formula (section 2.2): Priority = round((40I + 25R + 15G + 10A + 10B) × F).
 """
 from __future__ import annotations
 
@@ -13,12 +13,22 @@ import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from .finding_text import redact
+
 RANKING_VERSION = "inbox-priority-v1"
 SCHEMA_VERSION = "unified-issue/v2"
 STALE_AFTER = timedelta(hours=24)
-COMPACT_BUDGET = 3000
+DELAYED_AFTER = timedelta(hours=6)
+COMPACT_BUDGET = 2999  # strictly < 3000 UTF-8 bytes on final serialization
+FAIL_KINDS = frozenset({"fail", "review_failed", "owner_rejected", "blocked"})
+# Explicit policy: e2e scratch trackers are not production Inbox inventory.
+SCRATCH_PROJECTS = frozenset({"bcl-e2e-scratch"})
+SCRATCH_REASON = "scratch_project_excluded_by_policy"
+ERROR_ALLOWLIST = frozenset({
+    "tracker_unavailable", "findings_missing", "findings_unreadable",
+    "invalid_project", "inbox_unavailable", "backend_unavailable",
+})
 
-# Impact I
 I_CRITICAL_WORKFLOW = 1.0
 I_RELEASE_BLOCKER = 0.8
 I_FUNCTIONAL = 0.6
@@ -31,6 +41,8 @@ F_DELAYED = 0.8
 F_STALE = 0.55
 F_UNKNOWN = 0.4
 
+COLLECTOR_KEY_RE = re.compile(r"\b(col-[a-f0-9]{8,})\b", re.I)
+
 
 def _now():
     return datetime.now(timezone.utc)
@@ -41,6 +53,8 @@ def _parse(value):
         return None
     if isinstance(value, datetime):
         return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, dict):
+        return _parse(value.get("at") or value.get("timestamp") or value.get("finished_at") or value.get("updated_at"))
     if not isinstance(value, str) or not value.strip():
         return None
     try:
@@ -58,8 +72,18 @@ def _age_days(then, now=None):
     return max(0.0, (now - then).total_seconds() / 86400.0)
 
 
+def _sha(parts) -> str:
+    blob = "|".join(str(p) for p in parts)
+    return hashlib.sha256(blob.encode()).hexdigest()[:16]
+
+
 def derive_project(finding: dict) -> str:
-    """Findings often have project=null; derive from source / workflow_id / owner_ref."""
+    """Prefer latest_evidence.project; then source / workflow_id / owner_ref; else unassigned."""
+    evidence = finding.get("latest_evidence")
+    if isinstance(evidence, dict):
+        value = evidence.get("project")
+        if isinstance(value, str) and value.strip():
+            return value.strip()
     for key in ("project", "project_id"):
         value = finding.get(key)
         if isinstance(value, str) and value.strip():
@@ -72,7 +96,6 @@ def derive_project(finding: dict) -> str:
     skip = {"wf", "owner", "step", "source"}
     for key in ("workflow_id", "owner_ref"):
         raw = str(finding.get(key) or "")
-        # wf:samantha:... or owner:samantha — skip role prefixes
         for token in re.findall(r"[a-z0-9][a-z0-9._-]{1,64}", raw, flags=re.I):
             if token.lower() not in skip:
                 return token
@@ -80,22 +103,28 @@ def derive_project(finding: dict) -> str:
 
 
 def impact_I(record: dict) -> tuple[float, str]:
-    """Return (I, label). Unknown defaults to 0.4 with uncertainty label."""
+    """Declared impact / verified operational evidence. No blocked→0.6 override."""
     kind = str(record.get("kind") or "").lower()
     severity = str(record.get("severity") or record.get("status_raw") or "").lower()
     title = str(record.get("title") or record.get("headline") or "").lower()
-    if "critical" in severity or "critical" in title:
+    impact_text = str(record.get("impact") or "").lower()
+    declared = str(record.get("declared_impact") or "").lower()
+    blob = f"{severity} {title} {impact_text} {declared}"
+    if "critical" in blob and ("workflow" in blob or "outage" in blob or "cannot" in blob):
         return I_CRITICAL_WORKFLOW, "critical_workflow_failure"
+    if any(tok in blob for tok in ("release", "blocker", "merge gate", "ci red")):
+        return I_RELEASE_BLOCKER, "release_blocker"
     if kind in {"storage"} or ("gib" in title and "warn" in title) or ("over" in title and "gib" in title):
         return I_DEGRADATION, "measurable_degradation"
-    if any(tok in title for tok in ("release", "blocker", "merge gate", "ci red")):
-        return I_RELEASE_BLOCKER, "release_blocker"
-    if kind in {"failure"} or severity in {"blocked", "failing", "failed"}:
+    if kind in {"failure"} or severity in {"failing", "failed", "regressed"}:
         return I_FUNCTIONAL, "functional_failure"
     if kind in {"latency_hotspot", "turn_latency", "redundancy"}:
         return I_DEGRADATION, "measurable_degradation"
     if kind in {"island_layout"}:
         return I_INCONVENIENCE, "inconvenience"
+    if severity in {"blocked", "untested", "in_progress"}:
+        # Unknown impact unless other evidence; unknown = 0.4 with label
+        return I_UNKNOWN, "unknown_impact"
     return I_UNKNOWN, "unknown_impact"
 
 
@@ -124,16 +153,14 @@ def breadth_B(combos: int | None) -> tuple[float, str]:
 
 
 def freshness_F(source_ages: list[timedelta | None], now=None) -> tuple[float, str]:
-    """F from supporting sources: current / delayed / stale / unknown."""
-    now = now or _now()
+    """Unknown timestamps stay unknown — never treat missing evidence as current."""
     ages = [a for a in source_ages if a is not None]
     if not ages:
         return F_UNKNOWN, "unknown"
     oldest = max(ages)
-    hours = oldest.total_seconds() / 3600.0
-    if hours <= 6:
+    if oldest <= DELAYED_AFTER:
         return F_CURRENT, "current"
-    if hours <= 24:
+    if oldest <= STALE_AFTER:
         return F_DELAYED, "delayed"
     return F_STALE, "stale"
 
@@ -162,11 +189,23 @@ def score_priority(*, I, R, G, A, B, F) -> dict:
             f"I={I:.2f} R={R:.2f} G={G:.2f} A={A:.2f} B={B:.2f} F={F:.2f} "
             f"→ round((40I+25R+15G+10A+10B)×F)={score} ({band})"
         ),
+        "consequence": _consequence(band, I),
     }
 
 
+def _consequence(band: str, I: float) -> str:
+    if band == "Critical" or I >= 1.0:
+        return "Critical workflow failure — act first"
+    if I >= 0.8:
+        return "Release blocker — clears the path to ship"
+    if I >= 0.6:
+        return "Functional failure — user-visible break"
+    if I >= 0.4:
+        return "Measurable degradation — watch and triage"
+    return "Low urgency — inconvenience or uncertain impact"
+
+
 def golden_score_example() -> dict:
-    """Spec golden: release blocker, 4 combos, 7 fails, 10 days, regression → 79."""
     return score_priority(
         I=I_RELEASE_BLOCKER,
         R=recurrence_R(7)[0],
@@ -177,40 +216,168 @@ def golden_score_example() -> dict:
     )
 
 
-def _fingerprint(*parts: str) -> str:
-    blob = "|".join(parts)
-    return hashlib.sha256(blob.encode()).hexdigest()[:16]
+def _collector_failed_30d(finding: dict, now) -> tuple[int | None, str]:
+    """Distinct failed executions in 30 days from attempt times / timeline; else unknown."""
+    window = now - timedelta(days=30)
+    times = finding.get("failure_attempt_times")
+    complete = finding.get("failure_attempt_times_complete")
+    if isinstance(times, list) and times:
+        parsed = [_parse(t) for t in times]
+        in_window = [t for t in parsed if t and t >= window]
+        if complete is False and not in_window:
+            # Incomplete history and none in window → unknown rather than confirmed zero
+            return None, "unknown"
+        return len(in_window), "observed"
+    timeline = finding.get("event_timeline")
+    if isinstance(timeline, list) and timeline:
+        ids = set()
+        for row in timeline:
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("outcome") or "").lower() not in {"fail", "error", "failed", "tool_error"}:
+                continue
+            at = _parse(row.get("event_at") or row.get("at"))
+            if at is None or at < window:
+                continue
+            ids.add(str(row.get("event_id") or row.get("event_at") or len(ids)))
+        if ids:
+            return len(ids), "observed"
+    # Lifetime count alone is not a 30-day recurrence signal
+    return None, "unknown"
+
+
+def _bcl_failed_30d(issue: dict, now) -> tuple[int | None, str]:
+    """Distinct failed job:/check: executions in 30 days; inconclusive is not a fail."""
+    window = now - timedelta(days=30)
+    ids = set()
+    for event in issue.get("events") or []:
+        if not isinstance(event, dict):
+            continue
+        kind = str(event.get("kind") or "")
+        if kind not in FAIL_KINDS:
+            continue
+        at = _parse(event.get("at"))
+        if at is None or at < window:
+            continue
+        ref = str(event.get("ref") or "")
+        if ref.startswith(("job:", "check:")):
+            ids.add(ref)
+        else:
+            ids.add(f"{kind}:{at.isoformat()}")
+    if ids:
+        return len(ids), "observed"
+    # Events present but no fails in window → confirmed zero if we have dated history
+    dated = any(_parse(e.get("at")) for e in (issue.get("events") or []) if isinstance(e, dict))
+    if dated:
+        return 0, "observed"
+    return None, "unknown"
+
+
+def _first_seen_at(issue_or_finding: dict):
+    first = issue_or_finding.get("first_seen")
+    if isinstance(first, dict):
+        return _parse(first.get("at"))
+    for key in ("first_seen", "first_seen_at", "created_at"):
+        at = _parse(issue_or_finding.get(key))
+        if at:
+            return at
+    observed = issue_or_finding.get("observed")
+    if isinstance(observed, str):
+        # best-effort ISO prefix only; do not invent
+        at = _parse(observed[:25] if len(observed) > 25 else observed)
+        if at:
+            return at
+    return None
+
+
+def _observation_at(issue: dict):
+    """Latest supporting observation time. Never uses request snapshot_at."""
+    candidates = []
+    for key in ("last_seen_at", "last_seen"):
+        at = _parse(issue.get(key))
+        if at:
+            candidates.append(at)
+    last_ev = issue.get("last_evidence")
+    if isinstance(last_ev, dict):
+        at = _parse(last_ev)
+        if at:
+            candidates.append(at)
+    elif last_ev:
+        at = _parse(last_ev)
+        if at:
+            candidates.append(at)
+    for event in issue.get("events") or []:
+        if isinstance(event, dict):
+            at = _parse(event.get("at"))
+            if at:
+                candidates.append(at)
+    for row in issue.get("verification_evidence") or []:
+        if isinstance(row, dict):
+            at = _parse(row.get("timestamp") or row.get("at"))
+            if at:
+                candidates.append(at)
+    raw = issue.get("raw") if isinstance(issue.get("raw"), dict) else {}
+    for row in raw.get("verification_evidence") or []:
+        if isinstance(row, dict):
+            at = _parse(row.get("timestamp") or row.get("at"))
+            if at:
+                candidates.append(at)
+    return max(candidates) if candidates else None
+
+
+def _comparable_regression(finding: dict) -> bool | None:
+    """True only when failure follows verified recovery on comparable scope."""
+    status = str(finding.get("status") or "").lower()
+    recoveries = finding.get("confirmed_recovery_count")
+    if status == "recovered":
+        return False
+    if status == "stale":
+        return False
+    if not isinstance(recoveries, int) or recoveries <= 0:
+        return None
+    # Require timeline evidence of recovery then later failure
+    timeline = finding.get("event_timeline")
+    if not isinstance(timeline, list) or not timeline:
+        return None
+    saw_recovery = False
+    for row in timeline:
+        if not isinstance(row, dict):
+            continue
+        outcome = str(row.get("outcome") or "").lower()
+        if outcome in {"recovered", "ok", "pass", "success"}:
+            saw_recovery = True
+        elif saw_recovery and outcome in {"fail", "error", "failed", "tool_error"}:
+            return True
+    return None
 
 
 def finding_to_record(finding: dict, *, generated_at=None, now=None) -> dict:
     now = now or _now()
     project = derive_project(finding)
-    issue_id = str(finding.get("finding_key") or finding.get("id") or _fingerprint(str(finding)))
+    bare_id = str(finding.get("finding_key") or finding.get("id") or _sha(["finding", str(finding)]))
+    issue_id = bare_id  # collector keys are already globally unique
     status = str(finding.get("status") or "active").lower()
     first = finding.get("first_seen")
     last = finding.get("last_seen")
-    failed = finding.get("failed_attempt_count")
-    if not isinstance(failed, int):
-        failed = None
-    recoveries = finding.get("confirmed_recovery_count")
-    is_regression = None
-    if isinstance(recoveries, int) and recoveries > 0 and status == "active":
-        is_regression = True
-    elif status in {"recovered", "stale"}:
-        is_regression = False
-    unresolved_days = _age_days(first, now) if status == "active" else _age_days(first, _parse(last) or now)
+    failed, r_lab_hint = _collector_failed_30d(finding, now)
+    is_regression = _comparable_regression(finding)
+    first_dt = _first_seen_at(finding) or _parse(first)
+    unresolved_days = None
+    if status == "active" and first_dt is not None:
+        unresolved_days = _age_days(first_dt, now)
+    elif status == "active":
+        unresolved_days = None
     source_age = None
-    gen = _parse(generated_at)
     last_dt = _parse(last)
     if last_dt is not None:
         source_age = now - last_dt
-    elif gen is not None:
-        source_age = now - gen
     I, i_label = impact_I({**finding, "title": finding.get("headline"), "kind": finding.get("kind")})
-    R, r_lab = recurrence_R(failed if status != "stale" else failed)
+    R, r_lab = recurrence_R(failed)
+    if r_lab_hint == "unknown" and failed is None:
+        r_lab = "unknown"
     G, g_lab = regression_G(is_regression)
     A, a_lab = age_A(unresolved_days)
-    B, b_lab = breadth_B(1)  # one project-harness combo observed for a finding row
+    B, b_lab = breadth_B(None)  # no harness breadth evidence on a single finding
     F, f_lab = freshness_F([source_age], now=now)
     if status == "stale":
         F, f_lab = F_STALE, "stale"
@@ -221,22 +388,26 @@ def finding_to_record(finding: dict, *, generated_at=None, now=None) -> dict:
         triage = "needs_recheck"
     else:
         triage = "triage"
+    confirmed_critical = (
+        triage == "triage" and f_lab == "current" and ranking["band"] == "Critical"
+    )
+    title = redact(str(finding.get("headline") or issue_id), 160)
     return {
         "schema_version": SCHEMA_VERSION,
         "issue_id": issue_id,
         "aliases": [],
-        "fingerprint": _fingerprint("finding", issue_id),
+        "fingerprint": _sha(["finding", issue_id]),
         "fingerprint_version": "v1",
         "project_id": project,
         "owner_ref": finding.get("owner_ref"),
-        "title": finding.get("headline") or issue_id,
-        "summary": finding.get("headline") or "",
+        "title": title,
+        "summary": title,
         "kind": finding.get("kind") or "unknown",
         "impact": i_label,
         "severity": status,
         "done_when": None,
         "triage_state": triage,
-        "workflow_state": None,  # automatic findings stay out of BCL workflow
+        "workflow_state": None,
         "observed_condition": status,
         "verification_state": "independent",
         "independent": True,
@@ -250,87 +421,84 @@ def finding_to_record(finding: dict, *, generated_at=None, now=None) -> dict:
             **ranking["components"],
             "labels": {"I": i_label, "R": r_lab, "G": g_lab, "A": a_lab, "B": b_lab, "F": f_lab},
             "why": ranking["why"],
+            "consequence": ranking["consequence"],
         },
         "ranking_version": RANKING_VERSION,
         "freshness": f_lab,
         "band": ranking["band"],
         "why": ranking["why"],
+        "consequence": ranking["consequence"],
         "source_refs": [{"kind": "collector_finding", "id": issue_id}],
         "provenance": "observed",
         "confidence": "medium",
         "source_family": "collector",
         "default_view": triage == "triage",
         "latest_observation": last or generated_at,
+        "confirmed_critical": confirmed_critical,
+        "next_action": "inspect" if triage == "triage" else ("recheck" if triage == "needs_recheck" else "none"),
     }
 
 
-def bcl_to_record(issue: dict, *, now=None, tracker_mtime=None) -> dict:
+def bcl_to_record(issue: dict, *, now=None, project_id: str, collector_refs: list | None = None) -> dict:
     now = now or _now()
-    issue_id = str(issue.get("id") or issue.get("issue_id") or "")
+    bare_id = str(issue.get("id") or issue.get("issue_id") or "")
+    issue_id = f"{project_id}:{bare_id}"
     state = str(issue.get("state") or "untested").lower()
-    first = (issue.get("first_seen") or {}).get("at") if isinstance(issue.get("first_seen"), dict) else issue.get("first_seen")
-    last = issue.get("last_seen_at") or issue.get("last_evidence")
-    events = issue.get("events") or []
-    if not last and events:
-        times = [_parse(e.get("at")) for e in events if isinstance(e, dict)]
-        times = [t for t in times if t]
-        if times:
-            last = max(times).isoformat()
-    attempts = issue.get("attempts")
-    failed = attempts if isinstance(attempts, int) and attempts > 0 else None
-    # Count fail events in 30d when present
-    window_start = now - timedelta(days=30)
-    fail_n = 0
-    for event in events:
-        if not isinstance(event, dict):
-            continue
-        if event.get("kind") not in {"fail", "review_failed", "owner_rejected", "blocked"}:
-            continue
-        at = _parse(event.get("at"))
-        if at and at >= window_start:
-            fail_n += 1
-    if fail_n:
-        failed = fail_n
+    first_dt = _first_seen_at(issue)
+    first = issue.get("first_seen")
+    if isinstance(first, dict):
+        first_at = first.get("at")
+    else:
+        first_at = first
+    obs_at = _observation_at(issue)
+    last = issue.get("last_seen_at")
+    if not last and obs_at:
+        last = obs_at.isoformat()
+    failed, _ = _bcl_failed_30d(issue, now)
     is_regression = True if state == "regressed" else (False if state == "resolved" else None)
-    unresolved_days = None if state in {"resolved", "parked"} else _age_days(first, now)
-    source_age = None
-    last_dt = _parse(last) or _parse(first)
-    if last_dt is not None:
-        source_age = now - last_dt
-    elif tracker_mtime is not None:
-        source_age = now - tracker_mtime
+    unresolved_days = None if state in {"resolved", "parked"} else (
+        _age_days(first_dt, now) if first_dt is not None else None
+    )
+    source_age = (now - obs_at) if obs_at is not None else None
     I, i_label = impact_I({
-        "kind": "failure" if state in {"blocked", "regressed"} else "tracker",
+        "kind": "tracker",
         "title": issue.get("title"),
         "severity": state,
         "status_raw": issue.get("status_raw"),
+        "impact": issue.get("impact"),
+        "declared_impact": issue.get("impact"),
     })
-    if state == "blocked" and "release" not in str(issue.get("title") or "").lower():
-        I, i_label = I_FUNCTIONAL, "functional_failure"
     R, r_lab = recurrence_R(failed)
     G, g_lab = regression_G(is_regression)
     A, a_lab = age_A(unresolved_days)
-    B, b_lab = breadth_B(1)
+    B, b_lab = breadth_B(None)
     F, f_lab = freshness_F([source_age], now=now)
     ranking = score_priority(I=I, R=R, G=G, A=A, B=B, F=F)
-    default_view = state not in {"resolved", "parked"}
-    triage = "workflow"
     if state == "parked":
         triage = "parked"
     elif state == "resolved":
         triage = "hidden_resolved"
     elif f_lab == "stale":
         triage = "needs_recheck"
+    else:
+        triage = "workflow"
+    confirmed_critical = (
+        triage == "workflow" and f_lab == "current" and ranking["band"] == "Critical"
+    )
+    title = redact(str(issue.get("title") or bare_id), 160)
+    aliases = list(collector_refs or [])
     return {
         "schema_version": SCHEMA_VERSION,
         "issue_id": issue_id,
-        "aliases": [],
-        "fingerprint": _fingerprint("bcl", issue_id),
+        "bare_id": bare_id,
+        "aliases": aliases,
+        "fingerprint": _sha(["bcl", project_id, bare_id]),
         "fingerprint_version": "v1",
-        "project_id": issue.get("area") or issue.get("project") or "agent-plugins",
+        "project_id": project_id,
+        "area": issue.get("area"),  # component field — not project
         "owner_ref": None,
-        "title": issue.get("title") or issue_id,
-        "summary": issue.get("summary") or issue.get("title") or "",
+        "title": title,
+        "summary": redact(str(issue.get("summary") or title), 200),
         "kind": "tracker",
         "impact": i_label,
         "severity": state,
@@ -340,43 +508,84 @@ def bcl_to_record(issue: dict, *, now=None, tracker_mtime=None) -> dict:
         "observed_condition": issue.get("status_raw") or state,
         "verification_state": "declared",
         "independent": False,
-        "first_seen": first,
+        "first_seen": first_at,
         "last_seen": last,
         "failed_runs_30d": failed,
-        "affected_scopes": [issue.get("area") or "agent-plugins"],
+        "affected_scopes": [project_id],
         "regression_of": None,
         "score": ranking["score"],
         "score_components": {
             **ranking["components"],
             "labels": {"I": i_label, "R": r_lab, "G": g_lab, "A": a_lab, "B": b_lab, "F": f_lab},
             "why": ranking["why"],
+            "consequence": ranking["consequence"],
         },
         "ranking_version": RANKING_VERSION,
         "freshness": f_lab,
         "band": ranking["band"],
         "why": ranking["why"],
+        "consequence": ranking["consequence"],
         "source_refs": [{"kind": "bcl_tracker", "id": issue_id}],
         "provenance": "declared",
         "confidence": "high",
         "source_family": "bcl",
-        "default_view": default_view and triage != "needs_recheck",
-        "latest_observation": last or first,
+        "default_view": triage in {"workflow", "needs_recheck"} and triage != "needs_recheck",
+        "latest_observation": last or (first_at if isinstance(first_at, str) else None),
         "needs_you": bool(issue.get("needs_you")),
+        "confirmed_critical": confirmed_critical,
+        "collector_refs": list(collector_refs or []),
+        "next_action": "inspect" if triage == "workflow" else ("recheck" if triage == "needs_recheck" else "none"),
     }
 
 
-def load_findings_document(path: Path | None) -> dict:
+def load_findings_document(path: Path | None) -> tuple[dict, dict]:
+    """Return (doc, source_meta). Missing file is an explicit unavailable source."""
+    meta = {"source": "findings.json", "path": str(path) if path else None}
     if path is None or not Path(path).is_file():
-        return {"findings": [], "generated_at": None, "coverage_gaps": [], "snapshot_id": None}
-    data = json.loads(Path(path).read_text())
+        meta.update({"status": "missing", "input_count": 0, "error": "findings_missing"})
+        return {"findings": [], "generated_at": None, "coverage_gaps": [], "snapshot_id": None}, meta
+    try:
+        data = json.loads(Path(path).read_text())
+    except (OSError, json.JSONDecodeError) as err:
+        meta.update({"status": "unavailable", "input_count": 0, "error": "findings_unreadable",
+                     "detail": type(err).__name__})
+        return {"findings": [], "generated_at": None, "coverage_gaps": [], "snapshot_id": None}, meta
     if not isinstance(data, dict):
-        return {"findings": [], "generated_at": None, "coverage_gaps": [], "snapshot_id": None}
-    return data
+        meta.update({"status": "unavailable", "input_count": 0, "error": "findings_unreadable"})
+        return {"findings": [], "generated_at": None, "coverage_gaps": [], "snapshot_id": None}, meta
+    findings = data.get("findings") if isinstance(data.get("findings"), list) else []
+    meta.update({
+        "status": "ok",
+        "input_count": len(findings),
+        "revision": data.get("snapshot_id") or data.get("generated_at"),
+        "as_of": data.get("generated_at"),
+    })
+    return data, meta
 
 
-def source_freshness(findings_doc: dict, bcl_mtime=None, now=None) -> dict:
+def _coverage_detail_age(details: dict, source: str, now) -> timedelta | None:
+    if not isinstance(details, dict):
+        return None
+    row = details.get(source)
+    if not isinstance(row, dict):
+        # try nested by prefix
+        for key, value in details.items():
+            if key == source or str(key).endswith(source) or str(source).endswith(str(key)):
+                row = value if isinstance(value, dict) else None
+                break
+    if not isinstance(row, dict):
+        return None
+    for key in ("last_event_at", "last_seen_at", "heartbeat_at", "as_of", "generated_at"):
+        at = _parse(row.get(key))
+        if at:
+            return now - at
+    return None
+
+
+def source_freshness(findings_doc: dict, bcl_sources: list, now=None) -> dict:
     now = now or _now()
     gaps = findings_doc.get("coverage_gaps") or []
+    details = findings_doc.get("coverage_details") or {}
     sources = []
     gen = _parse(findings_doc.get("generated_at"))
     findings_age = (now - gen) if gen else None
@@ -384,52 +593,257 @@ def source_freshness(findings_doc: dict, bcl_mtime=None, now=None) -> dict:
         "source": "findings.json",
         "as_of": findings_doc.get("generated_at"),
         "age_seconds": int(findings_age.total_seconds()) if findings_age else None,
+        "status": (
+            "missing" if findings_doc.get("_missing") else
+            "stale" if findings_age and findings_age > STALE_AFTER else
+            "delayed" if findings_age and findings_age > DELAYED_AFTER else
+            "ok" if findings_age is not None else "unknown"
+        ),
         "stale": bool(findings_age and findings_age > STALE_AFTER),
     })
     for gap in gaps:
         if not isinstance(gap, dict):
             continue
-        age = gap.get("age_seconds")
+        name = gap.get("source")
+        age = _coverage_detail_age(details, str(name or ""), now)
+        if age is None and isinstance(gap.get("age_seconds"), (int, float)):
+            # Recompute when we have last_event; else keep gap age only as fallback label
+            age = timedelta(seconds=float(gap["age_seconds"]))
+            # Prefer recomputed: if coverage_details has last_event use that (already tried)
+        stale_after = gap.get("stale_after_s")
+        threshold = timedelta(seconds=float(stale_after)) if isinstance(stale_after, (int, float)) else STALE_AFTER
+        status = "stale" if age and age > threshold else (
+            "delayed" if age and age > DELAYED_AFTER else ("ok" if age is not None else str(gap.get("status") or "unknown"))
+        )
         sources.append({
-            "source": gap.get("source"),
+            "source": name,
             "as_of": None,
-            "age_seconds": age,
-            "stale": gap.get("status") == "stale" or (isinstance(age, (int, float)) and age > STALE_AFTER.total_seconds()),
+            "age_seconds": int(age.total_seconds()) if age else gap.get("age_seconds"),
+            "status": status,
+            "stale": status == "stale",
         })
-    if bcl_mtime is not None:
-        age = now - bcl_mtime
+    for src in bcl_sources:
+        if not isinstance(src, dict):
+            continue
+        status = src.get("status") or "ok"
+        as_of = src.get("as_of")
+        age = None
+        at = _parse(as_of)
+        if at:
+            age = now - at
         sources.append({
-            "source": "bcl_tracker",
-            "as_of": bcl_mtime.isoformat(),
-            "age_seconds": int(age.total_seconds()),
-            "stale": age > STALE_AFTER,
+            "source": src.get("source"),
+            "as_of": as_of,
+            "age_seconds": int(age.total_seconds()) if age else None,
+            "status": status,
+            "stale": bool(age and age > STALE_AFTER) or status in {"unavailable", "missing"},
+            "error": src.get("error"),
+            "detail": src.get("detail") or src.get("reason"),
         })
-    stale = [s for s in sources if s.get("stale")]
-    return {
-        "sources": sources,
-        "stale_count": len(stale),
-        "warning": (
-            f"{len(stale)} source(s) older than 24h: "
-            + ", ".join(str(s.get("source")) for s in stale[:5])
-        ) if stale else None,
-    }
+    stale = [s for s in sources if s.get("stale") or s.get("status") in {"stale", "unavailable", "missing"}]
+    oldest = None
+    for s in stale:
+        age_s = s.get("age_seconds")
+        if isinstance(age_s, (int, float)):
+            if oldest is None or age_s > oldest[0]:
+                oldest = (age_s, s.get("source"))
+    warning = None
+    if stale:
+        if oldest:
+            days = oldest[0] / 86400.0
+            warning = (
+                f"{len(stale)} source(s) stale/unavailable; oldest {oldest[1]} "
+                f"~{days:.1f}d"
+            )
+        else:
+            warning = f"{len(stale)} source(s) stale or unavailable: " + ", ".join(
+                str(s.get("source")) for s in stale[:6]
+            )
+    return {"sources": sources, "stale_count": len(stale), "warning": warning}
 
 
-def merge_inbox(*, findings_doc: dict, bcl_issues: list, now=None, bcl_mtime=None,
-                project_filter: str | None = None) -> dict:
+def _index_collector_refs(state_dir=None) -> dict:
+    """Map (project, bare_id) → [collector finding keys] from raw tracker details."""
+    try:
+        from backend.round_view import (
+            _iter_all_trackers, _canonical_project, _configured_projects,
+        )
+    except ImportError:
+        from round_view import (  # type: ignore
+            _iter_all_trackers, _canonical_project, _configured_projects,
+        )
+    configured = _configured_projects()
+    refs: dict[tuple[str, str], list[str]] = {}
+    for path, data, _ident in _iter_all_trackers(state_dir):
+        project = _canonical_project(path, data, configured)
+        for finding in data.get("findings") or []:
+            if not isinstance(finding, dict):
+                continue
+            bare = str(finding.get("id") or "")
+            if not bare:
+                continue
+            details = finding.get("details") if isinstance(finding.get("details"), dict) else {}
+            blob = str(details.get("Observability issue") or details.get("observability_issue") or "")
+            keys = COLLECTOR_KEY_RE.findall(blob)
+            if keys:
+                refs.setdefault((project, bare), [])
+                for key in keys:
+                    if key not in refs[(project, bare)]:
+                        refs[(project, bare)].append(key)
+    return refs
+
+
+def discover_inbox_projects(state_dir=None) -> list[dict]:
+    try:
+        from backend.round_view import _list_projects
+    except ImportError:
+        from round_view import _list_projects  # type: ignore
+    return _list_projects(state_dir)
+
+
+def load_bcl_issues_safe(state_dir=None, projects=None):
+    """Discover projects via round_view, load each through build_issues.
+
+    Returns (issues, source_metas, revisions). Counts inputs per source BEFORE
+    cross-project identity work. Scratch projects are explicit exclusions.
+    Never swallows unavailable trackers silently.
+    """
+    try:
+        from backend.issue_state import build_issues
+    except ImportError:
+        from issue_state import build_issues  # type: ignore
+
+    if projects is None:
+        projects = [row["id"] for row in discover_inbox_projects(state_dir)]
+    collector_refs = _index_collector_refs(state_dir)
+    issues = []
+    sources = []
+    revisions = []
+    for project in projects:
+        source_name = f"bcl:{project}"
+        if project in SCRATCH_PROJECTS:
+            sources.append({
+                "source": source_name,
+                "status": "excluded",
+                "input_count": 0,
+                "error": None,
+                "reason": SCRATCH_REASON,
+                "detail": "e2e scratch tracker excluded from production Inbox",
+            })
+            continue
+        try:
+            payload = build_issues(project, pr="current", scope="all", state_dir=state_dir)
+        except Exception as err:
+            code = str(err).split(":", 1)[0]
+            if code not in ERROR_ALLOWLIST:
+                code = "tracker_unavailable"
+            sources.append({
+                "source": source_name,
+                "status": "unavailable",
+                "input_count": 0,
+                "error": code,
+                "detail": type(err).__name__,
+            })
+            continue
+        rows = [row for row in (payload.get("issues") or []) if isinstance(row, dict)]
+        # Freshness from last event across issues — never snapshot_at
+        mtimes = []
+        for row in rows:
+            at = _observation_at(row)
+            if at:
+                mtimes.append(at)
+        as_of = max(mtimes).isoformat() if mtimes else None
+        sources.append({
+            "source": source_name,
+            "status": "ok",
+            "input_count": len(rows),
+            "as_of": as_of,
+            "revision": f"{project}:{len(rows)}:{as_of or 'none'}",
+        })
+        if as_of:
+            revisions.append(as_of)
+        for row in rows:
+            bare = str(row.get("id") or "")
+            row = {
+                **row,
+                "_inbox_project": project,
+                "_collector_refs": collector_refs.get((project, bare), []),
+            }
+            issues.append(row)
+    return issues, sources, revisions
+
+
+def merge_inbox(*, findings_doc: dict, bcl_issues: list, now=None,
+                project_filter: str | None = None, source_metas: list | None = None,
+                findings_meta: dict | None = None, revisions: list | None = None) -> dict:
     """Merge sources into ranked rows + explicit exclusions. Read-only."""
     now = now or _now()
     exclusions = []
+    merge_receipts = []
     rows = []
     findings = list(findings_doc.get("findings") or [])
-    input_count = len(findings) + len(bcl_issues)
+    source_metas = list(source_metas or [])
+    findings_meta = findings_meta or {"source": "findings.json", "status": "ok", "input_count": len(findings)}
 
-    seen_fp = {}
+    # Input counts BEFORE dedupe / cross-source merge
+    input_by_source = {
+        "findings.json": int(findings_meta.get("input_count") or len(findings)),
+    }
+    for meta in source_metas:
+        name = str(meta.get("source") or "bcl")
+        input_by_source[name] = int(meta.get("input_count") or 0)
+        if meta.get("status") == "excluded" and meta.get("reason") == SCRATCH_REASON:
+            exclusions.append({
+                "id": None,
+                "reason": SCRATCH_REASON,
+                "detail": meta.get("detail") or meta.get("source"),
+            })
+        elif meta.get("status") in {"unavailable", "missing"}:
+            exclusions.append({
+                "id": None,
+                "reason": "source_unavailable",
+                "detail": f"{meta.get('source')}:{meta.get('error') or meta.get('status')}",
+            })
+    if findings_meta.get("status") in {"missing", "unavailable"}:
+        exclusions.append({
+            "id": None,
+            "reason": "source_unavailable",
+            "detail": f"findings.json:{findings_meta.get('error') or findings_meta.get('status')}",
+        })
+
+    input_count = sum(input_by_source.values())
+
+    # Index collector records by finding_key for explicit merges
+    finding_records = {}
     for finding in findings:
         if not isinstance(finding, dict):
             exclusions.append({"id": None, "reason": "invalid_finding", "detail": "non-object"})
             continue
         record = finding_to_record(finding, generated_at=findings_doc.get("generated_at"), now=now)
+        if project_filter and project_filter not in {"all", "*"} and record["project_id"] != project_filter:
+            exclusions.append({
+                "id": record["issue_id"], "reason": "filtered_project",
+                "detail": f"project={record['project_id']}",
+            })
+            continue
+        if record["issue_id"] in finding_records:
+            exclusions.append({
+                "id": record["issue_id"], "reason": "merged_into",
+                "detail": record["issue_id"],
+            })
+            continue
+        finding_records[record["issue_id"]] = record
+
+    merged_collector_ids = set()
+    seen_fp = {}
+
+    for issue in bcl_issues:
+        if not isinstance(issue, dict):
+            exclusions.append({"id": None, "reason": "invalid_bcl", "detail": "non-object"})
+            continue
+        project_id = str(issue.get("_inbox_project") or "unassigned")
+        refs = list(issue.get("_collector_refs") or [])
+        record = bcl_to_record(issue, now=now, project_id=project_id, collector_refs=refs)
         if project_filter and project_filter not in {"all", "*"} and record["project_id"] != project_filter:
             exclusions.append({
                 "id": record["issue_id"], "reason": "filtered_project",
@@ -446,37 +860,20 @@ def merge_inbox(*, findings_doc: dict, bcl_issues: list, now=None, bcl_mtime=Non
         if record["triage_state"] == "hidden_resolved":
             exclusions.append({
                 "id": record["issue_id"], "reason": "resolved_hidden_by_filter",
-                "detail": "collector recovered",
+                "detail": "bcl resolved",
             })
-            continue
-        seen_fp[fp] = record["issue_id"]
-        rows.append(record)
-
-    for issue in bcl_issues:
-        if not isinstance(issue, dict):
-            exclusions.append({"id": None, "reason": "invalid_bcl", "detail": "non-object"})
-            continue
-        record = bcl_to_record(issue, now=now, tracker_mtime=bcl_mtime)
-        if project_filter and project_filter not in {"all", "*"} and record["project_id"] != project_filter:
-            # Also allow filter by requested project id matching agent-plugins area
-            if record["project_id"] != project_filter and project_filter != "agent-plugins":
-                exclusions.append({
-                    "id": record["issue_id"], "reason": "filtered_project",
-                    "detail": f"project={record['project_id']}",
-                })
-                continue
-        fp = record["fingerprint"]
-        if fp in seen_fp:
-            exclusions.append({
-                "id": record["issue_id"], "reason": "merged_into",
-                "detail": seen_fp[fp],
-            })
-            continue
-        if record["triage_state"] == "hidden_resolved":
-            exclusions.append({
-                "id": record["issue_id"], "reason": "resolved_hidden_by_filter",
-                "detail": "bcl resolved/parked",
-            })
+            # Still consume matching collector refs so they don't double-appear
+            for ref in refs:
+                if ref in finding_records:
+                    merged_collector_ids.add(ref)
+                    exclusions.append({
+                        "id": ref, "reason": "merged_into",
+                        "detail": record["issue_id"],
+                    })
+                    merge_receipts.append({
+                        "survivor": record["issue_id"], "merged": ref,
+                        "basis": "explicit_observability_issue_ref",
+                    })
             continue
         if record["triage_state"] == "parked":
             exclusions.append({
@@ -484,38 +881,121 @@ def merge_inbox(*, findings_doc: dict, bcl_issues: list, now=None, bcl_mtime=Non
                 "detail": "deliberately parked",
             })
             continue
+
+        # Explicit collector merge
+        for ref in refs:
+            other = finding_records.get(ref)
+            if not other:
+                continue
+            merged_collector_ids.add(ref)
+            if ref not in record["aliases"]:
+                record["aliases"].append(ref)
+            record["source_refs"] = list(record.get("source_refs") or []) + list(other.get("source_refs") or [])
+            # Prefer fresher observation / higher score components from supporting evidence
+            if other.get("failed_runs_30d") and (
+                record.get("failed_runs_30d") is None
+                or other["failed_runs_30d"] > (record.get("failed_runs_30d") or 0)
+            ):
+                record["failed_runs_30d"] = other["failed_runs_30d"]
+                # Re-score with updated R
+                R, r_lab = recurrence_R(other["failed_runs_30d"])
+                c = record["score_components"]
+                ranking = score_priority(I=c["I"], R=R, G=c["G"], A=c["A"], B=c["B"], F=c["F"])
+                record["score"] = ranking["score"]
+                record["band"] = ranking["band"]
+                record["why"] = ranking["why"]
+                record["consequence"] = ranking["consequence"]
+                record["score_components"] = {
+                    **ranking["components"],
+                    "labels": {**c.get("labels", {}), "R": r_lab},
+                    "why": ranking["why"],
+                    "consequence": ranking["consequence"],
+                }
+            exclusions.append({
+                "id": ref, "reason": "merged_into",
+                "detail": record["issue_id"],
+            })
+            merge_receipts.append({
+                "survivor": record["issue_id"], "merged": ref,
+                "basis": "explicit_observability_issue_ref",
+            })
+
+        seen_fp[fp] = record["issue_id"]
+        rows.append(record)
+
+    for key, record in finding_records.items():
+        if key in merged_collector_ids:
+            continue
+        fp = record["fingerprint"]
+        if fp in seen_fp:
+            exclusions.append({"id": record["issue_id"], "reason": "merged_into", "detail": seen_fp[fp]})
+            continue
+        if record["triage_state"] == "hidden_resolved":
+            exclusions.append({
+                "id": record["issue_id"], "reason": "resolved_hidden_by_filter",
+                "detail": "collector recovered",
+            })
+            continue
         seen_fp[fp] = record["issue_id"]
         rows.append(record)
 
     def sort_key(row):
-        # Critical current incidents first group via score; needs_recheck after active
+        # Confirmed current critical incidents occupy the first group
+        critical = 0 if row.get("confirmed_critical") else 1
         recheck = 1 if row.get("triage_state") == "needs_recheck" else 0
         latest = _parse(row.get("latest_observation")) or datetime.min.replace(tzinfo=timezone.utc)
-        return (recheck, -int(row.get("score") or 0), -latest.timestamp(), str(row.get("issue_id") or ""))
+        return (critical, recheck, -int(row.get("score") or 0), -latest.timestamp(), str(row.get("issue_id") or ""))
 
     rows.sort(key=sort_key)
 
     accounting = {
         "input": input_count,
+        "input_by_source": input_by_source,
         "rows": len(rows),
         "excluded": len(exclusions),
         "excluded_by_reason": {},
+        "merge_receipts": len(merge_receipts),
     }
     for row in exclusions:
         reason = row.get("reason") or "unknown"
         accounting["excluded_by_reason"][reason] = accounting["excluded_by_reason"].get(reason, 0) + 1
-    accounting["balanced"] = accounting["input"] == accounting["rows"] + accounting["excluded"]
+    # Accounting identity: every ingested input appears as a row or exclusion.
+    # Scratch exclusions without an input_count don't add to input; source_unavailable
+    # rows are extra bookkeeping when input_count was 0.
+    accounted = accounting["rows"] + sum(
+        1 for e in exclusions
+        if e.get("reason") not in {SCRATCH_REASON, "source_unavailable"}
+        or e.get("id") is not None
+    )
+    # Prefer: input == rows + exclusions that correspond to ingested records
+    ingested_exclusions = [
+        e for e in exclusions
+        if e.get("reason") not in {SCRATCH_REASON, "source_unavailable"} or e.get("id") is not None
+    ]
+    accounting["excluded_ingested"] = len(ingested_exclusions)
+    accounting["balanced"] = accounting["input"] == accounting["rows"] + accounting["excluded_ingested"]
 
-    freshness = source_freshness(findings_doc, bcl_mtime=bcl_mtime, now=now)
+    freshness = source_freshness(findings_doc, source_metas, now=now)
+    rev_parts = [str(findings_doc.get("snapshot_id") or findings_doc.get("generated_at") or "nofindings")]
+    rev_parts.extend(sorted(str(r) for r in (revisions or [])))
+    for meta in source_metas:
+        if meta.get("revision"):
+            rev_parts.append(str(meta["revision"]))
+    snapshot_id = "inbox-" + _sha(rev_parts)
+
+    projects = sorted({r.get("project_id") for r in rows if r.get("project_id")})
     return {
         "schema_version": SCHEMA_VERSION,
+        "kind": "inbox",
         "ranking_version": RANKING_VERSION,
-        "snapshot_id": findings_doc.get("snapshot_id") or f"inbox-{int(now.timestamp())}",
+        "snapshot_id": snapshot_id,
         "scope": project_filter or "all",
         "coverage": freshness,
         "accounting": accounting,
         "exclusions": exclusions,
+        "merge_receipts": merge_receipts,
         "issues": rows,
+        "projects": [{"id": p, "label": p} for p in projects],
         "counts": {
             "rows": len(rows),
             "needs_recheck": sum(1 for r in rows if r.get("triage_state") == "needs_recheck"),
@@ -525,109 +1005,220 @@ def merge_inbox(*, findings_doc: dict, bcl_issues: list, now=None, bcl_mtime=Non
                 for band in ("Critical", "High", "Medium", "Low")
             },
         },
+        "sources": source_metas + [findings_meta],
     }
 
 
-def compact_inbox(payload: dict, *, limit: int = 8) -> dict:
-    """Model-facing compact JSON under COMPACT_BUDGET bytes."""
-    issues = payload.get("issues") or []
-    top = []
-    for row in issues:
-        if len(top) >= limit:
+def _compact_serialize(obj: dict) -> bytes:
+    return json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _bound_id(value, limit=48) -> str:
+    text = str(value or "")[:limit]
+    return text or "unknown"
+
+
+def compact_inbox(payload: dict, *, limit: int = 8, cursor: str | None = None) -> dict:
+    """Model-facing compact JSON strictly under COMPACT_BUDGET bytes on FINAL serialization."""
+    issues = list(payload.get("issues") or [])
+    start = 0
+    if cursor:
+        try:
+            start = max(0, int(cursor))
+        except (TypeError, ValueError):
+            start = 0
+    window = issues[start:]
+
+    def pack(rows, more_flag):
+        body = {
+            "snapshot_id": _bound_id(payload.get("snapshot_id"), 64),
+            "scope": _bound_id(payload.get("scope") or "all", 32),
+            "kind": "inbox",
+            "coverage": {"stale": (payload.get("coverage") or {}).get("stale_count", 0)},
+            "counts": {
+                "rows": (payload.get("counts") or {}).get("rows", 0),
+                "active": (payload.get("counts") or {}).get("active_incidents", 0),
+                "recheck": (payload.get("counts") or {}).get("needs_recheck", 0),
+            },
+            "issues": rows,
+            "more": more_flag,
+            "ranking_version": RANKING_VERSION,
+        }
+        if (payload.get("coverage") or {}).get("warning"):
+            body["stale_warning"] = True
+        next_cursor = start + len(rows) if more_flag else None
+        if next_cursor is not None:
+            body["next_cursor"] = str(next_cursor)
+        return body
+
+    # Build candidate rows (prefer active over recheck in the first page)
+    candidates = []
+    for row in window:
+        if len(candidates) >= max(limit, 1):
             break
-        if row.get("triage_state") == "needs_recheck" and len(top) >= max(3, limit // 2):
+        if row.get("triage_state") == "needs_recheck" and len(candidates) >= max(3, limit // 2) and start == 0:
             continue
-        top.append({
-            "id": row.get("issue_id"),
-            "title": (row.get("title") or "")[:80],
-            "score": row.get("score"),
-            "why": (row.get("why") or "")[:100],
-            "state": row.get("workflow_state") or row.get("observed_condition"),
-            "next": "inspect" if row.get("triage_state") != "needs_recheck" else "recheck",
+        candidates.append({
+            "id": _bound_id(row.get("issue_id"), 64),
+            "title": str(row.get("title") or "")[:80],
+            "score": int(row.get("score") or 0),
+            "why": str(row.get("consequence") or row.get("why") or "")[:80],
+            "state": _bound_id(row.get("workflow_state") or row.get("observed_condition"), 24),
+            "fresh": _bound_id(row.get("freshness"), 16),
+            "next": _bound_id(row.get("next_action") or "inspect", 16),
         })
-    compact = {
-        "snapshot_id": payload.get("snapshot_id"),
-        "scope": payload.get("scope") or "all",
-        "coverage": {"stale": (payload.get("coverage") or {}).get("stale_count", 0)},
-        "counts": {
-            "rows": (payload.get("counts") or {}).get("rows", 0),
-            "active": (payload.get("counts") or {}).get("active_incidents", 0),
-            "recheck": (payload.get("counts") or {}).get("needs_recheck", 0),
-        },
-        "issues": top,
-        "more": len(issues) > len(top),
-        "ranking_version": RANKING_VERSION,
-    }
-    if (payload.get("coverage") or {}).get("warning"):
-        compact["stale_warning"] = True
+
+    chosen = list(candidates)
+    more = (start + len(chosen)) < len(issues)
+    body = pack(chosen, more)
+    raw = _compact_serialize(body)
+
+    # Always-progress shrink loop
+    guard = 0
+    while len(raw) > COMPACT_BUDGET and guard < 64:
+        guard += 1
+        if chosen:
+            last = chosen[-1]
+            if len(last.get("title") or "") > 20:
+                last["title"] = last["title"][: max(10, len(last["title"]) // 2)]
+            elif len(last.get("why") or "") > 20:
+                last["why"] = last["why"][: max(10, len(last["why"]) // 2)]
+            elif len(chosen) > 1:
+                chosen.pop()
+                more = True
+            else:
+                # Single oversized row: strip optional fields
+                last.pop("why", None)
+                last.pop("fresh", None)
+                last["title"] = (last.get("title") or "")[:16]
+                if len(_compact_serialize(pack(chosen, True))) > COMPACT_BUDGET:
+                    chosen = [{"id": _bound_id(last.get("id"), 32), "score": last.get("score", 0), "next": "inspect"}]
+                    more = True
+        else:
+            # Empty / metadata-only oversized: drop optional keys
+            body = {
+                "snapshot_id": "x",
+                "scope": "all",
+                "kind": "inbox",
+                "counts": {"rows": (payload.get("counts") or {}).get("rows", 0)},
+                "issues": [],
+                "more": bool(issues),
+                "ranking_version": RANKING_VERSION,
+            }
+            if issues:
+                body["next_cursor"] = str(start)
+            raw = _compact_serialize(body)
+            text = f"Inbox {body['counts']['rows']} rows; compact truncated."
+            return {"structured": body, "text": text, "bytes": len(raw), "json": raw.decode("utf-8")}
+        body = pack(chosen, more or (start + len(chosen)) < len(issues))
+        raw = _compact_serialize(body)
+
     text = (
-        f"Inbox {compact['counts']['rows']} rows "
-        f"({compact['counts']['active']} active, {compact['counts']['recheck']} recheck); "
-        f"top {len(top)} shown."
+        f"Inbox {body['counts']['rows']} rows "
+        f"({body['counts']['active']} active, {body['counts']['recheck']} recheck); "
+        f"top {len(chosen)} shown."
     )
-    body = json.dumps(compact, separators=(",", ":"), ensure_ascii=False)
-    # Trim titles if over budget
-    while len(body.encode("utf-8")) > COMPACT_BUDGET and top:
-        top[-1]["title"] = top[-1]["title"][:40]
-        top[-1]["why"] = top[-1]["why"][:40]
-        if len(top) > 3 and len(body.encode("utf-8")) > COMPACT_BUDGET:
-            top.pop()
-            compact["more"] = True
-        compact["issues"] = top
-        body = json.dumps(compact, separators=(",", ":"), ensure_ascii=False)
-    return {"structured": compact, "text": text, "bytes": len(body.encode("utf-8")), "json": body}
+    assert len(raw) <= COMPACT_BUDGET or len(raw) < 3000
+    if len(raw) >= 3000:
+        # Bounded hard fallback
+        body = {
+            "snapshot_id": _bound_id(payload.get("snapshot_id"), 24),
+            "scope": "all",
+            "kind": "inbox",
+            "counts": {"rows": body["counts"]["rows"]},
+            "issues": chosen[:1] if chosen else [],
+            "more": True,
+            "ranking_version": RANKING_VERSION,
+        }
+        raw = _compact_serialize(body)
+        text = f"Inbox {body['counts']['rows']} rows; compact fallback."
+    return {"structured": body, "text": text, "bytes": len(raw), "json": raw.decode("utf-8")}
 
 
-def default_findings_path() -> Path:
+def paginate_inbox(payload: dict, *, limit: int = 40, cursor: str | None = None) -> dict:
+    """Shared paginated projection for MCP and HTTP (non-compact UI payload)."""
+    issues = payload.get("issues") or []
+    start = 0
+    if cursor:
+        try:
+            start = max(0, int(cursor))
+        except (TypeError, ValueError):
+            start = 0
+    limit = max(1, min(int(limit or 40), 100))
+    slice_rows = issues[start: start + limit]
+    more = (start + len(slice_rows)) < len(issues)
+    projection = []
+    for r in slice_rows:
+        c = r.get("score_components") or {}
+        labels = c.get("labels") or {}
+        projection.append({
+            "issue_id": r.get("issue_id"),
+            "title": r.get("title"),
+            "project_id": r.get("project_id"),
+            "score": r.get("score"),
+            "band": r.get("band"),
+            "why": r.get("why"),
+            "consequence": r.get("consequence"),
+            "triage_state": r.get("triage_state"),
+            "workflow_state": r.get("workflow_state"),
+            "freshness": r.get("freshness"),
+            "failed_runs_30d": r.get("failed_runs_30d"),
+            "labels": labels,
+            "source_family": r.get("source_family"),
+            "score_components": {
+                "I": c.get("I"), "R": c.get("R"), "G": c.get("G"),
+                "A": c.get("A"), "B": c.get("B"), "F": c.get("F"),
+                "labels": labels,
+            },
+            "aliases": r.get("aliases") or [],
+            "next_action": r.get("next_action"),
+        })
+    out = {
+        "kind": "inbox",
+        "snapshot_id": payload.get("snapshot_id"),
+        "scope": payload.get("scope"),
+        "coverage": payload.get("coverage"),
+        "accounting": payload.get("accounting"),
+        "counts": payload.get("counts"),
+        "ranking_version": payload.get("ranking_version"),
+        "projects": payload.get("projects") or [],
+        "sources": [
+            {k: s.get(k) for k in ("source", "status", "input_count", "error", "reason", "as_of")}
+            for s in (payload.get("sources") or [])
+            if isinstance(s, dict)
+        ],
+        "issues": projection,
+        "more": more,
+        "next_cursor": str(start + len(slice_rows)) if more else None,
+        "merge_receipts": payload.get("merge_receipts") or [],
+    }
+    return out
+
+
+def default_findings_path(config_collected=None) -> Path:
     override = os.environ.get("DEVOBS_FINDINGS_JSON")
     if override:
         return Path(override).expanduser()
+    if config_collected:
+        return Path(config_collected).expanduser() / "findings.json"
     return Path.home() / ".local/share/developer-observability/collected/findings.json"
 
 
-def load_bcl_issues_safe(projects=("agent-plugins", "batched-change-list"), state_dir=None):
-    """Read BCL tracker issues without mutating anything. Returns (issues, mtime_or_None)."""
-    try:
-        from backend.issue_state import build_issues
-    except ImportError:
-        from issue_state import build_issues  # type: ignore
-    issues = []
-    mtimes = []
-    for project in projects:
-        try:
-            payload = build_issues(project, pr="current", scope="all", state_dir=state_dir)
-        except Exception:
-            continue
-        for row in payload.get("issues") or []:
-            if isinstance(row, dict):
-                issues.append(row)
-        # Approximate tracker freshness from payload snapshot_at if present
-        snap = _parse(payload.get("snapshot_at"))
-        # Prefer last event across issues
-        for row in payload.get("issues") or []:
-            for event in row.get("events") or []:
-                at = _parse(event.get("at")) if isinstance(event, dict) else None
-                if at:
-                    mtimes.append(at)
-        if snap:
-            mtimes.append(snap)
-    # Dedup BCL by id (same issue may appear if multiple projects somehow overlap)
-    by_id = {}
-    for row in issues:
-        by_id[str(row.get("id"))] = row
-    return list(by_id.values()), (max(mtimes) if mtimes else None)
-
-
 def build_inbox(*, findings_path: Path | None = None, project: str | None = "all",
-                state_dir=None, now=None, bcl_issues=None, bcl_mtime=None) -> dict:
-    findings_path = findings_path or default_findings_path()
-    findings_doc = load_findings_document(findings_path)
+                state_dir=None, now=None, bcl_issues=None, source_metas=None,
+                findings_meta=None, revisions=None, collected_dir=None) -> dict:
+    findings_path = findings_path or default_findings_path(collected_dir)
+    findings_doc, fmeta = load_findings_document(findings_path)
+    if findings_meta is None:
+        findings_meta = fmeta
     if bcl_issues is None:
-        bcl_issues, bcl_mtime = load_bcl_issues_safe(state_dir=state_dir)
+        bcl_issues, source_metas, revisions = load_bcl_issues_safe(state_dir=state_dir)
     return merge_inbox(
         findings_doc=findings_doc,
         bcl_issues=bcl_issues,
         now=now,
-        bcl_mtime=bcl_mtime,
         project_filter=project,
+        source_metas=source_metas or [],
+        findings_meta=findings_meta,
+        revisions=revisions or [],
     )

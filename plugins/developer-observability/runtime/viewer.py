@@ -170,42 +170,32 @@ def inbox_payload(query):
     if str(ROOT / 'runtime') not in __import__('sys').path:
         __import__('sys').path.insert(0, str(ROOT / 'runtime'))
     from backend import unified_issues
+    import server as server_module
     value = lambda key, default=None: query.get(key, [default])[0]
     project = value('project', 'all') or 'all'
     compact = str(value('compact', '0')).lower() in {'1', 'true', 'yes'}
+    cursor = value('cursor')
     limit = value('limit', '40')
     try:
         limit = int(limit)
     except (TypeError, ValueError):
         limit = 40
-    payload = unified_issues.build_inbox(project=project)
+    collected = server_module.collected_dir(server_module.load_config())
+    payload = unified_issues.build_inbox(project=project, collected_dir=collected)
     if compact:
-        packed = unified_issues.compact_inbox(payload, limit=max(1, min(limit, 20)))
-        return packed['structured']
-    return {
-        'snapshot_id': payload.get('snapshot_id'),
-        'scope': payload.get('scope'),
-        'coverage': payload.get('coverage'),
-        'accounting': payload.get('accounting'),
-        'counts': payload.get('counts'),
-        'ranking_version': payload.get('ranking_version'),
-        'issues': [
-            {
-                'issue_id': r.get('issue_id'),
-                'title': r.get('title'),
-                'project_id': r.get('project_id'),
-                'score': r.get('score'),
-                'band': r.get('band'),
-                'why': r.get('why'),
-                'triage_state': r.get('triage_state'),
-                'workflow_state': r.get('workflow_state'),
-                'freshness': r.get('freshness'),
-                'source_family': r.get('source_family'),
-                'score_components': r.get('score_components'),
-            }
-            for r in (payload.get('issues') or [])[: max(1, min(limit, 200))]
-        ],
-    }
+        packed = unified_issues.compact_inbox(
+            payload, limit=max(1, min(limit, 20)), cursor=cursor,
+        )
+        structured = packed['structured']
+        # Final HTTP serialization must stay strictly under 3000 bytes
+        raw = __import__('json').dumps(structured, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+        if len(raw) >= 3000:
+            packed = unified_issues.compact_inbox(payload, limit=3, cursor=cursor)
+            structured = packed['structured']
+        return structured
+    return unified_issues.paginate_inbox(
+        payload, limit=max(1, min(limit, 100)), cursor=cursor,
+    )
 
 
 def tool_payload(name, arguments):

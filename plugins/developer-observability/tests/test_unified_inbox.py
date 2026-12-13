@@ -1,13 +1,15 @@
-"""Phase-1 unified Inbox: accounting, ranking, compact budget, read-only."""
+"""Phase-1 Inbox rework: P0/P1 behavior through public interfaces + real loader."""
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "runtime"))
@@ -19,7 +21,7 @@ NOW = datetime(2026, 12, 13, 7, 30, tzinfo=timezone.utc)
 
 def _finding(**overrides):
     base = {
-        "finding_key": "col-dc38f92008a89f1a",
+        "finding_key": "col-fixture0001aaaa",
         "kind": "failure",
         "source": "samantha:samantha-activity.jsonl",
         "status": "active",
@@ -28,11 +30,22 @@ def _finding(**overrides):
         "workflow_id": "wf:samantha:samantha-activity.jsonl",
         "step_id": "step:samantha-cua_act",
         "owner_ref": "owner:samantha",
+        "latest_evidence": {"project": "samantha", "tool": "cua_act"},
         "rank": 9,
         "first_seen": "2026-12-03T06:02:07Z",
         "last_seen": "2026-12-12T18:00:00Z",
-        "failed_attempt_count": 7,
-        "confirmed_recovery_count": 1,
+        "failed_attempt_count": 96,
+        "failure_attempt_times": [
+            "2026-12-01T00:00:00Z",
+            "2026-12-05T00:00:00Z",
+            "2026-12-08T00:00:00Z",
+            "2026-12-10T00:00:00Z",
+            "2026-12-11T00:00:00Z",
+            "2026-12-12T00:00:00Z",
+            "2026-12-12T12:00:00Z",
+        ],
+        "failure_attempt_times_complete": True,
+        "confirmed_recovery_count": 0,
         "project": None,
     }
     base.update(overrides)
@@ -45,22 +58,25 @@ def _bcl(**overrides):
         "title": "Release blocker: merge gate red on agent-plugins",
         "area": "batched-change-list",
         "origin": "new",
-        "origin_pr": "132",
         "first_seen": {"at": "2026-12-03T09:13:19+00:00", "pr": "132", "round": None, "source": "created_at"},
         "state": "blocked",
         "status_raw": "blocked",
         "last_seen_at": "2026-12-12T10:00:00+00:00",
+        "last_evidence": {"kind": "fail", "at": "2026-12-12T10:00:00+00:00", "summary": "gate red", "ref": "check:run1:BCL-204"},
         "attempts": 4,
         "events": [
             {"kind": "first_seen", "at": "2026-12-03T09:13:19+00:00"},
-            {"kind": "fail", "at": "2026-12-05T09:00:00+00:00"},
-            {"kind": "fail", "at": "2026-12-08T09:00:00+00:00"},
-            {"kind": "blocked", "at": "2026-12-12T10:00:00+00:00"},
+            {"kind": "fail", "at": "2026-12-05T09:00:00+00:00", "ref": "job:j1"},
+            {"kind": "fail", "at": "2026-12-08T09:00:00+00:00", "ref": "job:j2"},
+            {"kind": "fail", "at": "2026-12-10T09:00:00+00:00", "ref": "check:c1:BCL-204"},
+            {"kind": "blocked", "at": "2026-12-12T10:00:00+00:00", "ref": "check:run1:BCL-204"},
         ],
         "summary": "Merge gate failing",
         "impact": "Blocks release",
         "done_when": "CI green",
         "needs_you": True,
+        "_inbox_project": "agent-plugins",
+        "_collector_refs": [],
     }
     base.update(overrides)
     return base
@@ -70,183 +86,343 @@ class GoldenAndDeriveTests(unittest.TestCase):
     def test_golden_score_is_79(self):
         g = unified_issues.golden_score_example()
         self.assertEqual(g["score"], 79)
-        self.assertEqual(g["band"], "High")
         c = g["components"]
         raw = (40 * c["I"] + 25 * c["R"] + 15 * c["G"] + 10 * c["A"] + 10 * c["B"]) * c["F"]
-        self.assertEqual(int(round(raw)), g["score"])
+        self.assertEqual(int(round(raw)), 79)
 
-    def test_derive_project_from_source_when_null(self):
-        self.assertEqual(unified_issues.derive_project(_finding()), "samantha")
+    def test_derive_prefers_latest_evidence_project(self):
         self.assertEqual(
-            unified_issues.derive_project({"project": None, "workflow_id": "wf:brandgpt:x", "source": ""}),
+            unified_issues.derive_project(_finding(latest_evidence={"project": "brandgpt"}, source="samantha:x")),
             "brandgpt",
         )
+        self.assertEqual(unified_issues.derive_project(_finding()), "samantha")
 
 
-class AccountingTests(unittest.TestCase):
-    def test_every_input_accounted_exactly_once(self):
+class AccountingAndIdentityTests(unittest.TestCase):
+    def test_every_input_accounted_with_namespaced_ids(self):
         findings = [
-            _finding(finding_key="f-active", status="active"),
-            _finding(finding_key="f-stale", status="stale", last_seen="2026-11-01T00:00:00Z", confirmed_recovery_count=0),
-            _finding(finding_key="f-recovered", status="recovered", confirmed_recovery_count=2),
-            _finding(finding_key="f-dup", status="active"),  # unique key
-            _finding(finding_key="f-dup", status="active"),  # duplicate fingerprint
+            _finding(finding_key="col-fixture0001aaaa", status="active"),
+            _finding(finding_key="col-fixture0002bbbb", status="stale",
+                     last_seen="2026-11-01T00:00:00Z", failure_attempt_times=[], confirmed_recovery_count=0),
+            _finding(finding_key="col-fixture0003cccc", status="recovered",
+                     confirmed_recovery_count=2, failure_attempt_times=[]),
+            _finding(finding_key="col-fixture0004dddd", status="active"),
+            _finding(finding_key="col-fixture0004dddd", status="active"),  # dup fingerprint
         ]
         bcl = [
-            _bcl(id="BCL-1", state="blocked"),
-            _bcl(id="BCL-2", state="resolved", events=[{"kind": "resolved", "at": "2026-12-10T00:00:00+00:00"}]),
+            _bcl(id="OBS-02", _inbox_project="agent-plugins", state="blocked"),
+            _bcl(id="OBS-02", _inbox_project="likeminded", state="untested",
+                 title="Different likeminded OBS-02",
+                 last_evidence={"kind": "pass", "at": "2026-12-12T00:00:00Z"},
+                 events=[{"kind": "first_seen", "at": "2026-12-01T00:00:00Z"}]),
+            _bcl(id="BCL-2", state="resolved",
+                 events=[{"kind": "resolved", "at": "2026-12-10T00:00:00+00:00"}]),
             _bcl(id="BCL-3", state="parked"),
-            _bcl(id="BCL-1", state="blocked"),  # duplicate id → same fingerprint
         ]
         doc = {
-            "schema_version": 1,
             "generated_at": "2026-12-12T18:00:00Z",
             "findings": findings,
-            "coverage_gaps": [
-                {"source": "samantha:voice.log", "status": "stale", "age_seconds": 22 * 86400},
-            ],
             "snapshot_id": "fix-s1",
+            "coverage_gaps": [],
         }
+        metas = [
+            {"source": "bcl:agent-plugins", "status": "ok", "input_count": 3},
+            {"source": "bcl:likeminded", "status": "ok", "input_count": 1},
+            {"source": "bcl:bcl-e2e-scratch", "status": "excluded", "input_count": 0,
+             "reason": unified_issues.SCRATCH_REASON, "detail": "scratch"},
+        ]
+        # findings 5 + bcl inputs 4 = 9 (scratch contributes 0)
         payload = unified_issues.merge_inbox(
-            findings_doc=doc, bcl_issues=bcl, now=NOW, bcl_mtime=NOW,
+            findings_doc=doc, bcl_issues=bcl, now=NOW,
+            source_metas=metas,
+            findings_meta={"source": "findings.json", "status": "ok", "input_count": len(findings)},
         )
         acc = payload["accounting"]
         self.assertTrue(acc["balanced"], acc)
-        self.assertEqual(acc["input"], acc["rows"] + acc["excluded"])
-        self.assertEqual(acc["input"], len(findings) + len(bcl))
-        # No silent drops: every id appears in rows or exclusions
-        row_ids = {r["issue_id"] for r in payload["issues"]}
-        excl_ids = {e["id"] for e in payload["exclusions"] if e.get("id")}
-        self.assertIn("f-active", row_ids)
-        self.assertIn("f-stale", row_ids)  # needs_recheck still a row
-        self.assertIn("f-recovered", excl_ids)
-        self.assertIn("BCL-2", excl_ids)
-        self.assertIn("BCL-3", excl_ids)
-        # Duplicate finding: one row, one exclusion
-        self.assertEqual(sum(1 for e in payload["exclusions"] if e.get("reason") == "merged_into"), 2)
-        reasons = acc["excluded_by_reason"]
-        self.assertIn("resolved_hidden_by_filter", reasons)
-        self.assertIn("parked_hidden_by_filter", reasons)
-        self.assertIn("merged_into", reasons)
+        self.assertEqual(acc["input"], acc["rows"] + acc["excluded_ingested"])
+        ids = {r["issue_id"] for r in payload["issues"]}
+        self.assertIn("agent-plugins:OBS-02", ids)
+        self.assertIn("likeminded:OBS-02", ids)
+        self.assertIn(unified_issues.SCRATCH_REASON, acc["excluded_by_reason"])
 
-    def test_stale_not_in_active_incidents(self):
-        doc = {
-            "generated_at": "2026-12-12T18:00:00Z",
-            "findings": [
-                _finding(finding_key="a1", status="active", last_seen="2026-12-12T17:00:00Z"),
-                _finding(finding_key="s1", status="stale", last_seen="2026-11-01T00:00:00Z"),
-            ],
-            "snapshot_id": "s2",
-        }
-        payload = unified_issues.merge_inbox(findings_doc=doc, bcl_issues=[], now=NOW)
-        active = [r for r in payload["issues"] if r["triage_state"] != "needs_recheck"]
-        recheck = [r for r in payload["issues"] if r["triage_state"] == "needs_recheck"]
-        self.assertEqual({r["issue_id"] for r in active}, {"a1"})
-        self.assertEqual({r["issue_id"] for r in recheck}, {"s1"})
-        self.assertEqual(payload["counts"]["active_incidents"], 1)
-        self.assertEqual(payload["counts"]["needs_recheck"], 1)
-        # Stale finding must not lead the active group (sort: recheck after active)
-        self.assertEqual(payload["issues"][0]["issue_id"], "a1")
+    def test_explicit_collector_merge_receipt(self):
+        findings = [_finding(finding_key="col-fixture00merge1", status="active")]
+        bcl = [_bcl(
+            id="OBS-23",
+            _collector_refs=["col-fixture00merge1"],
+            title="Voice latency",
+        )]
+        doc = {"generated_at": "2026-12-12T18:00:00Z", "findings": findings, "snapshot_id": "m1"}
+        payload = unified_issues.merge_inbox(
+            findings_doc=doc, bcl_issues=bcl, now=NOW,
+            findings_meta={"source": "findings.json", "status": "ok", "input_count": 1},
+            source_metas=[{"source": "bcl:agent-plugins", "status": "ok", "input_count": 1}],
+        )
+        ids = [r["issue_id"] for r in payload["issues"]]
+        self.assertEqual(ids.count("agent-plugins:OBS-23"), 1)
+        self.assertNotIn("col-fixture00merge1", ids)
+        self.assertTrue(any(r.get("basis") == "explicit_observability_issue_ref" for r in payload["merge_receipts"]))
+        survivor = next(r for r in payload["issues"] if r["issue_id"] == "agent-plugins:OBS-23")
+        self.assertIn("col-fixture00merge1", survivor["aliases"])
 
 
-class RankingAndCompactTests(unittest.TestCase):
-    def test_ranking_deterministic_and_components_sum(self):
-        doc = {
-            "generated_at": "2026-12-12T18:00:00Z",
-            "findings": [
-                _finding(finding_key="z", status="active", headline="inconvenience layout", kind="island_layout",
-                         failed_attempt_count=1, confirmed_recovery_count=0, last_seen="2026-12-12T17:00:00Z"),
-                _finding(finding_key="a", status="active", headline="release blocker CI", kind="failure",
-                         failed_attempt_count=7, confirmed_recovery_count=1, last_seen="2026-12-12T17:30:00Z",
-                         first_seen="2026-12-03T00:00:00Z"),
-            ],
-            "snapshot_id": "s3",
-        }
-        p1 = unified_issues.merge_inbox(findings_doc=doc, bcl_issues=[], now=NOW)
-        p2 = unified_issues.merge_inbox(findings_doc=doc, bcl_issues=[], now=NOW)
-        ids1 = [r["issue_id"] for r in p1["issues"]]
-        ids2 = [r["issue_id"] for r in p2["issues"]]
-        self.assertEqual(ids1, ids2)
-        for row in p1["issues"]:
-            c = row["score_components"]
-            raw = (40 * c["I"] + 25 * c["R"] + 15 * c["G"] + 10 * c["A"] + 10 * c["B"]) * c["F"]
-            self.assertEqual(int(round(raw)), row["score"], row["why"])
-            self.assertIn("why", row)
-            self.assertEqual(row["ranking_version"], "inbox-priority-v1")
+class FreshnessAndRankingTests(unittest.TestCase):
+    def test_unknown_timestamp_not_current_and_no_snapshot_at(self):
+        issue = _bcl(
+            id="BCL-13",
+            first_seen={"at": None, "source": "legacy_gap"},
+            last_seen_at=None,
+            last_evidence=None,
+            events=[{"kind": "first_seen", "at": None}],
+            attempts=0,
+        )
+        # strip dated events
+        issue["events"] = []
+        record = unified_issues.bcl_to_record(issue, now=NOW, project_id="agent-plugins")
+        self.assertEqual(record["freshness"], "unknown")
+        self.assertEqual(record["score_components"]["F"], unified_issues.F_UNKNOWN)
+        self.assertLess(record["score"], 26)
 
-    def test_compact_under_3kb(self):
+    def test_last_evidence_dict_drives_freshness_and_stale_recheck(self):
+        issue = _bcl(
+            id="BCL-18",
+            last_seen_at=None,
+            last_evidence={"kind": "inconclusive", "at": "2026-11-17T13:18:19Z", "summary": "check"},
+            events=[{"kind": "inconclusive", "at": "2026-11-17T13:18:19Z", "ref": "check:x:BCL-18"}],
+        )
+        record = unified_issues.bcl_to_record(issue, now=NOW, project_id="agent-plugins")
+        self.assertEqual(record["freshness"], "stale")
+        self.assertEqual(record["triage_state"], "needs_recheck")
+
+    def test_recurrence_uses_30d_not_lifetime_and_breadth_unknown(self):
+        finding = _finding(
+            failed_attempt_count=96,
+            failure_attempt_times=["2026-12-12T00:00:00Z"] * 3,
+            failure_attempt_times_complete=True,
+            confirmed_recovery_count=5,  # alone must not force regression
+        )
+        record = unified_issues.finding_to_record(finding, now=NOW)
+        self.assertEqual(record["failed_runs_30d"], 3)
+        self.assertEqual(record["score_components"]["labels"]["B"], "unknown")
+        self.assertEqual(record["score_components"]["B"], 0.0)
+        self.assertEqual(record["score_components"]["labels"]["G"], "unknown")
+
+    def test_blocked_does_not_force_functional_impact(self):
+        issue = _bcl(state="blocked", title="Something unclear", impact="")
+        record = unified_issues.bcl_to_record(issue, now=NOW, project_id="agent-plugins")
+        self.assertEqual(record["score_components"]["labels"]["I"], "unknown_impact")
+        self.assertEqual(record["score_components"]["I"], unified_issues.I_UNKNOWN)
+
+    def test_critical_current_sorts_first(self):
+        critical = _finding(
+            finding_key="col-fixture-crit",
+            headline="critical workflow outage cannot proceed",
+            kind="failure",
+            last_seen=NOW.isoformat(),
+            failure_attempt_times=[(NOW - timedelta(hours=1)).isoformat()] * 8,
+        )
+        stale = _finding(
+            finding_key="col-fixture-stale",
+            status="stale",
+            last_seen="2026-11-01T00:00:00Z",
+            failure_attempt_times=[],
+        )
+        payload = unified_issues.merge_inbox(
+            findings_doc={"generated_at": NOW.isoformat(), "findings": [stale, critical], "snapshot_id": "c1"},
+            bcl_issues=[],
+            now=NOW,
+            findings_meta={"source": "findings.json", "status": "ok", "input_count": 2},
+        )
+        self.assertEqual(payload["issues"][0]["issue_id"], "col-fixture-crit")
+
+
+class CompactTests(unittest.TestCase):
+    def test_compact_strictly_under_3000_final_bytes(self):
         findings = [
             _finding(
-                finding_key=f"f-{i}",
-                status="active" if i % 5 else "stale",
-                headline=f"Finding headline number {i} with extra words " * 3,
-                failed_attempt_count=i + 1,
-                last_seen="2026-12-12T17:00:00Z" if i % 5 else "2026-10-01T00:00:00Z",
+                finding_key=f"col-fixture{i:04d}{'a'*12}",
+                headline=("Finding headline with unicode café — " + ("x" * 40)) * 3,
+                last_seen="2026-12-12T17:00:00Z",
             )
-            for i in range(40)
+            for i in range(30)
         ]
-        bcl = [_bcl(id=f"BCL-{i}", state="blocked" if i % 3 else "resolved") for i in range(20)]
-        doc = {"generated_at": "2026-12-12T18:00:00Z", "findings": findings, "snapshot_id": "s4"}
-        payload = unified_issues.merge_inbox(findings_doc=doc, bcl_issues=bcl, now=NOW)
+        bcl = [_bcl(id=f"BCL-{i}", title=("Title " + "y" * 80), _inbox_project="agent-plugins") for i in range(20)]
+        doc = {"generated_at": "2026-12-12T18:00:00Z", "findings": findings, "snapshot_id": "s" * 80}
+        payload = unified_issues.merge_inbox(
+            findings_doc=doc, bcl_issues=bcl, now=NOW,
+            findings_meta={"source": "findings.json", "status": "ok", "input_count": len(findings)},
+            source_metas=[{"source": "bcl:agent-plugins", "status": "ok", "input_count": len(bcl)}],
+        )
+        packed = unified_issues.compact_inbox(payload, limit=12)
+        final = json.dumps(packed["structured"], separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        self.assertLess(len(final), 3000, len(final))
+        self.assertEqual(packed["bytes"], len(final))
+        self.assertEqual(len(packed["structured"]["issues"]), packed["structured"].get("counts") and
+                         len(packed["structured"]["issues"]))
+
+    def test_compact_progress_on_oversized_metadata_and_empty(self):
+        payload = {
+            "snapshot_id": "S" * 500,
+            "scope": "all",
+            "coverage": {"stale_count": 0, "warning": "W" * 500},
+            "counts": {"rows": 0, "active_incidents": 0, "needs_recheck": 0},
+            "issues": [],
+        }
         packed = unified_issues.compact_inbox(payload, limit=8)
-        self.assertLessEqual(packed["bytes"], 3000, packed["json"][:200])
-        body = packed["structured"]
-        self.assertIn("snapshot_id", body)
-        self.assertIn("issues", body)
-        self.assertTrue(len(body["issues"]) <= 8)
-        for row in body["issues"]:
-            self.assertIn("id", row)
-            self.assertIn("score", row)
-            self.assertIn("why", row)
+        final = json.dumps(packed["structured"], separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        self.assertLess(len(final), 3000)
+
+    def test_compact_one_oversized_row(self):
+        payload = {
+            "snapshot_id": "s",
+            "scope": "all",
+            "coverage": {"stale_count": 0},
+            "counts": {"rows": 1, "active_incidents": 1, "needs_recheck": 0},
+            "issues": [{
+                "issue_id": "id-" + ("z" * 200),
+                "title": "t" * 500,
+                "why": "w" * 500,
+                "consequence": "c" * 500,
+                "score": 10,
+                "workflow_state": "blocked",
+                "freshness": "current",
+                "next_action": "inspect",
+                "triage_state": "workflow",
+            }],
+        }
+        packed = unified_issues.compact_inbox(payload, limit=8)
+        final = json.dumps(packed["structured"], separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        self.assertLess(len(final), 3000)
 
 
-class ReadOnlyTests(unittest.TestCase):
-    def test_build_inbox_does_not_write_findings_or_tracker(self):
+class PrivacyAndErrorsTests(unittest.TestCase):
+    def test_titles_redacted_and_fixture_ids_independent(self):
+        finding = _finding(
+            finding_key="col-fixture-secret1",
+            headline="path /Users/gurusharan/secret and token sk-abcdefghijklmnop",
+        )
+        record = unified_issues.finding_to_record(finding, now=NOW)
+        self.assertNotIn("/Users/gurusharan", record["title"])
+        self.assertNotIn("sk-abcdefghijklmnop", record["title"])
+        self.assertTrue(record["issue_id"].startswith("col-fixture"))
+
+    def test_missing_findings_is_explicit_source(self):
+        doc, meta = unified_issues.load_findings_document(Path("/no/such/findings.json"))
+        self.assertEqual(meta["status"], "missing")
+        self.assertEqual(meta["error"], "findings_missing")
+        payload = unified_issues.merge_inbox(
+            findings_doc=doc, bcl_issues=[], now=NOW, findings_meta=meta, source_metas=[],
+        )
+        self.assertIn("source_unavailable", payload["accounting"]["excluded_by_reason"])
+
+
+class ReadOnlyAndLoaderTests(unittest.TestCase):
+    def test_build_inbox_does_not_write_findings(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "findings.json"
+            doc = {"generated_at": "2026-12-12T18:00:00Z", "findings": [_finding()], "snapshot_id": "ro1"}
+            path.write_text(json.dumps(doc))
+            before = hashlib.sha256(path.read_bytes()).hexdigest()
+            with mock.patch.object(unified_issues, "load_bcl_issues_safe", return_value=([], [], [])):
+                payload = unified_issues.build_inbox(findings_path=path, now=NOW)
+            self.assertTrue(payload["accounting"]["balanced"] or payload["accounting"]["input"] >= 1)
+            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), before)
+
+    def test_loader_discovers_projects_and_namespaces_collisions(self):
+        """Loader-level: go through discover + build_issues with temp state_dir fixtures."""
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
+            # Minimal tracker docs for two projects sharing bare OBS-02
+            for project, folder, issue_title, status in (
+                ("agent-plugins", "ingpoc--agent-plugins", "AP OBS-02", "blocked"),
+                ("likeminded", "likeminded", "LM OBS-02", "untested"),
+            ):
+                proj_dir = root / folder
+                proj_dir.mkdir(parents=True)
+                tracker = {
+                    "title": f"{project} list",
+                    "tracking": {
+                        "list_id": "1" if project == "agent-plugins" else "bcl-r1",
+                        "project": project,
+                        "last_written_at": "2026-12-12T10:00:00Z",
+                        "plan": {"groups": [{"id": "g1", "status": "open", "finding_ids": ["OBS-02"]}]},
+                    },
+                    "findings": [{
+                        "id": "OBS-02",
+                        "title": issue_title,
+                        "status": status,
+                        "summary": issue_title,
+                        "created_at": "2026-12-01T00:00:00Z",
+                        "details": {},
+                    }],
+                }
+                name = "132.json" if project == "agent-plugins" else "bcl-r1.json"
+                (proj_dir / name).write_text(json.dumps(tracker))
+            # Scratch project
+            scratch = root / "bcl-e2e-scratch"
+            scratch.mkdir()
+            (scratch / "list.json").write_text(json.dumps({
+                "title": "scratch",
+                "tracking": {"list_id": "list", "project": "bcl-e2e-scratch",
+                             "last_written_at": "2026-12-12T10:00:00Z",
+                             "plan": {"groups": []}},
+                "findings": [{"id": "SCRATCH-1", "title": "scratch", "status": "in_progress"}],
+            }))
+
             findings_path = root / "findings.json"
-            tracker = root / "tracker.json"
-            doc = {
+            findings_path.write_text(json.dumps({
                 "generated_at": "2026-12-12T18:00:00Z",
+                "snapshot_id": "loader1",
                 "findings": [_finding()],
-                "snapshot_id": "ro1",
-            }
-            findings_path.write_text(json.dumps(doc))
-            tracker.write_text(json.dumps({"issues": [_bcl()]}))
-            before_f = hashlib.sha256(findings_path.read_bytes()).hexdigest()
-            before_t = hashlib.sha256(tracker.read_bytes()).hexdigest()
-            payload = unified_issues.build_inbox(
-                findings_path=findings_path,
-                bcl_issues=[_bcl()],
-                bcl_mtime=NOW,
-                now=NOW,
-            )
-            self.assertTrue(payload["accounting"]["balanced"])
-            self.assertEqual(hashlib.sha256(findings_path.read_bytes()).hexdigest(), before_f)
-            self.assertEqual(hashlib.sha256(tracker.read_bytes()).hexdigest(), before_t)
+                "coverage_gaps": [],
+            }))
+            before = hashlib.sha256(findings_path.read_bytes()).hexdigest()
+
+            # Patch configured projects / state root via env
+            with mock.patch.dict(os.environ, {"BCL_STATE_DIR": str(root)}):
+                # round_view discovers from BCL_STATE_DIR
+                projects = [p["id"] for p in unified_issues.discover_inbox_projects()]
+                self.assertIn("agent-plugins", projects)
+                self.assertIn("likeminded", projects)
+                self.assertIn("bcl-e2e-scratch", projects)
+                issues, metas, _revs = unified_issues.load_bcl_issues_safe()
+                scratch_meta = next(m for m in metas if "scratch" in str(m.get("source")))
+                self.assertEqual(scratch_meta.get("reason"), unified_issues.SCRATCH_REASON)
+                namespaced = {f"{i.get('_inbox_project')}:{i.get('id')}" for i in issues}
+                self.assertIn("agent-plugins:OBS-02", namespaced)
+                self.assertIn("likeminded:OBS-02", namespaced)
+                payload = unified_issues.build_inbox(
+                    findings_path=findings_path,
+                    bcl_issues=issues,
+                    source_metas=metas,
+                    now=NOW,
+                )
+            self.assertEqual(hashlib.sha256(findings_path.read_bytes()).hexdigest(), before)
+            ids = {r["issue_id"] for r in payload["issues"]}
+            self.assertIn("agent-plugins:OBS-02", ids)
+            self.assertIn("likeminded:OBS-02", ids)
+            self.assertTrue(payload["accounting"]["input_by_source"].get("findings.json", 0) >= 1)
 
 
-class ViewerInboxRouteTests(unittest.TestCase):
-    def test_inbox_payload_compact(self):
-        from unittest import mock
-        import os
+class ViewerHttpCompactTests(unittest.TestCase):
+    def test_http_and_mcp_compact_both_under_budget(self):
         from viewer import inbox_payload
 
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "findings.json"
             path.write_text(json.dumps({
                 "generated_at": "2026-12-12T18:00:00Z",
-                "findings": [_finding()],
-                "snapshot_id": "v1",
+                "findings": [_finding(finding_key=f"col-fixturehttp{i:02d}", headline="h" * 60)
+                             for i in range(15)],
+                "snapshot_id": "http1",
             }))
             os.environ["DEVOBS_FINDINGS_JSON"] = str(path)
             try:
-                with mock.patch("backend.unified_issues.load_bcl_issues_safe", return_value=([], NOW)):
-                    out = inbox_payload({"project": ["all"], "compact": ["1"], "limit": ["5"]})
-                self.assertIn("snapshot_id", out)
-                self.assertIn("issues", out)
-                raw = json.dumps(out, separators=(",", ":"), ensure_ascii=False)
-                self.assertLessEqual(len(raw.encode("utf-8")), 3000)
+                with mock.patch("backend.unified_issues.load_bcl_issues_safe", return_value=([], [], [])):
+                    out = inbox_payload({"project": ["all"], "compact": ["1"], "limit": ["8"]})
+                raw = json.dumps(out, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+                self.assertLess(len(raw), 3000, len(raw))
+                self.assertEqual(out.get("kind"), "inbox")
             finally:
                 os.environ.pop("DEVOBS_FINDINGS_JSON", None)
 

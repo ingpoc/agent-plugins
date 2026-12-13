@@ -148,11 +148,23 @@ main{max-width:880px;margin:0 auto;padding:0 32px 72px}
 body.inbox-mode .inbox-hide{display:none}
 .seg[aria-pressed=true]{background:var(--ink);color:#fff;border-color:var(--ink)}
 .inbox-warn{margin:8px 22px 0;padding:10px 14px;border:1px solid var(--line);color:var(--mute);font-size:1rem}
-.inbox-row{display:grid;grid-template-columns:56px 1fr auto;gap:10px 14px;padding:12px 22px;border-bottom:1px solid var(--line);align-items:start}
+.inbox-row{display:grid;grid-template-columns:56px minmax(0,1fr) auto;gap:10px 14px;padding:12px 22px;border-bottom:1px solid var(--line);align-items:start}
+.inbox-row:focus,.inbox-row:hover{background:#f4f5f4}
 .inbox-row .score{font-variant-numeric:tabular-nums;font-weight:600;font-size:1.125rem}
-.inbox-row .why{color:var(--mute);font-size:1rem;grid-column:2/-1}
-.inbox-row .meta{color:var(--faint);font-size:1rem;white-space:nowrap}
+.inbox-row .inbox-main{min-width:0}
+.inbox-row .title{font-weight:600;overflow-wrap:anywhere}
+.inbox-row .consequence{color:var(--mute);margin-top:2px;overflow-wrap:anywhere}
+.inbox-row .why{color:var(--mute);font-size:1rem;overflow-wrap:anywhere}
+.inbox-row .meta{color:var(--faint);font-size:1rem;overflow-wrap:anywhere}
 .inbox-band{display:inline-block;min-width:4.5rem;font-size:1rem;color:var(--mute)}
+.why-details{margin-top:6px}
+.why-details summary{cursor:pointer;color:var(--mute);font-size:1rem}
+.inbox-more{padding:16px 22px}
+.inbox-more button{font:inherit;padding:8px 14px;border:1px solid var(--line);background:#fff;border-radius:8px;cursor:pointer}
+@media(max-width:600px){
+.inbox-row{grid-template-columns:48px minmax(0,1fr);grid-template-rows:auto auto}
+.inbox-row .mono{grid-column:1/-1}
+}
 </style></head>
 <body><!--DEVOBS_VIEWER-->
 <nav class="scope"><div class="wrap">

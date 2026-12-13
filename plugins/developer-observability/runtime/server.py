@@ -140,51 +140,52 @@ def observability_sessions(project_id: str, session_ref: str | None = None,
 
 @server.tool(annotations=READ)
 @track
-def observability_inbox(project: str = 'all', limit: int = 8, compact: bool = True) -> CallToolResult:
-    """Global read-only Inbox merging BCL tracker issues and collector findings, ranked by inbox-priority-v1. Default compact JSON stays under 3 KB. Automatic findings stay in triage and do not enter BCL. Does not write trackers or findings.json."""
+def observability_inbox(project: str = 'all', limit: int = 8, compact: bool = True,
+                        cursor: str | None = None) -> CallToolResult:
+    """Global read-only Inbox merging BCL tracker issues and collector findings, ranked by inbox-priority-v1.
+
+    Default compact JSON is strictly under 3 KB on the final serialized body. Automatic findings stay in triage
+    and do not enter BCL. Does not write trackers or findings.json. Resource: ui://developer-observability/inbox
+    (same ranked projection as GET /api/inbox)."""
     from backend import unified_issues
     try:
-        payload = unified_issues.build_inbox(project=project or 'all')
+        collected = collected_dir(load_config())
+        payload = unified_issues.build_inbox(
+            project=project or 'all',
+            collected_dir=collected,
+        )
         if compact:
-            packed = unified_issues.compact_inbox(payload, limit=max(1, min(int(limit or 8), 20)))
+            packed = unified_issues.compact_inbox(
+                payload, limit=max(1, min(int(limit or 8), 20)), cursor=cursor,
+            )
             structured = packed['structured']
             text = packed['text']
+            # Prove final serialization stays under budget
+            raw = json.dumps(structured, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+            if len(raw) >= 3000:
+                packed = unified_issues.compact_inbox(payload, limit=3, cursor=cursor)
+                structured, text = packed['structured'], packed['text']
             return CallToolResult(
                 content=[TextContent(type='text', text=text)],
                 structuredContent=structured,
             )
-        # Full payload for UI; still omit heavy exclusion detail beyond counts when huge
-        slim = {
-            'snapshot_id': payload.get('snapshot_id'),
-            'scope': payload.get('scope'),
-            'coverage': payload.get('coverage'),
-            'accounting': payload.get('accounting'),
-            'counts': payload.get('counts'),
-            'ranking_version': payload.get('ranking_version'),
-            'issues': [
-                {
-                    'issue_id': r.get('issue_id'),
-                    'title': r.get('title'),
-                    'project_id': r.get('project_id'),
-                    'score': r.get('score'),
-                    'band': r.get('band'),
-                    'why': r.get('why'),
-                    'triage_state': r.get('triage_state'),
-                    'workflow_state': r.get('workflow_state'),
-                    'freshness': r.get('freshness'),
-                    'source_family': r.get('source_family'),
-                    'score_components': r.get('score_components'),
-                }
-                for r in (payload.get('issues') or [])
-            ],
-        }
+        slim = unified_issues.paginate_inbox(
+            payload, limit=max(1, min(int(limit or 40), 100)), cursor=cursor,
+        )
         return CallToolResult(
-            content=[TextContent(type='text', text=json.dumps({'snapshot_id': slim['snapshot_id'], 'rows': slim['counts']['rows']}))],
+            content=[TextContent(type='text', text=json.dumps({
+                'snapshot_id': slim.get('snapshot_id'),
+                'rows': (slim.get('counts') or {}).get('rows'),
+                'kind': 'inbox',
+            }, separators=(',', ':')))],
             structuredContent=slim,
         )
     except Exception as error:
+        from backend.unified_issues import ERROR_ALLOWLIST
         code = str(error).split(':', 1)[0]
-        payload = {'error': code, 'next_step': 'Check findings.json and BCL trackers; Inbox is read-only.'}
+        if code not in ERROR_ALLOWLIST:
+            code = 'inbox_unavailable'
+        payload = {'error': code, 'kind': 'inbox', 'next_step': 'Check findings.json and BCL trackers; Inbox is read-only.'}
         return CallToolResult(isError=True, content=[TextContent(type='text', text=json.dumps(payload))],
                               structuredContent=payload)
 
