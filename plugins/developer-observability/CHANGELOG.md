@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.50
+
+- Inbox rebuild PR 2: global reconcile + pure ranking through `build_inbox`, owners-list indexing, hashed-job trail load, producer coverage through ingest, disposition audit; deleted `finding_to_record`/`bcl_to_record` scoring adapters.
+
 ## 0.1.49
 
 - Inbox root-cause rebuild PR 1: typed canonical ingest (`inbox_domain` / `inbox_ingest` / `inbox_authority`), hashed BCL job ownership, write-chronology rollover, distinct collector coverage failure classes (`missing` / `skipped` / `io_error`), corpus harness and production-path boundary lint. Closures without positive verification stay Needs recheck ("Closed — verification missing").

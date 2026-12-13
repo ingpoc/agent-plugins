@@ -57,6 +57,9 @@ ALLOWED_MODULES = {
     "inbox_ingest",
     "inbox_authority",
     "inbox_domain",
+    "inbox_reconcile",
+    "inbox_ranking",
+    "unified_issues",
     "inbox_prod_helpers",
     "inbox_corpus",
 }

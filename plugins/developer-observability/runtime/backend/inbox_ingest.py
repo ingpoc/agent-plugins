@@ -244,6 +244,111 @@ def _collector_refs(finding: dict) -> list[str]:
     return refs
 
 
+_FAIL_OUTCOMES = frozenset({"fail", "error", "failed", "tool_error", "failure"})
+_PASS_OUTCOMES = frozenset({"recovered", "ok", "pass", "success", "passed"})
+
+
+def _collector_impact(finding: dict) -> Known[str] | Unknown:
+    category = str(
+        finding.get("impact_category") or finding.get("declared_impact_category") or ""
+    ).strip().lower()
+    if category:
+        return known(category, "declared")
+    kind = str(finding.get("kind") or "").lower()
+    kind_map = {
+        "failure": "functional_failure",
+        "storage": "measurable_degradation",
+        "latency_hotspot": "measurable_degradation",
+        "turn_latency": "measurable_degradation",
+        "redundancy": "measurable_degradation",
+        "island_layout": "inconvenience",
+    }
+    if kind in kind_map:
+        return known(kind_map[kind], "derived_high")
+    return unknown(UnknownReason.ABSENT)
+
+
+def _collector_evidence(
+    finding: dict, *, project: ProjectId, locator: str,
+) -> tuple[tuple[EvidenceEvent, ...], frozenset[tuple[ProjectId, str]], Known[int] | Unknown]:
+    """Normalize producer timeline / execution_evidence into typed events."""
+    events: list[EvidenceEvent] = []
+    rows: list[dict] = []
+    exec_ev = finding.get("execution_evidence")
+    if isinstance(exec_ev, list):
+        rows.extend(r for r in exec_ev if isinstance(r, dict))
+    timeline = finding.get("event_timeline")
+    if isinstance(timeline, list):
+        rows.extend(r for r in timeline if isinstance(r, dict))
+    attempts = finding.get("failure_attempt_times")
+    if isinstance(attempts, list) and not rows:
+        for i, at_raw in enumerate(attempts):
+            rows.append({"outcome": "failure", "at": at_raw, "run_id": f"attempt-{i}"})
+    seen_run: set[str] = set()
+    for i, row in enumerate(rows):
+        outcome_raw = str(row.get("outcome") or row.get("kind") or "").lower()
+        if outcome_raw in _FAIL_OUTCOMES:
+            outcome = Outcome.FAILED
+        elif outcome_raw in _PASS_OUTCOMES:
+            outcome = Outcome.PASSED
+        elif outcome_raw in {"threshold", "storage_threshold"}:
+            outcome = Outcome.THRESHOLD
+        elif outcome_raw in {"unknown", ""}:
+            outcome = Outcome.UNKNOWN
+        else:
+            outcome = Outcome.OBSERVED
+        at = authority.parse_instant(
+            row.get("event_at") or row.get("at") or row.get("timestamp") or row.get("observed_at")
+        )
+        run_raw = row.get("run_id") or row.get("run_ref") or (row.get("safe_evidence") or {}).get("run_ref")
+        if isinstance(run_raw, str) and run_raw.strip():
+            run_id: Known[RunId] | Unknown = known(RunId(run_raw.strip()), "observed")
+            if run_raw.strip() in seen_run and outcome == Outcome.FAILED:
+                continue  # run_id dedupe at ingest boundary for mirrors
+            if outcome == Outcome.FAILED:
+                seen_run.add(run_raw.strip())
+        else:
+            run_id = unknown(UnknownReason.ABSENT)
+        events.append(EvidenceEvent(
+            evidence_id=EvidenceId(f"{locator}:ev:{i}"),
+            run_id=run_id,
+            observed_at=known(at, "observed") if at else unknown(UnknownReason.ABSENT),
+            scope=Scope(
+                project=project,
+                workflow=known(str(row["workflow_id"]), "observed") if row.get("workflow_id") else unknown(),
+                check=known(str(row["check_id"]), "observed") if row.get("check_id") else unknown(),
+                step=known(str(row["step_id"]), "observed") if row.get("step_id") else unknown(),
+            ),
+            outcome=outcome,
+            source=Source.COLLECTOR,
+            provenance=(Provenance(
+                source=Source.COLLECTOR,
+                document_revision="findings",
+                record_locator=f"{locator}:ev:{i}",
+                method="observed",
+            ),),
+        ))
+    pairs: set[tuple[ProjectId, str]] = set()
+    for scope in finding.get("affected_scopes") or finding.get("breadth_scopes") or []:
+        if isinstance(scope, str) and scope.strip():
+            pairs.add((project, scope.strip()))
+        elif isinstance(scope, dict):
+            harness = scope.get("harness") or scope.get("name") or scope.get("id")
+            if harness:
+                pairs.add((project, str(harness)))
+    breadth: Known[int] | Unknown
+    if pairs:
+        breadth = known(len(pairs), "observed")
+    elif finding.get("breadth_combos") is not None:
+        try:
+            breadth = known(int(finding.get("breadth_combos")), "declared")
+        except (TypeError, ValueError):
+            breadth = unknown(UnknownReason.INVALID)
+    else:
+        breadth = unknown(UnknownReason.ABSENT)
+    return tuple(events), frozenset(pairs), breadth
+
+
 def discover_tracker_paths(state_dir: Path) -> list[Path]:
     root = Path(state_dir)
     if not root.is_dir():
@@ -258,15 +363,23 @@ def discover_tracker_paths(state_dir: Path) -> list[Path]:
     return paths
 
 
+_TRAIL_EVENT_NAMES = frozenset({
+    "issue_failed_first", "root_cause_identified", "fix_verified",
+})
+
+
 def load_jobs_for_hashes(
     state_dir: Path,
     path_hashes: set[str],
-) -> dict[str, list[dict]]:
-    """Read each matching events.jsonl once; key by path hash."""
+) -> tuple[dict[str, list[dict]], dict[str, list[dict]]]:
+    """Read each matching hashed-job events.jsonl once.
+
+    Returns (jobs_by_hash, trail_events_by_hash). Trail rows live in the same
+    hashed job folders on Mini — never require a second independent scan.
+    """
     root = Path(state_dir)
-    out: dict[str, list[dict]] = {}
-    # BCL stores jobs under <state>/<sha256>/events.jsonl OR next to trackers
-    # Observed Mini layout: events under project folder events.jsonl; hashed dirs for jobs
+    jobs: dict[str, list[dict]] = {}
+    trails: dict[str, list[dict]] = {}
     for hash_dir in sorted(root.iterdir()) if root.is_dir() else []:
         if not hash_dir.is_dir():
             continue
@@ -279,7 +392,8 @@ def load_jobs_for_hashes(
         if not events_path.is_file():
             continue
         _record_read(events_path)
-        rows = []
+        folded: dict[str, dict] = {}
+        trail_rows: list[dict] = []
         try:
             for line in events_path.read_text(encoding="utf-8").splitlines():
                 line = line.strip()
@@ -289,13 +403,28 @@ def load_jobs_for_hashes(
                     row = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(row, dict):
-                    row = {**row, "_job_dir": name, "tracker_hash": name}
-                    rows.append(row)
+                if not isinstance(row, dict):
+                    continue
+                tagged = {**row, "_job_dir": name, "tracker_hash": name}
+                if tagged.get("event") in _TRAIL_EVENT_NAMES:
+                    trail_rows.append(tagged)
+                    continue
+                job_id = tagged.get("job_id")
+                if not job_id:
+                    continue
+                # Fold start+finish like round_view._fold_jobs so model survives.
+                folded[str(job_id)] = {**folded.get(str(job_id), {}), **tagged}
         except OSError:
             continue
-        out[name] = rows
-    return out
+        job_rows: list[dict] = []
+        for item in folded.values():
+            if item.get("event") == "start" and "finished_at" not in item:
+                item = {**item, "event": "incomplete"}
+            job_rows.append(item)
+        jobs[name] = job_rows
+        if trail_rows:
+            trails[name] = trail_rows
+    return jobs, trails
 
 
 def _classify_coverage(stats: dict, source: str, now: datetime) -> CoverageHealth:
@@ -345,6 +474,7 @@ def load_inventory(paths: SourcePaths, *, now: datetime | None = None) -> Invent
         now = now.replace(tzinfo=timezone.utc)
     inv = Inventory(now=now, owner_map=authority.configured_owner_map(paths.config_path))
     state_dir = Path(paths.state_dir)
+    path_hash_cache: dict[Path, str] = {}
     doc_disp: list[tuple[str, str]] = []
     issue_disp: list[tuple[str, str]] = []
     evidence_disp: list[tuple[str, str]] = []
@@ -469,7 +599,12 @@ def load_inventory(paths: SourcePaths, *, now: datetime | None = None) -> Invent
             finding_ids.add(fid)
             valid_issue_count += 1
             issue_disp.append((loc, "accepted"))
-            revision = authority.build_tracker_revision(path, data, project=owner)
+            # path_hash once per tracker document (D2) — never once per finding
+            if path not in path_hash_cache:
+                path_hash_cache[path] = authority.tracker_path_hash(path)
+            revision = authority.build_tracker_revision(
+                path, data, project=owner, path_hash=path_hash_cache[path],
+            )
             closure = _closure_for(finding)
             identity = IssueIdentity(project=owner, family="tracker", key=fid)
             events: list[EvidenceEvent] = []
@@ -546,20 +681,28 @@ def load_inventory(paths: SourcePaths, *, now: datetime | None = None) -> Invent
             record_count=len(finding_ids),
         ))
         accepted_paths.append(path)
+        if path not in path_hash_cache:
+            path_hash_cache[path] = authority.tracker_path_hash(path)
         nodes.append(authority.RolloverNode(
-            revision=authority.build_tracker_revision(path, data, project=owner),
+            revision=authority.build_tracker_revision(
+                path, data, project=owner, path_hash=path_hash_cache[path],
+            ),
             finding_ids=frozenset(finding_ids),
             path=path,
         ))
 
     inv.tracker_nodes = nodes
-    inv.path_hash_index = authority.build_path_hash_index(accepted_paths)
-    inv.jobs_by_hash = load_jobs_for_hashes(state_dir, set(inv.path_hash_index))
-
-    # Also read per-project events.jsonl once (trail) — keyed by folder, not bare ID
+    inv.path_hash_index = {path_hash_cache[p]: p for p in accepted_paths if p in path_hash_cache}
+    jobs_by_hash, trail_by_hash = load_jobs_for_hashes(state_dir, set(inv.path_hash_index))
+    inv.jobs_by_hash = jobs_by_hash
+    inv.trail_events_by_hash = dict(trail_by_hash)
+    # Also fold project-folder events.jsonl once into the same hash keys (single-read).
     for folder in sorted({path.parent for path in accepted_paths}):
         events_path = folder / "events.jsonl"
         if not events_path.is_file():
+            continue
+        # Skip if this path was already opened as a hashed job dir read
+        if str(events_path.resolve()) in _READ_LOG:
             continue
         _record_read(events_path)
         rows = []
@@ -572,15 +715,14 @@ def load_inventory(paths: SourcePaths, *, now: datetime | None = None) -> Invent
                     row = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(row, dict):
+                if isinstance(row, dict) and row.get("event") in _TRAIL_EVENT_NAMES:
                     rows.append(row)
         except OSError:
             inv.coverage_complete = False
             continue
-        # Index by each accepted tracker hash in this folder
         for path in accepted_paths:
             if path.parent == folder:
-                inv.trail_events_by_hash.setdefault(authority.tracker_path_hash(path), []).extend(rows)
+                inv.trail_events_by_hash.setdefault(path_hash_cache[path], []).extend(rows)
 
     # Collector findings
     findings_path = paths.findings_path
@@ -662,6 +804,10 @@ def load_inventory(paths: SourcePaths, *, now: datetime | None = None) -> Invent
                     mapped = inv.owner_map.get(str(project)) or inv.owner_map.get(str(project).lower())
                     project = ProjectId(mapped) if mapped else UNASSIGNED
                 identity = IssueIdentity(project=project, family="collector", key=str(key))
+                events, pairs, breadth = _collector_evidence(finding, project=project, locator=loc)
+                for e_i, _ in enumerate(events):
+                    evidence_disp.append((f"{loc}/ev[{e_i}]", "accepted"))
+                impact = _collector_impact(finding)
                 inv.issues.append(CanonicalIssue(
                     identity=identity,
                     aliases=frozenset(),
@@ -669,13 +815,13 @@ def load_inventory(paths: SourcePaths, *, now: datetime | None = None) -> Invent
                     workflow_state=str(finding.get("status") or "active"),
                     closure=Closure.from_declaration(Declaration.OPEN),
                     evidence=EvidenceSet(
-                        events=(),
+                        events=events,
                         first_seen=_first_seen(finding),
-                        affected_pairs=frozenset(),
-                        breadth_count=unknown(UnknownReason.ABSENT),
+                        affected_pairs=pairs,
+                        breadth_count=breadth,
                         complete_failure_history=bool(finding.get("failure_attempt_times_complete")),
                     ),
-                    impact_category=unknown(UnknownReason.ABSENT),
+                    impact_category=impact,
                     provenance=(Provenance(
                         source=Source.COLLECTOR,
                         document_revision=_revision_of(findings_path, data),
