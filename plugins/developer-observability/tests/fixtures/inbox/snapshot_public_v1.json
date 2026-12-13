@@ -1,0 +1,155 @@
+{
+  "schema_version": "inbox-snapshot/v1",
+  "kind": "inbox_page",
+  "format": "full",
+  "snapshot_id": "snap_demo_7c3a1e9b2f0d4a86",
+  "scope_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "band": "Critical",
+  "bcl_available": true,
+  "projects": ["agent-plugins", "likeminded", "sample-alpha"],
+  "hero": {
+    "id": "iss_alpha_new_01",
+    "title": "Collector coverage gap on sample-alpha",
+    "cause": "heartbeat missing after cadence window",
+    "impact": "release_blocker",
+    "last_seen": "2026-12-13T08:15:00.000000Z",
+    "primary_action": "Recheck coverage source",
+    "score": 84,
+    "band": "Critical",
+    "state": "Active",
+    "flag": "New",
+    "project": "sample-alpha",
+    "next_action": "Recheck coverage source",
+    "cause_parts": {
+      "signature": "cov-gap-heartbeat",
+      "check": "coverage.stale",
+      "count": 3,
+      "diff": "+2 sources"
+    },
+    "bcl": {
+      "round": "R12",
+      "phase": "fix",
+      "pr": 171,
+      "chips": ["lane:coverage"],
+      "source": "tracker"
+    }
+  },
+  "counts": {
+    "new": { "value": 2, "delta": 1 },
+    "regressions": { "value": 1, "delta": 1 },
+    "needs_decision": { "value": 1, "delta": 0 }
+  },
+  "rows": [
+    {
+      "id": "iss_plugins_reg_02",
+      "rank": 2,
+      "title": "Origin CI step failed after verified pass",
+      "project": "agent-plugins",
+      "score": 71,
+      "band": "High",
+      "state": "Needs recheck",
+      "flag": "Regressed",
+      "last_seen": "2026-12-13T07:40:00.000000Z",
+      "next_action": "Compare last pass scope",
+      "cause_parts": {
+        "signature": "ci-step-fail",
+        "check": "origin-ci.check",
+        "count": 5,
+        "diff": "pass→fail"
+      },
+      "bcl": {
+        "round": "R12",
+        "phase": "verify",
+        "pr": 170,
+        "chips": ["lane:ci"],
+        "source": "tracker"
+      }
+    },
+    {
+      "id": "iss_like_decision_03",
+      "rank": 3,
+      "title": "Parked finding needs owner decision",
+      "project": "likeminded",
+      "score": 42,
+      "band": "Medium",
+      "state": "Needs decision",
+      "flag": null,
+      "last_seen": "2026-12-12T18:00:00.000000Z",
+      "next_action": "Decide keep or close",
+      "cause_parts": {
+        "signature": "-",
+        "check": "-",
+        "count": 0,
+        "diff": "-"
+      },
+      "bcl": null
+    },
+    {
+      "id": "iss_plugins_verify_04",
+      "rank": 4,
+      "title": "Fix candidate awaiting verification run",
+      "project": "agent-plugins",
+      "score": 38,
+      "band": "Medium",
+      "state": "Verifying",
+      "flag": "New",
+      "last_seen": "2026-12-13T06:05:00.000000Z",
+      "next_action": "Wait for verification",
+      "cause_parts": {
+        "signature": "verify-pending",
+        "check": "verification_run",
+        "count": 1,
+        "diff": "-"
+      },
+      "bcl": {
+        "round": "R11",
+        "phase": "verify",
+        "pr": null,
+        "chips": [],
+        "source": "collector"
+      }
+    },
+    {
+      "id": "iss_alpha_resolved_05",
+      "rank": 5,
+      "title": "Prior storage threshold observation closed",
+      "project": "sample-alpha",
+      "score": 12,
+      "band": "Low",
+      "state": "Resolved",
+      "flag": null,
+      "last_seen": "2026-12-11T12:00:00.000000Z",
+      "next_action": "-",
+      "cause_parts": {
+        "signature": "storage-threshold",
+        "check": "retention",
+        "count": 1,
+        "diff": "-"
+      },
+      "bcl": null
+    }
+  ],
+  "timeline": [
+    { "day": "2026-12-07", "count": 1 },
+    { "day": "2026-12-08", "count": 0 },
+    { "day": "2026-12-09", "count": 2 },
+    { "day": "2026-12-10", "count": 1 },
+    { "day": "2026-12-11", "count": 3 },
+    { "day": "2026-12-12", "count": 2 },
+    { "day": "2026-12-13", "count": 4 }
+  ],
+  "coverage": {
+    "stale": true,
+    "sources": [
+      { "source": "sample-alpha:logs", "status": "stale" },
+      { "source": "agent-plugins:origin-ci", "status": "collected" }
+    ]
+  },
+  "paging": {
+    "cursor": "cursor_demo_offset_4",
+    "next_offset": 4,
+    "limit": 20,
+    "has_more": false,
+    "returned": 4
+  }
+}
