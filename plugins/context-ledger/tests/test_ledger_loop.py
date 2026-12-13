@@ -176,12 +176,12 @@ class GateTests(LedgerLoopBase):
 
 
 class HelpfulGateTests(LedgerLoopBase):
-    def test_outcome_without_helpful_fails(self) -> None:
+    def test_outcome_without_helpful_is_allowed(self) -> None:
         d = self.decision()
         self.start([d])
         self.applied(d, [d])
         self.outcome(d, helpful=None)
-        self.assert_fail(self.run_loop("close", self.task), "without helpful true|false")
+        self.assert_pass(self.run_loop("close", self.task), 1)
 
     def test_not_helped_success_needs_a_linked_fix(self) -> None:
         d = self.decision("old reviewer path")
@@ -303,24 +303,25 @@ class ABLogTests(LedgerLoopBase):
         self.assertNotIn('"arm": "off"', r.stdout)
         self.assertFalse(log.exists(), "invalid scope must not be logged as a successful off-arm lookup")
 
-    def test_off_day_find_skips_lookup_and_close_logs_arm_off(self) -> None:
+    def test_former_off_day_still_runs_find(self) -> None:
         off = {"LEDGER_AB_DATE": "2026-10-18"}
         r = self.run_loop("find", self.task, "--bot", "efficient", "--query", "kite holdings", env=off)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(json.loads(r.stdout)["arm"], "off")
+        body = json.loads(r.stdout)
+        self.assertIn("matches", body)
+        self.assertNotEqual(body.get("arm"), "off")
         r = self.run_loop("close", self.task, "--guru-correction", "Guru re-stated the Kite rule", env=off)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("lookup done", r.stdout)
         row = self.rows()[-1]
-        self.assertEqual((row["arm"], row["date"], row["actor"], row["gated"], row["find_ran"], row["hits"]),
-                         ("off", "2026-10-18", "efficient", True, False, 0))
+        self.assertEqual((row["arm"], row["date"], row["actor"], row["gated"], row["find_ran"]),
+                         ("none", "2026-10-18", "efficient", True, True))
         self.assertEqual(row["guru_correction"], "Guru re-stated the Kite rule")
 
-    def test_off_day_close_without_start_passes(self) -> None:
+    def test_former_off_day_close_without_start_fails(self) -> None:
         r = self.run_loop("close", self.task, "--bot", "jev", env={"LEDGER_AB_DATE": "2026-10-20"})
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("lookup off", r.stdout)
-        self.assertEqual((self.rows()[-1]["arm"], self.rows()[-1]["actor"]), ("off", "jev"))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("lookup off", r.stdout)
 
     def test_on_day_row_counts_hits_helpful_tokens_and_writes(self) -> None:
         on = {"LEDGER_AB_DATE": "2026-10-19"}
@@ -338,7 +339,7 @@ class ABLogTests(LedgerLoopBase):
         self.assertEqual(r.returncode, 0, r.stderr)
         row = self.rows()[-1]
         self.assertEqual((row["arm"], row["find_ran"], row["hits"], row["helpful"], row["misled"], row["writes"],
-                          row["fail_open"]), ("on", True, 1, 1, 0, 1, False))
+                          row["fail_open"]), ("none", True, 1, 1, 0, 1, False))
         self.assertGreater(row["tokens_est"], 0)
         self.assertEqual((row["trusted_applied"], row["trusted_helpful"]), (0, 0))
         self.assertTrue(row["repeat_of"].startswith(d))

@@ -53,7 +53,7 @@ PY
   exit 0
 fi
 if [ -z "${CONTEXT_LEDGER_MCP_TOKEN:-}" ]; then
-  printf '%s\n' '{"ok":false,"error":{"code":"LEDGER_UNBOUND","retryable":false,"message":"no binding and CONTEXT_LEDGER_MCP_TOKEN is unset"}}' >&2
+    printf '%s\n' '{"ok":false,"error":{"code":"LEDGER_UNAVAILABLE","retryable":false,"message":"no binding and CONTEXT_LEDGER_MCP_TOKEN is unset"}}' >&2
   exit 1
 fi
 CL_PACKAGE_ROOT="$PACKAGE_ROOT" python3 - <<'PY'

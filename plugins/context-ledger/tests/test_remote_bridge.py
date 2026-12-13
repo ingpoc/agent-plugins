@@ -435,27 +435,79 @@ class ServeSwitchTests(_ServerCase):
         self.assertEqual(json.loads(proc.stdout)["result"], {"bridged": True})
         self.assertEqual(self._auth(), f"Bearer {TOKEN}")
 
-    def test_neither_binding_nor_token_fails_without_creating_data(self) -> None:
+    def test_neither_binding_nor_token_returns_unavailable_without_creating_data(self) -> None:
+        call = (
+            '{"jsonrpc":"2.0","id":1,"method":"tools/call",'
+            '"params":{"name":"find","arguments":{"query":"kite"}}}\n'
+        )
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             data = home / "no-ledger"
             env = self._env(home)
-            proc = self._launcher(["--data", str(data), "serve"], env, "{}\n")
-            default = self._launcher(["serve"], env, "{}\n")
+            proc = self._launcher(["--data", str(data), "serve"], env, call)
+            default = self._launcher(["serve"], env, call)
             self.assertFalse(data.exists())
             self.assertFalse((home / ".context-ledger").exists())
-        self.assertNotEqual(proc.returncode, 0)
-        err = json.loads(proc.stderr)
-        self.assertEqual(err["error"]["code"], "LEDGER_UNBOUND")
-        self.assertIn(f"no binding at {data}/binding.json", err["error"]["message"])
-        self.assertIn("bin/context_ledger.py init", err["error"]["message"])
-        self.assertIn("CONTEXT_LEDGER_MCP_TOKEN", err["error"]["message"])
-        self.assertIn("context-ledger.mcp", err["error"]["message"])
-        self.assertIn("bearer_token", err["error"]["message"])
-        self.assertEqual(proc.stdout, "")
-        default_err = json.loads(default.stderr)
-        self.assertEqual(default_err["error"]["code"], "LEDGER_UNBOUND")
-        self.assertIn(str(home / ".context-ledger" / "binding.json"), default_err["error"]["message"])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        body = json.loads(json.loads(proc.stdout)["result"]["content"][0]["text"])
+        self.assertEqual(body["state"], "unavailable")
+        self.assertEqual(body["code"], "LEDGER_UNAVAILABLE")
+        self.assertIn("bin/context_ledger.py init", body["message"])
+        self.assertIn("CONTEXT_LEDGER_MCP_TOKEN", body["message"])
+        self.assertIn("context-ledger.mcp", body["message"])
+        self.assertIn("bearer_token", body["message"])
+        attempt = json.loads(proc.stderr.strip().splitlines()[-1])
+        self.assertEqual(attempt["state"], "unavailable")
+        self.assertEqual(attempt["tool"], "find")
+        self.assertEqual(attempt["path"], "direct")
+        self.assertIsNone(attempt["reason"])
+        self.assertIsNone(attempt["tokens"])
+        self.assertIn("deadline_ms", attempt)
+        self.assertIn("ms", attempt)
+        self.assertLess(attempt["ms"], 1000)
+        default_body = json.loads(json.loads(default.stdout)["result"]["content"][0]["text"])
+        self.assertEqual(default_body["code"], "LEDGER_UNAVAILABLE")
+
+    def test_default_bridge_timeout_is_one_attempt(self) -> None:
+        url = self._start([{"hang": True}, {"hang": True}])
+        call = json.dumps(
+            {"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+             "params": {"name": "find", "arguments": {"query": "kite"}}}
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self._env(Path(tmp), CONTEXT_LEDGER_MCP_TOKEN=TOKEN, CONTEXT_LEDGER_MCP_URL=url)
+            self.assertNotIn("CONTEXT_LEDGER_MCP_TIMEOUT", env)
+            started = time.monotonic()
+            proc = self._bridge(call + "\n", env)
+            elapsed = time.monotonic() - started
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertLess(elapsed, 8, "a 30s default or a second full wait would still be running")
+        self.assertIn("TIMEOUT", proc.stdout)
+        self.assertEqual(len(self.httpd.seen), 1)
+        attempt = json.loads([line for line in proc.stderr.splitlines() if line.startswith("{")][-1])
+        self.assertEqual(attempt["state"], "timeout")
+        self.assertEqual(attempt["tool"], "find")
+        self.assertEqual(attempt["path"], "direct")
+        self.assertIsNone(attempt["reason"])
+        self.assertIsNone(attempt["tokens"])
+        self.assertGreaterEqual(attempt["ms"], attempt["deadline_ms"] - 50)
+
+    def test_timeout_state_unchanged_when_call_names_an_exception(self) -> None:
+        url = self._start([{"hang": True}])
+        call = json.dumps(
+            {"jsonrpc": "2.0", "id": 10, "method": "tools/call",
+             "params": {"name": "find", "arguments": {"query": "kite", "exception": "mac_worker_only"}}}
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self._env(Path(tmp), CONTEXT_LEDGER_MCP_TOKEN=TOKEN, CONTEXT_LEDGER_MCP_URL=url,
+                            CONTEXT_LEDGER_MCP_TIMEOUT="0.4")
+            proc = self._bridge(call + "\n", env)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("TIMEOUT", proc.stdout)
+        attempt = json.loads([line for line in proc.stderr.splitlines() if line.startswith("{")][-1])
+        self.assertEqual(attempt["state"], "timeout")
+        self.assertEqual(attempt["path"], "helper")
+        self.assertEqual(attempt["reason"], 1)
 
     def test_serve_http_is_not_the_bridge(self) -> None:
         url = self._start([{"status": 200, "body": b'{"jsonrpc":"2.0","id":1,"result":{}}'}])

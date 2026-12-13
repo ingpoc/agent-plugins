@@ -404,8 +404,8 @@ class PackageTests(unittest.TestCase):
     def test_plugin_version(self) -> None:
         plugin = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
         init = (ROOT / "context_ledger/__init__.py").read_text(encoding="utf-8")
-        self.assertEqual(plugin["version"], "0.1.43")
-        self.assertIn('__version__ = "0.1.43"', init)
+        self.assertEqual(plugin["version"], "0.1.45")
+        self.assertIn('__version__ = "0.1.45"', init)
         skill = (ROOT / "skills/context-ledger/SKILL.md").read_text(encoding="utf-8")
         self.assertIn("description: Use when recalling or capturing owner preferences", skill)
         session = (ROOT / "skills/context-ledger/references/session-protocol.md").read_text(encoding="utf-8")
@@ -422,7 +422,7 @@ class PackageTests(unittest.TestCase):
         self.assertNotIn("supported: Ubuntu", readme)
         self.assertIn("Release-blocked until run", agents)
         page = (ROOT / "ui/ledger-v2.html").read_text(encoding="utf-8")
-        self.assertIn('version:"0.1.43"', page)
+        self.assertIn('version:"0.1.45"', page)
         self.assertIn("ui/initialize", page)
         self.assertNotIn("<script src", page)
         self.assertNotIn("https://", page)
@@ -552,7 +552,7 @@ class EnsureGlobalTriggersTests(unittest.TestCase):
             self.assertTrue(one["data"]["save"])
             text = agents.read_text(encoding="utf-8")
             self.assertIn("**Ledger lookup**", text)
-            self.assertIn("before the first step of a new task, load `context-ledger`", text)
+            self.assertIn("direct MCP `find`", text)
             self.assertIn("**Ledger gate**", text)
             self.assertIn("answer the four questions in the skill", text)
             self.assertIn("decide alone which entries to add", text)
@@ -587,7 +587,7 @@ class EnsureGlobalTriggersTests(unittest.TestCase):
             one = json.loads(first.stderr.strip())
             self.assertTrue(one["data"]["added"])
             text = agents.read_text(encoding="utf-8")
-            self.assertIn("before the first step of a new task, load `context-ledger`", text)
+            self.assertIn("direct MCP `find`", text)
             self.assertIn("Do not store the problem", text)
             self.assertIn("decide alone which entries to add", text)
             self.assertLess(text.index("**Ledger gate**"), text.index("**Ledger save**"))
@@ -733,8 +733,8 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(rec["outcome"]["note"], "Same agent handled two actions")
         # The outcome names the applied event and the verdict: without them the loop's check reads
         # nothing the tier counts, which is the whole point of the producer writing them.
-        self.assertEqual(rec["outcome"]["applied_event_id"], receipt["event_id"])
-        self.assertEqual(rec["outcome"]["helpful"], True)
+        self.assertNotIn("applied_event_id", rec["outcome"])
+        self.assertNotIn("helpful", rec["outcome"])
 
         duplicate = call("closeout", {"task_id": task_id, "outcomes": [{"id": decision_id,
             "applied": True, "status": "success", "note": "once", "evidence_ref": "session://first"},
@@ -842,10 +842,11 @@ class StoreTests(unittest.TestCase):
         )
         self.assertEqual(json.loads(proc.stdout)["written"], [decision_id])
         outcome = self.store.get({"decision_id": decision_id}, mcp=True)["record"]["outcome"]
-        # The item asserts application; with no verdict of its own, an inconclusive task did not help.
-        self.assertEqual(outcome["helpful"], False)
-        self.assertEqual(outcome["effect"], "not_helped")
-        self.assertEqual(outcome["reason"], "the run proved nothing")
+        # Inconclusive is not a usefulness vote. The note stays a note.
+        self.assertEqual(outcome["status"], "inconclusive")
+        self.assertEqual(outcome["note"], "the run proved nothing")
+        self.assertNotIn("helpful", outcome)
+        self.assertNotIn("effect", outcome)
 
     def _applied_for(self, decision_id: str, task_id: str) -> str:
         return self.store.append_event(
@@ -1107,11 +1108,11 @@ class StoreTests(unittest.TestCase):
         return json.loads(proc.stdout)
 
     def test_lookup_task_ids_reach_access_logs_and_reject_invalid_ids(self) -> None:
-        _require_sentence_embedding(self)
         did, _ = self._seed_situation_and_success()
         helper = ROOT / "skills/context-ledger/scripts/lookup.py"
         task = _uuid()
-        env = {**os.environ, "CONTEXT_LEDGER_DATA": str(self.data), "LEDGER_AB_DATE": "2026-10-17"}
+        env = {**os.environ, "CONTEXT_LEDGER_DATA": str(self.data), "LEDGER_AB_DATE": "2026-10-17",
+               "CONTEXT_LEDGER_EMBEDDING_TABLE": json.dumps({"default": 0.3, "distances": {}})}
         for command in (
             ["find", "--query", "plugin live client", "--task-id", task],
             ["get", "--id", did, "--task-id", task],
@@ -1127,7 +1128,7 @@ class StoreTests(unittest.TestCase):
             "select tool, task_id from access_log where caller=?", (self.binding["actor_id"],)
         ).fetchall()
         self.assertEqual([(row["tool"], row["task_id"]) for row in rows],
-                         [("find", task), ("get", task), ("get", task)])
+                         [("find", task), ("get", task), ("get", task), ("select", task)])
         before = self.store.open().execute("select count(*) from access_log").fetchone()[0]
         for command in (["find", "--query", "plugin"], ["get", "--id", did]):
             proc = subprocess.run([sys.executable, str(helper), *command, "--task-id", "invalid"],
@@ -1343,19 +1344,21 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(got["decision"]["id"], visible["decision_id"],
                          "select must not surface a record find hides")
 
-    def test_select_is_off_on_an_a_b_off_day(self) -> None:
-        """The A/B treatment is the agent's lookup. find is off on an even day inside the window,
-        so the semantic route must be off with it, or the trial has no control arm."""
-        _require_sentence_embedding(self)
+    def test_select_is_not_suppressed_on_a_former_off_day(self) -> None:
+        """A former even day inside the retired window must still return a choice."""
         self._seed_situation_and_success()
         body = {"situation": "A plugin change is about to ship with only unit tests as proof",
                 "need": "What has to happen before that change goes to main"}
-        off = self._lookup("select", body, env={"LEDGER_AB_DATE": "2026-10-18"})
-        self.assertEqual(off.get("arm"), "off")
-        self.assertIsNone(off["decision"])
-        on = self._lookup("select", body, env={"LEDGER_AB_DATE": "2026-10-19"})
-        self.assertNotEqual(on.get("arm"), "off")
-        self.assertIsNotNone(on["decision"])
+        off = self._lookup(
+            "select",
+            body,
+            env={
+                "LEDGER_AB_DATE": "2026-10-18",
+                "CONTEXT_LEDGER_EMBEDDING_TABLE": json.dumps({"default": 0.3, "distances": {}}),
+            },
+        )
+        self.assertNotEqual(off.get("arm"), "off")
+        self.assertIsNotNone(off["decision"])
 
     def test_feedback_reuses_similar_precedent_and_records_a_missing_decision(self) -> None:
         _require_sentence_embedding(self)
@@ -1627,8 +1630,7 @@ class StoreTests(unittest.TestCase):
             "payload": {"task_id": task_id, "status": "success",
                         "note": "Applied and helped", "evidence": [{
                             "ref": "session://task-a", "revision": None,
-                            "sha256": None, "state": "unverified"}],
-                        "applied_event_id": applied_event, "helpful": True},
+                            "sha256": None, "state": "unverified"}]},
         }
         self.assertTrue(self.store.append_event(retry_event, mcp=True)["replayed"])
         conflicting_retry = json.loads(json.dumps(retry_event))

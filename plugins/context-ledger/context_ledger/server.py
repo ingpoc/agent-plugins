@@ -132,6 +132,7 @@ def build_server(store: Store) -> MCPServer:
         caller_scope: dict | None = None,
         scope: str | None = None,
         rule: str | None = None,
+        exception: str | None = None,
     ) -> CallToolResult:
         args: dict[str, Any] = {
             "query": query,
@@ -151,6 +152,8 @@ def build_server(store: Store) -> MCPServer:
             args["scope"] = scope
         if rule is not None:
             args["rule"] = rule
+        if exception:
+            args["exception"] = exception
         return _call(lambda a: store.find(a, mcp=True), args, structured=False)
 
     @server.tool(
@@ -375,7 +378,7 @@ def build_server(store: Store) -> MCPServer:
 
     @server.tool(
         name="ledger_stats",
-        description="Ledger view only: A/B arm per IST day, helpful-hit rate, overhead tokens, fail-open and trusted-tier precision, plus tier counts.",
+        description="Ledger view only: explicit usefulness votes and attempt counts by terminal state.",
         annotations=_READ_ONLY,
         structured_output=True,
         meta=_APP_META,
@@ -387,7 +390,7 @@ def build_server(store: Store) -> MCPServer:
         _UI_URI,
         name="ledger",
         title="Ledger",
-        description="Ledger view drawn by the host for the browse tool: decisions, activity, outcomes and the A/B trial.",
+        description="Ledger view drawn by the host for the browse tool: decisions, activity, and outcomes.",
         mime_type="text/html;profile=mcp-app",
         meta={"ui": {"prefersBorder": True}},
     )

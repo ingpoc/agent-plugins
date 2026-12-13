@@ -832,7 +832,7 @@ def validate_find_input(value: Any) -> dict[str, Any]:
     obj = require_keys(
         value,
         {"query"},
-        {"entities", "constraints", "include_superseded", "limit", "offset", "task_id", "actor", "caller_scope", "scope", "rule"},
+        {"entities", "constraints", "include_superseded", "limit", "offset", "task_id", "actor", "caller_scope", "scope", "rule", "exception"},
     )
     include = obj.get("include_superseded", False)
     if type(include) is not bool:
@@ -855,6 +855,7 @@ def validate_find_input(value: Any) -> dict[str, Any]:
         "task_id": require_uuid(obj["task_id"]) if obj.get("task_id") else None,
         "actor": require_actor(obj.get("actor")),
         "caller_scope": _validate_caller_scope(obj["caller_scope"]) if "caller_scope" in obj else None,
+        "exception": obj.get("exception"),
     }
 
 
@@ -876,16 +877,13 @@ def validate_get_input(value: Any) -> dict[str, Any]:
 TRACE_TYPES = ("user_decision", "agent_conclusion")
 TRACE_OUTCOMES = ("success", "failed", "partial", "pending")
 FIX_KINDS = ("supersedes",)
-# A/B (owner decision 2026-10-17): inside the window find is ON on odd IST calendar days, OFF on even days.
-# Saves and outcomes stay on. scripts/ledger_loop.py carries the same rule for its own log.
+# The October 2026 find on/off trial is retired. ab_arm stays so old callers read "none".
 IST = timezone(timedelta(hours=5, minutes=30))
-AB_START, AB_END = date(2026, 10, 18), date(2026, 10, 31)
 
 
 def ab_arm(day: date) -> str:
-    if not AB_START <= day <= AB_END:
-        return "none"
-    return "on" if day.day % 2 else "off"
+    del day
+    return "none"
 
 
 def ist_today() -> date:

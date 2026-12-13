@@ -11,9 +11,20 @@ import json
 import os
 import ssl
 import sys
+import time
 import urllib.error
+from pathlib import Path
 import urllib.request
 from urllib.parse import urlparse
+
+_BIN = Path(__file__).resolve().parent
+_ROOT = _BIN.parent
+# bin/context_ledger.py is a module. With the plugin root already on PYTHONPATH,
+# the script directory stays first and that module hides the package.
+sys.path = [p for p in sys.path if os.path.abspath(p) != str(_BIN)]
+sys.path.insert(0, str(_ROOT))
+
+from context_ledger.route import choose_path  # noqa: E402
 
 DEFAULT_URL = "https://gurusharan-mac-codex.taild2e98e.ts.net/mcp"
 TOKEN_ENV = "CONTEXT_LEDGER_MCP_TOKEN"
@@ -56,10 +67,55 @@ def _fail_startup(code: str, message: str) -> int:
     return 2
 
 
+def _route(message: dict) -> tuple[str, int | None]:
+    params = message.get("params")
+    args = params.get("arguments") if isinstance(params, dict) else None
+    name = args.get("exception") if isinstance(args, dict) else None
+    if not isinstance(name, str) or not name:
+        return "direct", None
+    try:
+        return choose_path(name)
+    except Exception:
+        return "direct", None
+
+
+def _attempt(
+    tool: str, state: str, started: float, deadline_ms: int, tokens: int | None,
+    path: str = "direct", reason: int | None = None,
+) -> None:
+    ms = int((time.monotonic() - started) * 1000)
+    sys.stderr.write(
+        json.dumps(
+            {
+                "event": "attempt",
+                "tool": tool,
+                "caller": "unnamed",
+                "deadline_ms": deadline_ms,
+                "ms": ms,
+                "state": state,
+                "tokens": tokens,
+                "path": path,
+                "reason": reason,
+            }
+        )
+        + "\n"
+    )
+    sys.stderr.flush()
+
+
+def _tool_name(message: dict) -> str:
+    if message.get("method") == "tools/call":
+        params = message.get("params")
+        if isinstance(params, dict) and isinstance(params.get("name"), str):
+            return params["name"]
+    method = message.get("method")
+    return method if isinstance(method, str) else "unknown"
+
+
 def _timeout() -> float | None:
     raw = os.environ.get(TIMEOUT_ENV, "").strip()
     if raw == "":
-        return 30.0
+        return 5.0
     try:
         value = float(raw)
     except ValueError:
@@ -252,7 +308,8 @@ def _ensure_ledger(
 ) -> str | None:
     state["ok"] = False
     failure = _probe_ledger(url, token, timeout, session)
-    if failure is not None:
+    # A timeout already used the deadline. Retry only a fast refusal.
+    if failure is not None and "TIMEOUT" not in failure:
         failure = _probe_ledger(url, token, timeout, session)
     return failure
 
@@ -260,6 +317,16 @@ def _ensure_ledger(
 def _forward(message: dict, url: str, token: str, timeout: float, session: dict[str, str]) -> None:
     req_id, is_request = _request_id(message)
     host = _host(url)
+    started = time.monotonic()
+    deadline_ms = int(timeout * 1000)
+    tool = _tool_name(message)
+
+    def note(state: str, tokens: int | None) -> None:
+        if message.get("method") != "tools/call":
+            return
+        path, reason = _route(message)
+        _attempt(tool, state, started, deadline_ms, tokens, path, reason)
+
     try:
         status, headers, body = _post(
             url,
@@ -270,15 +337,19 @@ def _forward(message: dict, url: str, token: str, timeout: float, session: dict[
         )
     except Exception as exc:  # noqa: BLE001 — network failures must become a named JSON-RPC error
         cause = _cause(exc)
+        note("timeout" if cause == "TIMEOUT" else "unavailable", None)
         _fail(is_request, req_id, cause, f"{cause} {host}", retryable=True)
         return
     _capture(headers, session)
     if status == 401:
+        note("error", None)
         _fail(is_request, req_id, "UNAUTHORIZED", _auth_message(body), retryable=False)
         return
     if status == 202 or not body.strip():
+        note("success", 0 if body is not None else None)
         return
     if status < 200 or status >= 300:
+        note("error", None)
         _fail(is_request, req_id, "HTTP_ERROR", f"HTTP {status}", retryable=status >= 500)
         return
     content_type = ""
@@ -290,8 +361,12 @@ def _forward(message: dict, url: str, token: str, timeout: float, session: dict[
         else:
             messages = _parse_json_body(body)
     except (UnicodeError, json.JSONDecodeError):
+        note("error", None)
         _fail(is_request, req_id, "INVALID_RESPONSE", "INVALID_RESPONSE", retryable=False)
         return
+    text = body.decode("utf-8", errors="replace")
+    state = "empty" if '"matches":[]' in text.replace(" ", "") or '"matches": []' in text else "success"
+    note(state, len(body) // 4)
     for item in messages:
         _stdout(item)
 
@@ -320,8 +395,19 @@ def main() -> int:
             _stderr("PARSE_ERROR", "stdin line is not a JSON object", retryable=False)
             continue
         if _is_find_call(message):
+            started = time.monotonic()
             failure = _ensure_ledger(url, token, timeout, session, health)
             if failure is not None:
+                path, reason = _route(message)
+                _attempt(
+                    "find",
+                    "timeout" if "TIMEOUT" in failure else "unavailable",
+                    started,
+                    int(timeout * 1000),
+                    None,
+                    path,
+                    reason,
+                )
                 req_id, is_request = _request_id(message)
                 _fail(is_request, req_id, "UNAVAILABLE", failure, retryable=True)
                 continue

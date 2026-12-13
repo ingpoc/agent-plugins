@@ -9,7 +9,7 @@ set -eu
 #   placeholder, is exported as CONTEXT_LEDGER_MCP_TOKEN for the bridge only;
 #   else macOS Keychain service context-ledger.mcp account bearer_token -> bridge
 #   (token is passed only to that process; CONTEXT_LEDGER_SECURITY_BIN overrides the tool);
-#   else LEDGER_UNBOUND on stderr, nonzero, and no data dir is created.
+#   else the process stays up and every tools/call returns state unavailable immediately.
 # CONTEXT_LEDGER_MCP_CLIENT_TOKEN is unset before exec of local stdio or the bridge.
 # Other commands stay on the local CLI.
 export PYTHONUNBUFFERED=1
@@ -80,8 +80,7 @@ if [ "$is_serve" -eq 1 ]; then
     unset token
   fi
   unset CONTEXT_LEDGER_MCP_CLIENT_TOKEN
-  DATA_DIR=$data_dir "$PY" -c 'import json,os,sys; path=os.environ["DATA_DIR"]; msg="no binding at %s/binding.json; run bin/context_ledger.py init for local mode, set CONTEXT_LEDGER_MCP_TOKEN env/secret for remote mode, or add the macOS Keychain item service context-ledger.mcp account bearer_token; CONTEXT_LEDGER_MCP_CLIENT_TOKEN is accepted when it is not a leftover placeholder" % path; sys.stderr.write(json.dumps({"ok":False,"error":{"code":"LEDGER_UNBOUND","retryable":False,"message":msg}})+"\n")'
-  exit 1
+  exec "$PY" -u "$ROOT/bin/unavailable_stdio.py"
 fi
 
 exec "$PY" -u "$SCRIPT" "$@"

@@ -9,12 +9,11 @@ from __future__ import annotations
 import importlib.util
 import os
 import sqlite3
-from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 from context_ledger import ranking
-from context_ledger.contracts import AB_END, AB_START, LedgerError, ab_arm, canonical_json, ist_today, parse_json
+from context_ledger.contracts import LedgerError, canonical_json, ist_today, parse_json
 from context_ledger.store import Store
 
 REPLY_CAP = 16 * 1024  # bytes per page, per plan.md section 3
@@ -129,7 +128,7 @@ class LedgerView:
                 last[i] = {"t": r["ts"], "project": r["project"]}
         return last
 
-    def _card(self, rec: dict[str, Any], links: tuple, tiers: dict[str, str],
+    def _card(self, rec: dict[str, Any], links: tuple, usefulness: dict[str, dict[str, int] | None],
               last: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
         cites, cited, fixes, fixed_by = links
         body = rec["body"]
@@ -153,7 +152,7 @@ class LedgerView:
                 "fail": conf.get("failures", 0),
                 "n": conf.get("sample_count", 0),
             },
-            "tier": tiers.get(did, "hint"),
+            "usefulness": usefulness.get(did),
             "scope": body.get("scope"),
             "project": Store._lookup_project(body.get("scope")),
         }
@@ -187,7 +186,7 @@ class LedgerView:
         try:
             recs = self._records(conn)
             links = self._links(conn, set(recs))
-            tiers = self.tiers(conn, recs)
+            usefulness = self.usefulness(conn, recs)
             last = self._last_lookups(conn, set(recs))
         finally:
             conn.close()
@@ -199,7 +198,7 @@ class LedgerView:
         size = 0
         pos = cursor
         while pos < len(ordered) and len(items) < limit:
-            card = self._card(recs[ordered[pos]], links, tiers, last)
+            card = self._card(recs[ordered[pos]], links, usefulness, last)
             n = len(canonical_json(card).encode("utf-8")) + 1
             if items and size + n > REPLY_CAP - 256:
                 break
@@ -289,11 +288,9 @@ class LedgerView:
             pos += 1
         return {"items": items, "total": len(evs), "next_cursor": pos if pos < len(evs) else None}
 
-    # ---------- tiers + stats (logic owned by the retrieval-v2 code) ----------
-    def tiers(self, conn: sqlite3.Connection, recs: dict[str, dict[str, Any]]) -> dict[str, str]:
-        """find's own tier (ranking.trust_tier via Store._tier). No query context here, so no
-        context-specific fix demotes a record; find may still show it as hint in that context."""
-        return {did: self.store._tier(conn, rec, False) for did, rec in recs.items()}
+    def usefulness(self, conn: sqlite3.Connection, recs: dict[str, dict[str, Any]]) -> dict[str, dict[str, int] | None]:
+        """Same votes find returns. No query context, so no context-specific demotion."""
+        return {did: self.store._usefulness(conn, rec) for did, rec in recs.items()}
 
     def stats(self, args: dict[str, Any]) -> dict[str, Any]:
         if args:
@@ -301,18 +298,28 @@ class LedgerView:
         conn = self._conn()
         try:
             recs = self._records(conn)
-            tiers = self.tiers(conn, recs)
+            votes = self.usefulness(conn, recs)
+            states: dict[str, int] = {}
+            cols = {r["name"] for r in conn.execute("pragma table_info(access_log)")}
+            if "state" in cols:
+                for row in conn.execute("select state from access_log"):
+                    key = row["state"] or "legacy"
+                    states[key] = states.get(key, 0) + 1
         finally:
             conn.close()
-        tier_counts: dict[str, int] = {}
-        for t in tiers.values():
-            tier_counts[t] = tier_counts.get(t, 0) + 1
-        today = ist_today()
+        helped = sum((v or {}).get("helped", 0) for v in votes.values())
+        not_helped = sum((v or {}).get("not_helped", 0) for v in votes.values())
+        with_vote = sum(1 for v in votes.values() if v)
         out: dict[str, Any] = {
-            "today": today.isoformat(),
-            "today_arm": ab_arm(today),
-            "window": [AB_START.isoformat(), AB_END.isoformat()],
-            "tiers": tier_counts,
+            "today": ist_today().isoformat(),
+            "records": len(recs),
+            "feedback": {
+                "helped": helped,
+                "not_helped": not_helped,
+                "with_feedback": with_vote,
+                "without": len(recs) - with_vote,
+            },
+            "attempts": states,
         }
         mod = _stats_module()
         logs = [p for p in _task_logs() if p.is_file()]
@@ -323,18 +330,4 @@ class LedgerView:
         rows = mod.load(logs)
         out["ab"] = {arm: mod.arm_stats([r for r in rows if r.get("arm") == arm]) for arm in ("on", "off")}
         out["logs"] = len(logs)
-        days = []
-        d = AB_START
-        while d <= AB_END:
-            day_rows = [r for r in rows if r.get("date") == d.isoformat()]
-            days.append({
-                "date": d.isoformat(),
-                "arm": ab_arm(d),
-                "tasks": len(day_rows),
-                "gated": sum(1 for r in day_rows if r.get("gated")),
-                "hit_tasks": sum(1 for r in day_rows if r.get("gated") and r.get("helpful", 0) > 0),
-                "fail_open": sum(1 for r in day_rows if r.get("gated") and r.get("fail_open")),
-            })
-            d += timedelta(days=1)
-        out["days"] = days
         return out

@@ -130,6 +130,10 @@ def _dispatch(plugin_data: Path, command: str, args: list[str]) -> int:
         return _print(ok(store.rebuild()))
     if command == "migrate":
         return _print(ok(store.migrate()))
+    if command == "maintain":
+        from context_ledger.maintain import maintain
+
+        return _print(ok(maintain(store, apply=_flag(args, "--apply"))))
     if command == "resume-maintenance":
         return _print(ok(store.resume_maintenance(_req(args, "--confirm-ledger"))))
     raise LedgerError("INVALID_ARGUMENT")
@@ -142,7 +146,7 @@ def main() -> int:
     if not argv or argv[0] in {"-h", "--help"}:
         sys.stderr.write(
             "usage: python -m context_ledger --data DIR "
-            "init|bind|serve|serve-http|doctor|export|import|attest|purge|rebuild|migrate|"
+            "init|bind|serve|serve-http|doctor|export|import|attest|purge|rebuild|migrate|maintain|"
             "resume-maintenance|scope-add|ensure-global-triggers ...\n"
         )
         return 0

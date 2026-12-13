@@ -14,9 +14,9 @@ from pathlib import Path
 from typing import Any
 
 from context_ledger import __version__
+from context_ledger.route import choose_path
 from context_ledger.contracts import (
     APPEND_TYPES,
-    ab_arm,
     ist_today,
     CANDIDATE_CAP,
     EVENT_TYPE,
@@ -387,6 +387,18 @@ def _counts_as_use(payload: dict[str, Any]) -> bool:
     return not _CHECKIN_RE.match(payload.get("note") or "")
 
 
+def _deadline_ms() -> int:
+    """Caller deadline for one attempt. Default 2000 ms, the loop's fail-open bound."""
+    raw = os.environ.get("CONTEXT_LEDGER_DEADLINE_MS", "").strip()
+    if not raw:
+        return 2000
+    try:
+        value = int(raw)
+    except ValueError:
+        return 2000
+    return value if value > 0 else 2000
+
+
 class Store:
     def __init__(self, plugin_data: Path, *, actor_channel: str = "owner_cli") -> None:
         self.plugin_data = Path(plugin_data)
@@ -500,9 +512,17 @@ class Store:
             access_log_columns = {
                 row["name"] for row in conn.execute("pragma table_info(access_log)")
             }
-            for column in ("version", "tokens", "project"):
+            for column, decl in (
+                ("version", "text"),
+                ("tokens", "text"),
+                ("project", "text"),
+                ("state", "text"),
+                ("deadline_ms", "integer"),
+                ("path", "text"),
+                ("reason", "integer"),
+            ):
                 if column not in access_log_columns:
-                    conn.execute(f"alter table access_log add column {column} text")
+                    conn.execute(f"alter table access_log add column {column} {decl}")
             if conn.execute("select 1 from v2_meta where key='links_backfill'").fetchone():
                 return
             conn.execute("begin immediate")
@@ -870,6 +890,21 @@ class Store:
 
     def get(self, arguments: dict[str, Any], *, mcp: bool) -> dict[str, Any]:
         started = time.monotonic()
+        deadline = _deadline_ms()
+        try:
+            return self._get_impl(arguments, mcp=mcp, started=started, deadline=deadline)
+        except LedgerError as exc:
+            if mcp:
+                self._log_terminal(
+                    arguments, tool="get",
+                    state="unavailable" if exc.code == "UNAVAILABLE" else "error",
+                    started=started, deadline=deadline,
+                )
+            raise
+
+    def _get_impl(
+        self, arguments: dict[str, Any], *, mcp: bool, started: float, deadline: int,
+    ) -> dict[str, Any]:
         parsed = validate_get_input(arguments)
         with self._tx() as conn:
             rec = self._get_record(conn, parsed["decision_id"], mcp=mcp)
@@ -889,7 +924,7 @@ class Store:
                 self._log_access(
                     conn, tool="get", caller=parsed["actor"], task_id=parsed["task_id"], query=None,
                     ids=[parsed["decision_id"]], nbytes=len(canonical_json(packed).encode("utf-8")),
-                    started=started,
+                    started=started, state="success", deadline_ms=deadline, measured=True,
                 )
             return packed
 
@@ -1011,22 +1046,31 @@ class Store:
     def find(self, arguments: dict[str, Any], *, mcp: bool) -> dict[str, Any]:
         """Compact, text-first find. One copy of each field; nothing below the relevance floor."""
         started = time.monotonic()
+        deadline = _deadline_ms()
+        try:
+            return self._find_impl(arguments, mcp=mcp, started=started, deadline=deadline)
+        except LedgerError as exc:
+            if mcp:
+                self._log_terminal(
+                    arguments, tool="find",
+                    state="unavailable" if exc.code == "UNAVAILABLE" else "error",
+                    started=started, deadline=deadline,
+                )
+            raise
+
+    def _find_impl(
+        self, arguments: dict[str, Any], *, mcp: bool, started: float, deadline: int,
+    ) -> dict[str, Any]:
         self._reachable = False
         self._ensure_reachable()
         parsed = validate_find_input(arguments)
+        path, reason = choose_path(parsed.get("exception"))
         qterms = ranking.query_terms(parsed["query"])
         if not qterms and not parsed["scope"]:
             raise LedgerError(
                 "INVALID_ARGUMENT",
                 message="find needs query words; stop-words alone match nothing",
             )
-        if mcp and not parsed["scope"] and ab_arm(self.ab_today()) == "off":
-            with self._tx() as conn:
-                self._log_access(conn, tool="find", caller=parsed["actor"], task_id=parsed["task_id"],
-                                 query=parsed["query"], ids=[], nbytes=0, started=started,
-                                 project=(parsed.get("caller_scope") or {}).get("project") or
-                                 self._lookup_project(parsed.get("scope")))
-            return {"matches": [], "has_more": False, "arm": "off"}
         with self._tx() as conn:
             scope = self.binding["scope_id"]
             rows = conn.execute(
@@ -1118,7 +1162,9 @@ class Store:
             matches = []
             for rec in window:
                 hit = self._compact(rec, repeats)
-                hit["tier"] = self._tier(conn, rec, rec["decision_id"] in demoted)
+                usefulness = self._usefulness(conn, rec)
+                if usefulness is not None:
+                    hit["usefulness"] = usefulness
                 if rec["decision_id"] in demoted:
                     hit["flag"] = "not_helped here"
                 rel = [] if parsed["scope"] else self._related(conn, rec, recs, text_of, shown, qterms)
@@ -1152,18 +1198,16 @@ class Store:
                 started=started,
                 project=(parsed.get("caller_scope") or {}).get("project") or
                 self._lookup_project(parsed.get("scope")),
+                state="empty" if not matches else "success",
+                deadline_ms=deadline,
+                measured=True,
+                path=path,
+                reason=reason,
             )
             return result
 
-    def _tier(self, conn: sqlite3.Connection, rec: dict[str, Any], fixed_here: bool) -> str:
-        """Trust tier from the outcomes that judge this decision's applied events.
-
-        One observation per distinct task: the latest final, evidenced outcome that names the
-        applied event of the task that wrote it. The link is required because that is what ranking
-        reads; three applied events on one task now count once, and an outcome with no usable
-        evidence or no final status is not an observation. `trusted` is therefore self-reported
-        usefulness, not independent verification (ranking.trust_tier).
-        """
+    def _usefulness(self, conn: sqlite3.Connection, rec: dict[str, Any]) -> dict[str, int] | None:
+        """Explicit usefulness votes only. A successful status is not a vote."""
         traced = self._trace_events(conn, rec["decision_id"])
         applied = {ev["event_id"]: ev["payload"].get("task_id") for ev in traced
                    if ev["event_type"] == "applied"}
@@ -1174,16 +1218,20 @@ class Store:
             payload = ev["payload"]
             task_id = applied.get(payload.get("applied_event_id"))
             if not task_id or payload.get("task_id") != task_id:
-                continue  # the link has to name this decision's applied event, for that same task
+                continue
             if payload.get("status") not in ranking.OUTCOME_FINAL:
-                continue  # a pending or unknown outcome is not an observation yet
+                continue
             if not any(e.get("state") in ranking.OUTCOME_USABLE_EVIDENCE
                        for e in payload.get("evidence") or []):
-                continue  # the same bar closeout applies: a conclusion cites evidence
-            latest[task_id] = payload  # _trace_events is revision order, so the latest task wins
+                continue
+            if payload.get("helpful") not in (True, False):
+                continue
+            latest[task_id] = payload
+        if not latest:
+            return None
         helped = sum(1 for p in latest.values() if p.get("helpful") is True)
-        failed = sum(1 for p in latest.values() if p.get("effect") in ("not_helped", "misled"))
-        return ranking.trust_tier(ranking.rank_type(rec["body"]), helped, failed, len(latest), fixed_here)
+        not_helped = sum(1 for p in latest.values() if p.get("helpful") is False)
+        return {"helped": helped, "not_helped": not_helped, "n": len(latest)}
 
     @staticmethod
     def _fixes_in_context(
@@ -1296,28 +1344,81 @@ class Store:
         task_id: str | None,
         query: str | None,
         ids: list[str],
-        nbytes: int,
+        nbytes: int | None,
         started: float,
         project: str | None = None,
+        state: str = "success",
+        deadline_ms: int | None = None,
+        measured: bool = True,
+        path: str = "direct",
+        reason: int | None = None,
     ) -> None:
         ms = int((time.monotonic() - started) * 1000)
         who = caller or "unnamed"
+        # Tokens are bytes//4 of a body we actually returned. No body is NULL, never a sentinel
+        # and never zero standing in for "we did not measure".
+        tokens = str(nbytes // 4) if measured and nbytes is not None else None
+        stored_bytes = 0 if nbytes is None else nbytes
+        if deadline_ms is None:
+            deadline_ms = _deadline_ms()
         conn.execute(
-            "insert into access_log(ts,tool,caller,task_id,query,n,bytes,ids,ms,version,tokens,project) "
-            "values (?,?,?,?,?,?,?,?,?,?,?,?)",
-            (now_ts(), tool, who, task_id, (query or "")[:240], len(ids), nbytes, canonical_json(ids), ms,
-             __version__, "not_reported", project or self._lookup_project(self.binding.get("scope_id"))),
+            "insert into access_log(ts,tool,caller,task_id,query,n,bytes,ids,ms,version,tokens,project,state,deadline_ms,path,reason) "
+            "values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (now_ts(), tool, who, task_id, (query or "")[:240], len(ids), stored_bytes, canonical_json(ids), ms,
+             __version__, tokens, project or self._lookup_project(self.binding.get("scope_id")), state, deadline_ms,
+             path, reason),
         )
-        # Internal candidate reads stay auditable without flooding the helper's context.
         if who == "ledger-internal":
             return
-        line = {"event": tool, "caller": who, "n": len(ids), "bytes": nbytes, "ms": ms}
+        line = {
+            "event": "attempt", "tool": tool, "caller": who, "n": len(ids),
+            "bytes": stored_bytes, "ms": ms, "state": state, "deadline_ms": deadline_ms, "tokens": tokens,
+            "path": path, "reason": reason,
+        }
         if query:
             line["query"] = query[:120]
         if task_id:
             line["task_id"] = task_id
         sys.stderr.write(canonical_json(line) + "\n")
         sys.stderr.flush()
+
+    def note_attempt(self, **kwargs: Any) -> None:
+        """Commit one attempt row of its own, including when the tool transaction rolled back."""
+        with self._tx() as conn:
+            self._log_access(conn, **kwargs)
+
+    def _log_terminal(
+        self, arguments: Any, *, tool: str, state: str, started: float, deadline: int,
+    ) -> None:
+        if not isinstance(arguments, dict):
+            arguments = {}
+        task_id = arguments.get("task_id")
+        query = arguments.get("query")
+        path, reason = "direct", None
+        raw = arguments.get("exception")
+        if isinstance(raw, str) and raw:
+            try:
+                path, reason = choose_path(raw)
+            except LedgerError:
+                path, reason = "direct", None
+        try:
+            self.note_attempt(
+                tool=tool,
+                caller=arguments.get("actor") if isinstance(arguments.get("actor"), str) else None,
+                task_id=task_id if isinstance(task_id, str) else None,
+                query=query if isinstance(query, str) else None,
+                ids=[],
+                nbytes=None,
+                started=started,
+                state=state,
+                deadline_ms=deadline,
+                project=None,
+                measured=False,
+                path=path,
+                reason=reason,
+            )
+        except Exception:
+            return
 
     @staticmethod
     def _lookup_project(scope: Any) -> str | None:
@@ -1332,6 +1433,21 @@ class Store:
     def save(self, arguments: dict[str, Any], *, mcp: bool) -> dict[str, Any]:
         """Compact trace capture. Over-limit text is rejected loudly, never trimmed."""
         started = time.monotonic()
+        deadline = _deadline_ms()
+        try:
+            return self._save_impl(arguments, mcp=mcp, started=started, deadline=deadline)
+        except LedgerError as exc:
+            if mcp:
+                self._log_terminal(
+                    arguments, tool="save",
+                    state="unavailable" if exc.code == "UNAVAILABLE" else "error",
+                    started=started, deadline=deadline,
+                )
+            raise
+
+    def _save_impl(
+        self, arguments: dict[str, Any], *, mcp: bool, started: float, deadline: int,
+    ) -> dict[str, Any]:
         parsed = validate_save_input(arguments)
         trace = parsed["trace"]
         with self._tx() as conn:
@@ -1383,6 +1499,7 @@ class Store:
                     query=None, ids=[receipt["decision_id"]],
                     nbytes=len(canonical_json(result).encode("utf-8")), started=started,
                     project=self._lookup_project(parsed["scope"]),
+                    state="success", deadline_ms=deadline, measured=True,
                 )
         return result
 
@@ -1408,7 +1525,11 @@ class Store:
             if ev["event_type"] == "outcome" and "helpful" in p and row["decision_id"] in returned.get(p.get("task_id"), set()):
                 helpful["marked"] += 1
                 helpful["helpful"] += 1 if p["helpful"] else 0
-        return {"by_caller": by_caller, "helpful": helpful}
+        states: dict[str, int] = {}
+        for row in conn.execute("select state from access_log"):
+            key = row["state"] or "legacy"
+            states[key] = states.get(key, 0) + 1
+        return {"by_caller": by_caller, "helpful": helpful, "states": states}
 
     def browse(self, arguments: dict[str, Any], *, mcp: bool) -> dict[str, Any]:
         """Recent or filtered cards for the ledger view. MCP uses get's visibility."""

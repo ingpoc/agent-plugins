@@ -14,9 +14,7 @@ record an owner override. Simple or one-shot tasks skip it: `close <task_id> --g
                  [--applied id ... | --applied-none "<why none>"] [--repeat-of "<id or topic>: <reason>"]
                  [--guru-correction "<reason>"] [--audit]
 
-A/B (owner decision 2026-10-17): from AB_START to AB_END (IST), find is ON on odd calendar days and OFF on
-even days; saves and outcomes stay on. The MCP server applies the same rule, so connector finds
-follow it too. LEDGER_AB_DATE=YYYY-MM-DD overrides today for dry runs. Every close appends one
+The October 2026 find on/off trial is retired; find stays on. Every close appends one
 task row to DATA/ledger-loop/tasks.jsonl (LEDGER_TASK_LOG); scripts/ledger_stats.py reads it.
 
 Never block: find and save use a LEDGER_TIMEOUT deadline (default 2 s). A slow or unreachable
@@ -82,7 +80,6 @@ PLACEHOLDER_IDS = {
 }
 WORD_RE = re.compile(r"^[a-z][a-z-]{1,23}$")
 IST = timezone(timedelta(hours=5, minutes=30))
-AB_START, AB_END = date(2026, 10, 18), date(2026, 10, 31)
 FLAG_WORDS = 20
 
 
@@ -92,10 +89,9 @@ def ab_today() -> date:
 
 
 def ab_arm(day: date) -> str:
-    """on|off inside the A/B window (odd IST day = on), none outside it (find stays on)."""
-    if not AB_START <= day <= AB_END:
-        return "none"
-    return "on" if day.day % 2 else "off"
+    """The October 2026 on/off trial is retired. Find stays on."""
+    del day
+    return "none"
 
 
 def require_mcp_url() -> str:
@@ -412,19 +408,19 @@ def check(task_id: str, events: list[dict], applied_event_ids: dict[str, list[st
     if bare:
         ids = ",".join(bare)
         raise Fail(f"FAIL {task_id}: outcome without evidence for {ids}; fix: " + fix_for(bare))
-    unmarked = [d for d in applied if type(latest[d].get("helpful")) is not bool]
-    if unmarked:
-        ids = ",".join(unmarked)
-        raise Fail(f"FAIL {task_id}: outcome without helpful true|false for {ids}; fix: " + fix_for(unmarked))
     vague = [d for d in applied if latest[d].get("helpful") is False
              and (latest[d].get("effect") not in ("not_helped", "misled") or not latest[d].get("reason"))]
     if vague:
         ids = ",".join(vague)
         raise Fail(f"FAIL {task_id}: helpful false without effect not_helped|misled and a reason for {ids}; "
                    "fix: append the outcome again with effect and a reason (<=20 words)")
-    # The link, not the count: ranking counts an outcome only through its applied_event_id
-    # (Store._tier), so a closeout that skips it verifies nothing that the ledger actually uses.
-    unlinked = [d for d in applied if latest[d].get("applied_event_id") not in (known.get(d) or [])]
+    # A usefulness vote counts only through applied_event_id. An outcome with no vote
+    # does not need that link.
+    unlinked = [
+        d for d in applied
+        if type(latest[d].get("helpful")) is bool
+        and latest[d].get("applied_event_id") not in (known.get(d) or [])
+    ]
     if unlinked:
         pairs = ", ".join(f"{d} -> {','.join(known.get(d) or ['?'])}" for d in unlinked)
         raise Fail(
@@ -675,9 +671,6 @@ def cmd_find(o: argparse.Namespace, data: Path) -> str:
         except Exception as exc:
             raise Fail(f"FAIL {task_id}: invalid caller_scope; fix: supply a project/tools JSON object") from exc
     arm = ab_arm(ab_today())
-    if arm == "off":
-        _log_row(data, {"task_id": task_id, "ev": "start", "bot": bot, "query": o.query, "lookup": "arm_off", "arm": arm, "ms": 0})
-        return json.dumps({"matches": [], "arm": "off", "note": "A/B OFF day: no lookup; saves and outcomes stay on"})
     started = time.monotonic()
     find_args: dict = {"query": o.query, "actor": bot, "task_id": task_id}
     if explicit_scope is None:
@@ -694,9 +687,9 @@ def cmd_find(o: argparse.Namespace, data: Path) -> str:
     ids = [m["decision_id"] for m in result["matches"]]
     ids += [r["id"] for m in result["matches"] for r in m.get("related", [])]
     out = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
-    trusted = [m["decision_id"] for m in result["matches"] if m.get("tier") == "trusted"]
+    voted = [m["decision_id"] for m in result["matches"] if m.get("usefulness")]
     _log_row(data, {"task_id": task_id, "ev": "start", "bot": bot, "query": o.query, "found": ids, "arm": arm,
-                    "trusted": trusted,
+                    "useful": voted,
                     "chars": len(out), "ms": int((time.monotonic() - started) * 1000)})
     return out
 
@@ -809,7 +802,7 @@ def cmd_close(o: argparse.Namespace, data: Path) -> str:
     starts = read_starts(log, task_id)
     arm = ab_arm(ab_today())
     hits = {d for row in starts for d in row.get("found", [])}
-    if not starts and arm != "off":
+    if not starts:
         raise Fail(
             f"FAIL {task_id}: no start lookup in {log}; fix: run Context-ledger find for the problem now, "
             f"then `ledger_loop.py start {task_id} --bot NAME --query \"...\" --found ids`"
@@ -884,7 +877,7 @@ def cmd_close(o: argparse.Namespace, data: Path) -> str:
                 f"({len(linked)} of {len(fresh)} linked, {partial.code} {partial.detail}); "
                 f"WARN fail-open, run close again to finish the link")
     _task_row(data, task_id, o, "in", stats, False)
-    line = (f"PASS {task_id}: lookup {'off' if arm == 'off' and not starts else 'done'}, {stats['applied']} applied, "
+    line = (f"PASS {task_id}: lookup done, {stats['applied']} applied, "
             f"all with final outcome + evidence ({stats['linked']} linked by applied_event_id) [{source}] arm={arm}")
     if stats["unfixed"]:
         ids = ",".join(stats["unfixed"])
