@@ -42,7 +42,7 @@ class IslandTests(unittest.TestCase):
         self.assertIn("fetch(`/api/inbox?${q}`)", app)
         self.assertIn("tool('observability_inbox',{", compact)
         self.assertIn("def observability_inbox(", server)
-        self.assertIn("public_inbox_page", server)
+        self.assertIn("build_inbox", server)
         # Legacy BCL list tool remains for non-Inbox callers.
         self.assertIn("def observability_issues(", server)
         self.assertNotIn("tool('observability_issues'", compact)

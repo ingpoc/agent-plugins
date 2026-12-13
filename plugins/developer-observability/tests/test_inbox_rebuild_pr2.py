@@ -34,6 +34,17 @@ def _iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _band_for_score(score: int) -> str:
+    """Public band cutoffs (Critical≥25 / High≥20 / Medium≥15 / Low<15)."""
+    if score >= 25:
+        return "Critical"
+    if score >= 20:
+        return "High"
+    if score >= 15:
+        return "Medium"
+    return "Low"
+
+
 class OwnersListIndexing(unittest.TestCase):
     def test_config_owners_map_through_real_ingest(self):
         with tempfile.TemporaryDirectory() as td:
@@ -161,13 +172,13 @@ class BuildIsolation(unittest.TestCase):
                 )
                 row = next(r for r in payload["rows"] if r["id"] == "col-golden79")
                 rows.append(row)
-                self.assertEqual(row["band"], ranking.band_for_score(row["score"]), row)
+                self.assertEqual(row["band"], _band_for_score(row["score"]), row)
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[0]["score"], 79)
         self.assertEqual(rows[0]["band"], "Critical")
         # Second impact must not keep the first build's Critical if score falls below cutoff.
         self.assertNotEqual(rows[0]["score"], rows[1]["score"])
-        self.assertEqual(rows[1]["band"], ranking.band_for_score(rows[1]["score"]), rows[1])
+        self.assertEqual(rows[1]["band"], _band_for_score(rows[1]["score"]), rows[1])
         self.assertGreaterEqual(len({r["band"] for r in rows} | {r["score"] for r in rows}), 2)
 
 
