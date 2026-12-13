@@ -1006,6 +1006,105 @@ $('to').onchange = setWindow;
 $('range-from').onchange = () => applyBrush(Number($('range-from').value), Number($('range-to').value), true);
 $('range-to').onchange = () => applyBrush(Number($('range-from').value), Number($('range-to').value), true);
 
+// The user and agent read the same snapshot and evidence endpoints.
+let inboxMode = false;
+let inboxRequest = 0;
+let evidenceRequest = 0;
+let inboxPage = null;
+const requestedInboxIssue = new URL(location.href).searchParams.get('issue');
+let inboxSelected = requestedInboxIssue?.includes(':')
+  ? {id: requestedInboxIssue, project: requestedInboxIssue.split(':', 1)[0]} : null;
+
+async function inboxCall(path, name, args, params) {
+  if (!http) return tool(name, args);
+  const result = await (await fetch(path + '?' + new URLSearchParams(params))).json();
+  if (result.error) throw Error(result.error);
+  return result;
+}
+
+async function inspectInbox(issue) {
+  inboxSelected = issue;
+  const request = ++evidenceRequest;
+  const panel = $('inbox-evidence');
+  panel.textContent = 'Loading evidence…';
+  try {
+    const snapshot = inboxPage.snapshot_id;
+    const data = await inboxCall('/api/inbox/evidence', 'observability_inspect_issue',
+      {project_id: issue.project, issue_id: issue.id, snapshot_id: snapshot, inbox: true, limit: 3},
+      {project: issue.project, issue: issue.id, snapshot_id: snapshot, limit: 3});
+    if (request !== evidenceRequest || !inboxMode) return;
+    panel.innerHTML = `<h2>${esc(data.title || issue.title)}</h2><p>${esc(data.state || issue.state)} · ${esc(issue.project)}</p><ul>${data.events.map(e =>
+      `<li>${esc(e.outcome)} · ${esc(e.at || 'time not recorded')}</li>`).join('')}</ul>`;
+  } catch (error) {
+    if (request !== evidenceRequest || !inboxMode) return;
+    panel.textContent = error.message === 'snapshot_changed'
+      ? 'The snapshot changed. Reload the Inbox before inspecting again.'
+      : `Unable to load evidence: ${error.message}`;
+  }
+}
+
+async function loadInbox(cursor) {
+  const request = ++inboxRequest;
+  const sort = $('inbox-sort').value;
+  if (!cursor) {
+    ++evidenceRequest;
+    $('inbox-evidence').textContent = '';
+    $('inbox-rows').textContent = '';
+    $('inbox-more').hidden = true;
+  }
+  $('inbox-status').textContent = 'Loading snapshot…';
+  try {
+    const next = await inboxCall('/api/inbox', 'observability_inbox',
+      {format: 'full', limit: 20, sort, ...(cursor ? {cursor} : {})},
+      {format: 'full', limit: 20, sort, ...(cursor ? {cursor} : {})});
+    if (request !== inboxRequest || !inboxMode) return;
+    inboxPage = next;
+    const coverage = next.coverage || {};
+    const stale = (coverage.sources || []).filter(r => r.status !== 'collected').map(r => `${r.source} (${r.status})`);
+    $('inbox-coverage').textContent = stale.length
+      ? `Coverage gaps: ${stale.join(', ')}`
+      : 'No coverage gaps reported in this snapshot.';
+    const rows = [...(!cursor && next.hero ? [next.hero] : []), ...next.rows];
+    for (const row of rows) {
+      const li = document.createElement('li');
+      const button = document.createElement('button');
+      button.className = 'seg';
+      button.textContent = `${row.title} · ${row.project} · ${row.state}${row.flag ? ' · ' + row.flag : ''}`;
+      button.onclick = () => inspectInbox(row);
+      li.append(button);
+      if (row.last_seen) li.append(document.createTextNode(` Last seen ${formatTime(row.last_seen, true)}`));
+      $('inbox-rows').append(li);
+    }
+    $('inbox-status').textContent = !cursor && !rows.length
+      ? 'No open issues in this snapshot. This does not confirm recovery.'
+      : '';
+    $('inbox-more').hidden = !next.paging?.cursor;
+    if (!cursor && inboxSelected) inspectInbox(inboxSelected);
+  } catch (error) {
+    if (request !== inboxRequest || !inboxMode) return;
+    $('inbox-status').textContent = `Unable to load Inbox: ${error.message}`;
+  }
+}
+
+function showView(inbox) {
+  inboxMode = inbox;
+  ++inboxRequest;
+  ++evidenceRequest;
+  $('show-inbox').setAttribute('aria-pressed', String(inbox));
+  $('show-changes').setAttribute('aria-pressed', String(!inbox));
+  $('pr-scope').hidden = inbox;
+  $('main').hidden = inbox;
+  $('inbox-panel').hidden = !inbox;
+  if (inbox) loadInbox();
+  else load();
+}
+
+$('show-inbox').onclick = () => showView(true);
+$('show-changes').onclick = () => showView(false);
+$('inbox-refresh').onclick = () => loadInbox();
+$('inbox-sort').onchange = () => loadInbox();
+$('inbox-more').onclick = () => { if (inboxPage?.paging?.cursor) loadInbox(inboxPage.paging.cursor); };
+
 function init() {
   try {
     const stored = localStorage.getItem('devobs-scale');
@@ -1013,13 +1112,17 @@ function init() {
   } catch {}
   urlState();
   $('time-label').textContent = timeLabel;
-  if (http) load();
+  const q = new URL(location.href).searchParams;
+  const startInInbox = q.get('view') === 'inbox' ||
+    (!q.has('view') && !['project', 'pr', 'round', 'run', 'from', 'to'].some(key => q.has(key)));
+  if (http) showView(startInInbox);
   else {
     app.ontoolresult = result => {
+      if (inboxMode || startInInbox) return;
       data = result.structuredContent ?? JSON.parse(result.content?.find(x => x.type === 'text')?.text ?? '{}');
       render();
     };
-    app.connect().then(() => load()).catch(e => {
+    app.connect().then(() => showView(startInInbox)).catch(e => {
       $('error').hidden = false;
       $('error').textContent = e.message;
     });

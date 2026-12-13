@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -393,6 +394,9 @@ def _collector_evidence(
     if isinstance(attempts, list) and not rows:
         for i, at_raw in enumerate(attempts):
             rows.append({"outcome": "failure", "at": at_raw, "run_id": f"attempt-{i}"})
+    check = (finding.get("junit_check") or (finding.get("latest_evidence") or {}).get("tool"))
+    if not isinstance(check, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,62}", check):
+        check = None
     seen_run: set[str] = set()
     for i, row in enumerate(rows):
         outcome_raw = str(row.get("outcome") or row.get("kind") or "").lower()
@@ -425,7 +429,7 @@ def _collector_evidence(
             scope=Scope(
                 project=project,
                 workflow=known(str(row["workflow_id"]), "observed") if row.get("workflow_id") else unknown(),
-                check=known(str(row["check_id"]), "observed") if row.get("check_id") else unknown(),
+                check=known(check, "observed") if check else unknown(),
                 step=known(str(row["step_id"]), "observed") if row.get("step_id") else unknown(),
             ),
             outcome=outcome,
@@ -982,12 +986,23 @@ def load_inventory(paths: SourcePaths, *, now: datetime | None = None) -> Invent
                 for e_i, _ in enumerate(events):
                     evidence_disp.append((f"{loc}/ev[{e_i}]", "accepted"))
                 impact = _collector_impact(finding)
+                proof = None
+                # Only the producer's explicit, correlated JUnit pass is
+                # authoritative. An inferred recovery or a lesson is not a pass.
+                if finding.get("junit_check"):
+                    passed = [ev for ev in events if ev.outcome == Outcome.PASSED
+                              and isinstance(ev.observed_at, Known)]
+                    if passed:
+                        ev = max(passed, key=lambda row: row.observed_at.value)
+                        proof = VerifiedRecovery(ev.observed_at.value, ev.scope, ev.evidence_id)
+                declaration = (Declaration.CLOSED if proof or finding.get("status") == "recovered"
+                               else Declaration.OPEN)
                 inv.issues.append(CanonicalIssue(
                     identity=identity,
                     aliases=frozenset(),
                     authority=unknown(UnknownReason.ABSENT),
                     workflow_state=str(finding.get("status") or "active"),
-                    closure=Closure.from_declaration(Declaration.OPEN),
+                    closure=Closure.from_declaration(declaration, recovery=proof),
                     evidence=EvidenceSet(
                         events=events,
                         first_seen=_first_seen(finding),

@@ -673,7 +673,8 @@ def iter_junit(path, project, source, stats):
                        duration_ms=duration, metric='test_ms', message=message, where=ref(path, 0),
                        run_ref=_run_ref(run_id), step_ref=_test_step_ref(case.get('step_ref') or case.get('id') or case_name),
                        task_data={'error_type': scrub(error_type, 120)} if error_type else {},
-                       outcome='failure' if bad is not None else 'success')
+                       outcome=('failure' if bad is not None else
+                                'skipped' if case.find('skipped') is not None else 'success'))
         event['junit'] = True
         event['run_end_at'] = suite_end.get(id(case))
         yield event

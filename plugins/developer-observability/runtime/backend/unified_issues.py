@@ -84,6 +84,7 @@ def build_inbox(
     limit: int | None = None,
     cursor: str | None = None,
     format: str = "full",
+    sort: str = "priority",
 ) -> dict:
     """Production Inbox entry: ingest → reconcile → rank → public projection.
 
@@ -147,6 +148,8 @@ def build_inbox(
             "_now": now,
         }
 
+    if sort not in {"priority", "latest"}:
+        raise ValueError("invalid_sort: expected priority or latest")
     page = build_snapshot_page(
         ranked,
         reconciled,
@@ -155,6 +158,7 @@ def build_inbox(
         limit=int(limit if limit is not None else 40),
         cursor=cursor,
         format=format,
+        sort=sort,
     )
     if format == "compact":
         structured = page["structured"]
@@ -202,11 +206,24 @@ def build_inbox_evidence(
     current = snap.compute_snapshot_id(material)
     # Exact snapshot_id equality only — never accept an `inbox-` / prefix sibling.
     if snapshot_id is not None and str(snapshot_id) != str(current):
-        raise ValueError("snapshot_changed: inbox snapshot changed; restart evidence lookup")
+        if not project:
+            raise ValueError("snapshot_changed: inbox snapshot changed; restart evidence lookup")
+        global_ranked = rank_inventory(reconciled.survivors, now)
+        global_id = snap.compute_snapshot_id(
+            snap.snapshot_material(global_ranked, reconciled, now=now)
+        )
+        if str(snapshot_id) != str(global_id):
+            raise ValueError("snapshot_changed: inbox snapshot changed; restart evidence lookup")
+        current = global_id
     row = resolve_public_id(ranked, issue_id, project=project)
+    recovered = row is None
+    if recovered:
+        row = resolve_public_id(rank_inventory(reconciled.recovered, now), issue_id, project=project)
     if row is None:
         raise ValueError("issue_not_found: no inbox issue with that public id")
     body = project_evidence(row, limit=limit)
+    if recovered:
+        body["state"] = "Recovered"
     body["snapshot_id"] = current
     return body
 

@@ -290,6 +290,7 @@ class ViewerHandler(BaseHTTPRequestHandler):
                     project=value("project"),
                     limit=limit,
                     cursor=value("cursor"),
+                    sort=value("sort", "priority"),
                     format="compact" if fmt == "compact" else "full",
                 )
                 from backend.inbox_public import public_error, wire_snapshot

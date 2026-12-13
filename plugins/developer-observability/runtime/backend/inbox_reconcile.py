@@ -69,6 +69,7 @@ class ReconciledInventory:
     issue_ledger: object | None = None
     evidence_ledger: object | None = None
     owner_map: dict[str, str] = field(default_factory=dict)
+    recovered: list[CanonicalIssue] = field(default_factory=list)
 
     def filter_project(self, project: str | None) -> list[CanonicalIssue]:
         """Owner filtering AFTER merge — identity of survivors is invariant."""
@@ -316,9 +317,14 @@ def global_inventory(inventory: Inventory) -> ReconciledInventory:
     dispositions = [classify_disposition(issue) for issue in survivors]
     # Visible rows: active + needs_recheck (exclusions drop from Inbox list)
     visible = []
+    recovered = []
     for issue, disp in zip(survivors, dispositions):
+        if disp.disposition == "excluded_recovery":
+            recovered.append(issue)
         if disp.disposition.startswith("excluded_"):
             continue
+        if disp.detail == "reopened_after_recovery":
+            issue = replace(issue, closure=replace(issue.closure, triage_hint=TriageHint.ACTIVE))
         # Annotate triage on closure when needs_recheck from classify
         if disp.disposition == "needs_recheck" and issue.closure.triage_hint == TriageHint.ACTIVE:
             issue = replace(
@@ -341,6 +347,7 @@ def global_inventory(inventory: Inventory) -> ReconciledInventory:
 
     return ReconciledInventory(
         survivors=visible,
+        recovered=recovered,
         merge_receipts=receipts,
         disposition_receipts=dispositions,
         ambiguities=list(inventory.ambiguities),

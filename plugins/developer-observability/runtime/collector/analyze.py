@@ -412,7 +412,10 @@ def failures(ctx, events, roll):
         # A tool's failure stays with that tool; other kinds (startup step, realtime_error, log line) share a cause.
         tool = e['step'] if 'tool' in e['kind'] else ''
         test = e.get('pytest_test_id') or (e.get('step') if e.get('junit') or e.get('ci_check') else None)
-        cause = f"test:{test}:{e.get('run_ref') or e['source']}" if test else (
+        # Run IDs identify executions, not the issue. Keep equivalent
+        # JUnit checks together only within the same project and source.
+        test_scope = e['source'] if e.get('junit') else e.get('run_ref') or e['source']
+        cause = f"test:{test}:{test_scope}" if test else (
             signature(e['message']) or f"{e['kind']}/{e['step']}"
         )
         key = (e['project'], cause, tool)
@@ -442,6 +445,8 @@ def failures(ctx, events, roll):
         error_class = 'environment_condition' if condition else 'app_error'
         by_version = dict(by_version)
         extra = {'logged_as': dict(logged.most_common(6)), **({'condition': condition} if condition else {})}
+        if all(e.get('junit') for e in counted or items):
+            extra['junit_check'] = (counted or items)[0]['step']
         if nearby:
             extra['island_error_snapshots'] = {
                 'count': len(nearby),
