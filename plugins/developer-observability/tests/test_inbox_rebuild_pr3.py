@@ -104,6 +104,62 @@ class MergeReceiptDedupe(unittest.TestCase):
             adopted = [r for r in rec.merge_receipts if r.disposition == "adopted_collector" and r.survivor_key == "OBS-23"]
             self.assertEqual(len(adopted), 1, adopted)
 
+    def test_dedup_helper_collapses_duplicate_keys(self):
+        """Two identical tracker identities adopting one collector → one receipt."""
+        from backend.inbox_ingest import Inventory
+        from backend.inbox_reconcile import global_inventory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            support = _iso(_clock() - timedelta(hours=12))
+            write_tracker(root, "agent-plugins", "120", findings=[{
+                "id": "OBS-23",
+                "status": "in_progress",
+                "details": {"Observability issue": "col-aaaaaaaaaaaa"},
+                "first_seen": {"at": support},
+            }], written=support)
+            write_findings(root, [{
+                "finding_key": "col-aaaaaaaaaaaa",
+                "owner_ref": "owner:agent-plugins",
+                "status": "active",
+                "kind": "failure",
+                "event_timeline": [{"outcome": "failure", "at": support, "run_id": "r1"}],
+            }])
+            (root / "config.json").write_text(json.dumps({
+                "projects": {"agent-plugins": {"owners": ["owner:agent-plugins"]}},
+            }))
+            from backend import inbox_ingest as ingest
+
+            inv = ingest.load_inventory(
+                ingest.SourcePaths(
+                    state_dir=root,
+                    findings_path=root / "findings.json",
+                    config_path=root / "config.json",
+                ),
+                now=_clock(),
+            )
+            tracker = next(i for i in inv.issues if i.identity.key == "OBS-23")
+            collector = next(
+                i for i in inv.issues if i.identity.key == "col-aaaaaaaaaaaa"
+            )
+            # Duplicate the tracker so adoption would fan out without unique_receipts.
+            rec = global_inventory(Inventory(
+                issues=[tracker, tracker, collector],
+                now=_clock(),
+            ))
+            keys = [
+                (r.survivor_key, r.disposition, frozenset(r.input_keys))
+                for r in rec.merge_receipts
+            ]
+            self.assertEqual(len(keys), len(set(keys)), keys)
+            adopted = [
+                r for r in rec.merge_receipts
+                if r.disposition == "adopted_collector" and r.survivor_key == "OBS-23"
+            ]
+            self.assertEqual(len(adopted), 1, adopted)
+            # Without dedup the duplicated tracker would emit two identical receipts.
+            self.assertGreaterEqual(len(rec.merge_receipts), 1)
+
 
 class MovingClockSnapshot(unittest.TestCase):
     def test_t_and_t_plus_2s_identical_snapshot_and_cursors(self):
@@ -189,6 +245,53 @@ class CompactContract(unittest.TestCase):
             self.assertEqual(len(seen), len(set(seen)))
             self.assertEqual(len(seen), inventory["counts"]["rows"])
 
+    def test_compact_clips_long_titles_on_wire(self):
+        """Clipping is load-bearing: long source titles must not appear full-length."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            long = "Z" * 200
+            write_tracker(root, "agent-plugins", "1", findings=[{
+                "id": "CLIP-1",
+                "status": "blocked",
+                "headline": long,
+                "event_timeline": [{
+                    "outcome": "failure",
+                    "at": _iso(_clock() - timedelta(hours=1)),
+                    "run_id": "r-clip",
+                }],
+            }], written=_iso(_clock() - timedelta(hours=2)))
+            write_findings(root, [{
+                "finding_key": "col-clip",
+                "owner_ref": "owner:agent-plugins",
+                "status": "active",
+                "kind": "failure",
+                "headline": long,
+                "impact_category": "functional_failure",
+                "event_timeline": [{
+                    "outcome": "failure",
+                    "at": _iso(_clock() - timedelta(hours=1)),
+                    "run_id": "r-clip2",
+                }],
+            }])
+            (root / "config.json").write_text(json.dumps({
+                "projects": {"agent-plugins": {"owners": ["owner:agent-plugins"]}},
+            }))
+            page = unified_issues.build_inbox(
+                state_dir=root, findings_path=root / "findings.json",
+                config_path=root / "config.json", now=_clock(),
+                limit=5, format="compact",
+            )
+            body = page.get("structured") or page
+            blob = page.get("json") or json.dumps(body)
+            self.assertNotIn(long, blob)
+            self.assertLess(page["bytes"], 3000)
+            hero = body.get("hero") or {}
+            if hero.get("title"):
+                self.assertLessEqual(len(hero["title"]), 24)
+            for row in body.get("rows") or []:
+                if row.get("title"):
+                    self.assertLessEqual(len(row["title"]), 24)
+
 
 class SecretSentinelPrivacy(unittest.TestCase):
     def test_no_secret_sentinel_on_http_and_mcp(self):
@@ -257,9 +360,8 @@ class SecretSentinelPrivacy(unittest.TestCase):
 
 class LegacyInspectArgs(unittest.TestCase):
     def test_no_identifier_spelling_dispatch(self):
-        """col-/sto-/colon ids alone must not switch inspect to inbox mode."""
+        """col-/sto-/colon/id- ids alone must not switch inspect to inbox mode."""
         import server as mcp_server
-        # Behavior: without inbox=True, invoke path is used (legacy), even for col- ids.
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             findings = _mid_range_corpus(root, n=3)
@@ -270,15 +372,37 @@ class LegacyInspectArgs(unittest.TestCase):
             os.environ["DEVOBS_FINDINGS_JSON"] = str(findings)
             os.environ["OBSERVABILITY_CONFIG"] = str(root / "config.json")
             try:
-                # Should not raise snapshot_changed from inbox path; may error via legacy API.
-                result = mcp_server.observability_inspect_issue(
-                    "agent-plugins", "col-000000000000", inbox=False, limit=5,
+                page = unified_issues.build_inbox(
+                    state_dir=root, findings_path=findings,
+                    config_path=root / "config.json", now=_clock(),
+                    limit=5, format="full",
                 )
-                # Not an inbox_evidence DTO
-                structured = getattr(result, "structured_content", None) or getattr(result, "structuredContent", None) or {}
-                self.assertNotEqual(structured.get("kind"), "inbox_evidence")
-                # Identifier spelling alone must not select the inbox evidence builder.
-                self.assertNotIn("snapshot_id", structured)
+                opaque = page["hero"]["id"]
+                self.assertTrue(opaque.startswith("id-"), opaque)
+                # inbox=False must stay on the legacy invoke path even for id-/col- tokens.
+                for token in (opaque, "col-000000000000", "sto-deadbeef", "proj:key"):
+                    result = mcp_server.observability_inspect_issue(
+                        "agent-plugins", token, inbox=False, limit=5,
+                    )
+                    structured = (
+                        getattr(result, "structured_content", None)
+                        or getattr(result, "structuredContent", None)
+                        or {}
+                    )
+                    self.assertNotEqual(
+                        structured.get("kind"), "inbox_evidence", token,
+                    )
+                    self.assertNotIn("snapshot_id", structured)
+                # Control: inbox=True with the opaque id does use inbox evidence.
+                ok = mcp_server.observability_inspect_issue(
+                    "agent-plugins", opaque, inbox=True, limit=5,
+                )
+                ok_structured = (
+                    getattr(ok, "structured_content", None)
+                    or getattr(ok, "structuredContent", None)
+                    or {}
+                )
+                self.assertEqual(ok_structured.get("kind"), "inbox_evidence")
             finally:
                 for key, value in previous.items():
                     if value is None:

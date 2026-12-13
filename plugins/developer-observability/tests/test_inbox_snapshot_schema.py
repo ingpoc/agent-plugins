@@ -59,7 +59,9 @@ class FixtureValidates(unittest.TestCase):
         schema = load_inbox_snapshot_schema()
         self.assertEqual(schema["properties"]["schema_version"]["const"], SCHEMA_VERSION)
         self.assertEqual(schema["properties"]["ranking_version"]["const"], RANKING_VERSION)
-        self.assertIn("ranking_version", schema["required"])
+        # Optional on closed v1 (cached payloads); still listed as a property.
+        self.assertNotIn("ranking_version", schema["required"])
+        self.assertIn("ranking_version", schema["properties"])
         self.assertEqual(
             set(schema["$defs"]["state"]["enum"]),
             set(INBOX_STATES),
@@ -112,12 +114,12 @@ class NegativeCases(unittest.TestCase):
             validate_inbox_snapshot(raw)
         self.assertEqual(str(ctx.exception), "invalid_ranking_version")
 
-    def test_missing_ranking_version_rejected(self):
+    def test_missing_ranking_version_accepted_on_v1(self):
+        """Cached v1 payloads without ranking_version must still validate."""
         raw = _load_fixture()
         del raw["ranking_version"]
-        with self.assertRaises(InboxPublicError) as ctx:
-            validate_inbox_snapshot(raw)
-        self.assertIn("missing_field", str(ctx.exception))
+        snap = validate_inbox_snapshot(raw)
+        self.assertEqual(snap.ranking_version, RANKING_VERSION)
 
     def test_wrong_type_rejected(self):
         raw = _load_fixture()

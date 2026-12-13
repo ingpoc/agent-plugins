@@ -3,6 +3,7 @@
 ## 0.1.57
 
 - Inbox rebuild PR 3c invariants: replace sibling-case tests with property-based invariants (conservation of raw locators including collector idless evidence; jobs keyed by path_hash+job_id; snapshot_id hashes failure-day membership and flags; opaque unambiguous public ids; per-build cache only; typed compact overflow). Mutation harness uses executed-branch tracing and kills remove-clipping / receipt-dedup / rejected-verification mutants. Mini corpus matches 491 string / 612 null run_refs and 1103 event_ids. Snapshot wire: real hero/deltas vs previous snapshot (delta 0 when none), BCL from tracker data, null last_seen (never epoch), per-row failure_days; closed schema updated.
+- Astra #176 REWORK fold-in (score-primary kept): compact packing reserves hero+envelope before trimming rows (never null hero / never rank-2-as-hero); `ranking_version` optional on closed v1 for cached payloads (emitters still always send `inbox-priority-v2`); deterministic merge for duplicate collector keys; ranking tests assert complete scoped ID sequences, exact hero identity, tie fixtures, cross-seed equality and full traversal; CI mutation gates (pr2/pr3/pr3b/pr3c) + assertion lint; full-parent fail-before worktree (assertion failures only).
 
 ## 0.1.56
 

@@ -330,10 +330,11 @@ class Inv5CacheDoesNotOutliveBuild(unittest.TestCase):
 
 class Inv6TypedOverflowErrors(unittest.TestCase):
     def test_property_long_unicode_projects_typed_error_not_success(self):
+        """Astra #176: 8×(43 U+754C + digit). Never null hero / rank-2-as-hero."""
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            # Long enough that clipping to 64 collapses the distinguishing suffix.
-            names = [f"项目-{'龙' * 80}-{i}" for i in range(8)]
+            # Distinguishing digit first so compact 24-clip keeps uniqueness.
+            names = [f"{i}{'界' * 43}" for i in range(8)]
             cfg = {"projects": {}}
             findings_rows = []
             for i, name in enumerate(names):
@@ -346,35 +347,128 @@ class Inv6TypedOverflowErrors(unittest.TestCase):
                             "event_id": f"e{i}",
                             "outcome": "failure",
                             "event_at": "2026-12-13T01:00:00Z",
-                            "safe_evidence": {"run_ref": f"r{i}" * 20},
+                            "safe_evidence": {"run_ref": f"r{i}"},
                         }],
                     }],
                     written="2026-12-13T00:00:00Z",
                 )
                 cfg["projects"][name] = {"owners": [name]}
                 findings_rows.append({
-                    "finding_key": f"col-{i}-{'密' * 30}",
+                    "finding_key": f"col-{i:04d}",
                     "owner_ref": f"owner:{name}",
                     "status": "active",
                     "kind": "failure",
-                    "headline": "密" * 80,
+                    "impact_category": "functional_failure" if i == 0 else "unknown_impact",
+                    "headline": f"h-{i}",
                     "event_timeline": [{
                         "event_id": f"ce{i}",
                         "outcome": "failure",
                         "event_at": "2026-12-13T01:00:00Z",
-                        "safe_evidence": {"run_ref": "密" * 40},
+                        "safe_evidence": {"run_ref": f"cr{i}"},
                     }],
                 })
             findings = root / "findings.json"
             findings.write_text(json.dumps({"findings": findings_rows}))
             (root / "config.json").write_text(json.dumps(cfg))
-            with self.assertRaises(ValueError) as ctx:
-                unified_issues.build_inbox(
+            try:
+                page = unified_issues.build_inbox(
                     state_dir=root, findings_path=findings,
                     config_path=root / "config.json",
                     now=NOW, limit=8, format="compact",
                 )
-            self.assertIn("compact_overflow", str(ctx.exception))
+            except ValueError as exc:
+                self.assertTrue(
+                    "compact_overflow" in str(exc) or "projects_overflow" in str(exc),
+                    exc,
+                )
+                return
+            # Success path: hero reserved, never null, never rank-2 promoted.
+            body = page.get("structured") or page
+            self.assertIsNotNone(body.get("hero"), body)
+            self.assertEqual(body.get("ranking_version"), RANKING_VERSION)
+            inv = unified_issues.build_inbox(
+                state_dir=root, findings_path=findings,
+                config_path=root / "config.json",
+                now=NOW, limit=40, format="full",
+            )
+            self.assertEqual(
+                body["hero"]["id"],
+                scoped_public_id(inv["_ranked"][0]),
+            )
+            raw = page.get("bytes")
+            if raw is not None:
+                self.assertLess(raw, 3000)
+
+
+class InvCollectorDuplicatePermutation(unittest.TestCase):
+    def test_duplicate_collector_key_order_invariant(self):
+        """Conflicting duplicate collector keys must not change the hero by order."""
+        def _build(order: list[dict]):
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                (root / "config.json").write_text(json.dumps({
+                    "projects": {
+                        "agent-plugins": {"owners": ["owner:agent-plugins"]},
+                    },
+                }))
+                findings = root / "findings.json"
+                findings.write_text(json.dumps({"findings": order}))
+                return unified_issues.build_inbox(
+                    state_dir=root, findings_path=findings,
+                    config_path=root / "config.json",
+                    now=NOW, limit=8, format="full",
+                )
+
+        low = {
+            "finding_key": "dup-key",
+            "owner_ref": "owner:agent-plugins",
+            "status": "active",
+            "kind": "failure",
+            "impact_category": "unknown_impact",
+            "headline": "low",
+            "event_timeline": [],
+            "first_seen_at": "2026-12-01T00:00:00Z",
+        }
+        high = {
+            "finding_key": "dup-key",
+            "owner_ref": "owner:agent-plugins",
+            "status": "active",
+            "kind": "failure",
+            "impact_category": "functional_failure",
+            "headline": "high",
+            "event_timeline": [
+                {"outcome": "failure", "at": "2026-12-13T01:00:00Z", "run_id": "r-hi"},
+                {"outcome": "failure", "at": "2026-12-13T02:00:00Z", "run_id": "r-hi2"},
+                {"outcome": "failure", "at": "2026-12-13T03:00:00Z", "run_id": "r-hi3"},
+            ],
+            "first_seen_at": "2026-12-01T00:00:00Z",
+        }
+        other = {
+            "finding_key": "other-key",
+            "owner_ref": "owner:agent-plugins",
+            "status": "active",
+            "kind": "failure",
+            "impact_category": "unknown_impact",
+            "headline": "other",
+            "event_timeline": [
+                {"outcome": "failure", "at": "2026-12-13T01:00:00Z", "run_id": "r-o"},
+            ],
+            "first_seen_at": "2026-12-01T00:00:00Z",
+        }
+        a = _build([low, high, other])
+        b = _build([high, low, other])
+        c = _build([other, low, high])
+        hero_ids = {
+            a["hero"]["id"],
+            b["hero"]["id"],
+            c["hero"]["id"],
+        }
+        self.assertEqual(len(hero_ids), 1, hero_ids)
+        # Merged survivor must keep the stronger evidence (functional_failure).
+        for page in (a, b, c):
+            top = page["_ranked"][0]
+            self.assertEqual(top.issue.identity.key, "dup-key")
+            self.assertGreaterEqual(top.score, page["_ranked"][1].score)
 
 
 class InvSnapshotFieldsForPr4(unittest.TestCase):

@@ -11,7 +11,6 @@
     "format",
     "snapshot_id",
     "scope_digest",
-    "ranking_version",
     "band",
     "hero",
     "counts",
@@ -50,7 +49,7 @@
     "ranking_version": {
       "type": "string",
       "const": "inbox-priority-v2",
-      "description": "Score-primary ranking contract; UI must not re-rank"
+      "description": "Optional on closed v1 for cached payloads; emitters always send inbox-priority-v2. Adding it as required in-place broke strict readers."
     },
     "band": {
       "type": "string",

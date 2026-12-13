@@ -26,3 +26,4 @@ plugins/agent-computer-use/runtime/voice-cua/*.spec
 .env.*
 services/*/node_modules/
 services/*/.env
+.coverage_mutate

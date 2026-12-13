@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Structural mutation checks for Inbox ranking PR 3b.
+"""Structural mutation + full-parent fail-before for Inbox ranking (PR 3b/3c).
 
-Harness: clean baseline must pass; one mutation; mutant branch text present;
-named unittest fails with AssertionError on public output; restore + purge pyc.
-Also replays the sibling suite against archived old tip ``f8e769e3``
-(needs_recheck sort tier before score) and expects assertion failures only.
+Clean baseline must pass. Each mutant must break a named public-behavior test
+with AssertionError. Fail-before checks out the FULL parent tip in a worktree
+(not a swapped ranker with a rewritten version) and counts assertion failures
+only — KeyError/ImportError is not proof.
 """
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,13 +23,15 @@ OLD_TIP = "f8e769e34e928b9eefc33a937b08f6eca9fdc857"
 SUITE = "test_inbox_ranking_pr3b"
 
 
-def run_tests(pattern: str) -> tuple[int, str]:
+def run_tests(pattern: str, *, cwd: Path | None = None, runtime: Path | None = None) -> tuple[int, str]:
+    tests = (cwd / "tests") if cwd else TESTS
+    runtime_root = (cwd / "runtime") if cwd else (PLUGIN / "runtime")
     proc = subprocess.run(
         [sys.executable, "-m", "unittest", pattern, "-v"],
-        cwd=str(TESTS),
+        cwd=str(tests),
         env={
             **{k: v for k, v in os.environ.items()},
-            "PYTHONPATH": f"{PLUGIN / 'runtime'}:{TESTS}",
+            "PYTHONPATH": f"{runtime_root}:{tests}",
             "DEVOBS_SKIP_LAUNCHCTL": "1",
             "PYTHONDONTWRITEBYTECODE": "1",
         },
@@ -94,52 +97,147 @@ CASES = [
         ),
         "proof": "MUTATION: restore needs_recheck as a sort tier",
     },
+    {
+        "name": "reverse_exact_score_recheck_preference",
+        "edits": [(
+            RUNTIME / "inbox_ranking.py",
+            "            -row.score,\n"
+            "            0 if row.needs_recheck else 1,\n"
+            "            0 if row.confirmed_current_critical else 1,\n",
+            "            -row.score,\n"
+            "            # MUTATION: reverse exact-score recheck preference\n"
+            "            0 if (not row.needs_recheck) else 1,\n"
+            "            0 if row.confirmed_current_critical else 1,\n",
+        )],
+        "test": "test_inbox_ranking_pr3b.PropertyScorePrimaryRanking.test_exact_score_tie_prefers_needs_recheck",
+        "proof": "MUTATION: reverse exact-score recheck preference",
+    },
+    {
+        "name": "select_rank_two_as_hero",
+        "edits": [(
+            RUNTIME / "inbox_public.py",
+            "    # Hero is always rank-1; list pages the remainder so hero is never repeated.\n"
+            "    hero_row = ranked[0] if ranked else None\n"
+            "    list_ranked = ranked[1:] if ranked else []\n",
+            "    # MUTATION: select rank two as hero\n"
+            "    hero_row = ranked[1] if len(ranked) > 1 else (ranked[0] if ranked else None)\n"
+            "    list_ranked = [r for r in ranked if r is not hero_row]\n",
+        )],
+        "test": (
+            "test_inbox_ranking_pr3b.PropertyScorePrimaryRanking"
+            ".test_pagination_cursors_preserve_global_score_order"
+        ),
+        "proof": "MUTATION: select rank two as hero",
+    },
+    {
+        "name": "pagination_skips_one_row",
+        "edits": [(
+            RUNTIME / "inbox_public.py",
+            "    returned = len(rows)\n"
+            "    more = (start + returned) < len(list_ranked)\n"
+            "    next_offset = start + returned\n",
+            "    returned = len(rows)\n"
+            "    more = (start + returned) < len(list_ranked)\n"
+            "    # MUTATION: full pagination advances one extra row\n"
+            "    next_offset = start + returned + 1\n",
+        )],
+        "test": (
+            "test_inbox_ranking_pr3b.PropertyScorePrimaryRanking"
+            ".test_pagination_cursors_preserve_global_score_order"
+        ),
+        "proof": "MUTATION: full pagination advances one extra row",
+    },
+    {
+        "name": "reverse_compact_candidate_order",
+        "edits": [(
+            RUNTIME / "inbox_public.py",
+            "    limit = max(1, min(int(limit or 8), 20))\n"
+            "    window = list_ranked[start:]\n",
+            "    limit = max(1, min(int(limit or 8), 20))\n"
+            "    # MUTATION: reverse compact candidate order\n"
+            "    window = list(reversed(list_ranked[start:]))\n",
+        )],
+        "test": (
+            "test_inbox_ranking_pr3b.PropertyScorePrimaryRanking"
+            ".test_seeded_live_shaped_invariants_across_permutations"
+        ),
+        "proof": "MUTATION: reverse compact candidate order",
+    },
 ]
 
 
+def _count_assertion_failures(out: str) -> tuple[list[str], list[str]]:
+    fails = [ln for ln in out.splitlines() if ln.startswith("FAIL:")]
+    errors = [ln for ln in out.splitlines() if ln.startswith("ERROR:")]
+    return fails, errors
+
+
+def fail_before_full_parent() -> list[str]:
+    """Checkout FULL parent commit; overlay tip ranking tests; count assertions."""
+    failures: list[str] = []
+    print(f"== full-parent fail-before {OLD_TIP[:12]} ==")
+    tip_test = TESTS / "test_inbox_ranking_pr3b.py"
+    if not tip_test.is_file():
+        return ["fail-before:missing-tip-test"]
+    with tempfile.TemporaryDirectory(prefix="inbox-pr3b-failbefore-") as td:
+        wt = Path(td) / "wt"
+        proc = subprocess.run(
+            ["git", "-C", str(REPO), "worktree", "add", "--detach", str(wt), OLD_TIP],
+            capture_output=True, text=True,
+        )
+        if proc.returncode != 0:
+            print(proc.stderr or proc.stdout)
+            return ["fail-before:worktree"]
+        try:
+            dest = wt / "plugins" / "developer-observability" / "tests" / "test_inbox_ranking_pr3b.py"
+            dest.write_text(tip_test.read_text(encoding="utf-8"), encoding="utf-8")
+            # Helpers the tip test imports must exist on the parent tip.
+            for name in ("inbox_prod_helpers.py",):
+                src = TESTS / name
+                if src.is_file():
+                    shutil.copy2(src, dest.parent / name)
+            code, out = run_tests(SUITE, cwd=wt / "plugins" / "developer-observability")
+            fails, errors = _count_assertion_failures(out)
+            summary = next(
+                (ln for ln in out.splitlines() if ln.startswith("FAILED") or ln == "OK"),
+                "",
+            )
+            print(summary or out[-800:])
+            print(
+                f"fail-before counts: assertion_FAIL={len(fails)} "
+                f"ERROR={len(errors)} exit={code}"
+            )
+            for ln in fails:
+                print("  FAIL", ln[:220])
+            for ln in errors:
+                print("  ERROR", ln[:220])
+            # Proof: at least 3 assertion-failing methods; KeyError must not be
+            # counted as the only evidence.
+            methods = {ln.split("(")[0].replace("FAIL: ", "").strip() for ln in fails}
+            if len(methods) < 3:
+                print(out[-3000:])
+                failures.append("fail-before:too-few-assertion-methods")
+                print(
+                    f"FAIL: expected ≥3 assertion-failing methods, got {len(methods)}: "
+                    f"{sorted(methods)}"
+                )
+            else:
+                print(f"ok: fail-before assertion methods={sorted(methods)}")
+            if any("KeyError" in ln or "ranking_version" in ln for ln in errors):
+                print("note: KeyError/ranking_version ERROR present (not counted as fail-before proof)")
+            if code == 0:
+                failures.append("fail-before:suite-passed")
+        finally:
+            subprocess.run(
+                ["git", "-C", str(REPO), "worktree", "remove", "--force", str(wt)],
+                capture_output=True, text=True,
+            )
+    return failures
+
+
 def main() -> int:
-    failures = []
-    print(f"== old-tip replay {OLD_TIP[:12]} ==")
-    ranking_path = RUNTIME / "inbox_ranking.py"
-    tip_blob = ranking_path.read_text(encoding="utf-8")
-    old_blob = subprocess.run(
-        ["git", "-C", str(REPO), "show",
-         f"{OLD_TIP}:plugins/developer-observability/runtime/backend/inbox_ranking.py"],
-        check=True, capture_output=True, text=True,
-    ).stdout
-    if "0 if row.needs_recheck else 1" not in old_blob:
-        print("FAIL: old tip ranking missing needs_recheck sort tier")
-        return 1
-    # Keep tip ranking_version so snapshot contract still validates; only the
-    # pre-score needs_recheck tier from f8e769e3 must drive assertion failures.
-    if 'RANKING_VERSION = "inbox-priority-v1"' in old_blob:
-        old_blob = old_blob.replace(
-            'RANKING_VERSION = "inbox-priority-v1"',
-            'RANKING_VERSION = "inbox-priority-v2"',
-            1,
-        )
-    try:
-        ranking_path.write_text(old_blob, encoding="utf-8")
-        purge_pyc_for({ranking_path})
-        code, out = run_tests(SUITE)
-        fail_lines = [ln for ln in out.splitlines() if ln.startswith("FAIL:")]
-        err_lines = [ln for ln in out.splitlines() if ln.startswith("ERROR:")]
-        summary = next(
-            (ln for ln in out.splitlines() if ln.startswith("FAILED") or ln == "OK"),
-            "",
-        )
-        print(summary or out[-800:])
-        if code == 0 or not fail_lines or err_lines:
-            print(out[-2500:])
-            failures.append("old-tip-replay")
-            print("FAIL: old-tip replay did not yield assertion failures only")
-        else:
-            print(f"ok: old tip → {len(fail_lines)} FAIL / {len(err_lines)} ERROR")
-            for ln in fail_lines[:10]:
-                print(" ", ln[:220])
-    finally:
-        ranking_path.write_text(tip_blob, encoding="utf-8")
-        purge_pyc_for({ranking_path})
+    failures: list[str] = []
+    failures.extend(fail_before_full_parent())
 
     for case in CASES:
         originals = {path: path.read_text(encoding="utf-8") for path, _, _ in case["edits"]}
@@ -169,8 +267,8 @@ def main() -> int:
                 print(out[-2500:])
                 failures.append(case["name"])
                 print(
-                    f"FAIL: mutation {case['name']} did not break "
-                    f"{case['test']} with an assertion"
+                    f"FAIL: mutation {case['name']} SURVIVED "
+                    f"{case['test']} (no assertion failure)"
                 )
             else:
                 print(f"ok: mutation broke the test (exit {code})")
@@ -185,7 +283,7 @@ def main() -> int:
     if failures:
         print("MUTATION_CHECK_FAILED", failures)
         return 1
-    print("MUTATION_CHECK_OK", len(CASES), "+ old-tip replay")
+    print("MUTATION_CHECK_OK", len(CASES), "+ full-parent fail-before")
     return 0
 
 

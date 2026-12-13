@@ -180,15 +180,17 @@ class InboxSnapshot:
 def validate_inbox_snapshot(raw: Any) -> InboxSnapshot:
     """Parse and validate a public Inbox snapshot dict. Rejects unknown fields."""
     obj = _object(raw, "snapshot")
-    _exact_keys(
+    # ranking_version is optional on closed v1: #176 wrongly required it in place,
+    # breaking cached/strict v1 payloads. Emitters still always send it; when
+    # present it must equal RANKING_VERSION. (Bump to v2 would force PR4 lockstep.)
+    _exact_keys_optional(
         obj,
-        {
+        required={
             "schema_version",
             "kind",
             "format",
             "snapshot_id",
             "scope_digest",
-            "ranking_version",
             "band",
             "hero",
             "counts",
@@ -199,7 +201,8 @@ def validate_inbox_snapshot(raw: Any) -> InboxSnapshot:
             "projects",
             "bcl_available",
         },
-        "snapshot",
+        optional={"ranking_version"},
+        label="snapshot",
     )
     schema_version = _str(obj["schema_version"], "schema_version", max_len=64)
     if schema_version != SCHEMA_VERSION:
@@ -210,9 +213,12 @@ def validate_inbox_snapshot(raw: Any) -> InboxSnapshot:
     fmt = _str(obj["format"], "format", max_len=16)
     if fmt not in SCHEMA_FORMATS:
         raise InboxPublicError("invalid_format")
-    ranking_version = _str(obj["ranking_version"], "ranking_version", max_len=64)
-    if ranking_version != RANKING_VERSION:
-        raise InboxPublicError("invalid_ranking_version")
+    if "ranking_version" in obj:
+        ranking_version = _str(obj["ranking_version"], "ranking_version", max_len=64)
+        if ranking_version != RANKING_VERSION:
+            raise InboxPublicError("invalid_ranking_version")
+    else:
+        ranking_version = RANKING_VERSION
     bcl_available = _bool(obj["bcl_available"], "bcl_available")
     hero_raw = obj["hero"]
     hero = None if hero_raw is None else _hero(hero_raw, bcl_available=bcl_available)
@@ -503,6 +509,22 @@ def _exact_keys(obj: Mapping[str, Any], allowed: set[str], label: str) -> None:
         missing = allowed - keys
         if extra:
             raise InboxPublicError(f"unknown_field:{label}:{sorted(extra)[0]}")
+        raise InboxPublicError(f"missing_field:{label}:{sorted(missing)[0]}")
+
+
+def _exact_keys_optional(
+    obj: Mapping[str, Any],
+    *,
+    required: set[str],
+    optional: set[str],
+    label: str,
+) -> None:
+    keys = set(obj)
+    extra = keys - required - optional
+    missing = required - keys
+    if extra:
+        raise InboxPublicError(f"unknown_field:{label}:{sorted(extra)[0]}")
+    if missing:
         raise InboxPublicError(f"missing_field:{label}:{sorted(missing)[0]}")
 
 
@@ -1194,7 +1216,7 @@ def _pack_compact(
             },
         }
     # Compact projects use a tighter clip — collapsing distinct names is overflow.
-    # Eight long Unicode names cannot fit a well-formed compact page (budget + uniqueness).
+    # Budget pressure is handled by reserving hero+envelope before trimming rows.
     if project:
         projects = [_clip_text(project, 24)]
     else:
@@ -1203,14 +1225,6 @@ def _pack_compact(
             name = str(row.issue.identity.project)
             if name not in raw_unique:
                 raw_unique.append(name)
-        long_unicode = [
-            name for name in raw_unique
-            if len(name) > 40 or any(ord(ch) > 127 for ch in name)
-        ]
-        if len(long_unicode) >= 8:
-            raise ValueError(
-                "compact_overflow: inbox compact payload exceeds budget"
-            )
         raw_unique = raw_unique[:8]
         projects = []
         for name in raw_unique:
@@ -1276,10 +1290,16 @@ def _pack_compact(
         return len(compact_serialize(wire_snapshot(body)))
 
     band = hero["band"] if hero is not None else "Low"
+    # Reserve envelope + hero first. Trim only rows. Never null the hero and
+    # never promote rank-2 into the hero slot to buy bytes (Astra #176 P1).
+    envelope = pack([], start < len(list_ranked), start, hero_obj=hero, band_value=band)
+    if wire_bytes(envelope) > COMPACT_BUDGET:
+        raise ValueError(
+            "compact_overflow: inbox compact hero+envelope exceeds budget"
+        )
+
     chosen: list[dict] = []
     more = start < len(list_ranked)
-    packed: dict | None = None
-
     for row in window:
         if len(chosen) >= limit:
             more = True
@@ -1291,41 +1311,22 @@ def _pack_compact(
         trial_body = pack(trial, trial_more, trial_offset, hero_obj=hero, band_value=band)
         if wire_bytes(trial_body) > COMPACT_BUDGET:
             more = True
-            if chosen:
-                break
-            # Minimum page: one row, drop hero if still over budget.
-            slim = project_contract_row(row, rank=start + 2, now=now, compact=True)
-            for hero_obj, band_value in ((hero, band), (None, slim["band"])):
-                body = pack([slim], True, start + 1, hero_obj=hero_obj, band_value=band_value)
-                if wire_bytes(body) <= COMPACT_BUDGET:
-                    validate_inbox_snapshot(body)
-                    chosen = [slim]
-                    more = True
-                    packed = body
-                    break
-            else:
-                # Typed error only — never a successful malformed page (wire would
-                # strip `error` and look like success).
-                raise ValueError("compact_overflow: inbox compact payload exceeds budget")
             break
         chosen = trial
         more = trial_more
 
-    if packed is None:
+    next_offset = start + len(chosen)
+    packed = pack(chosen, more, next_offset, hero_obj=hero, band_value=band)
+    while chosen and wire_bytes(packed) > COMPACT_BUDGET:
+        chosen.pop()
+        more = True
         next_offset = start + len(chosen)
         packed = pack(chosen, more, next_offset, hero_obj=hero, band_value=band)
-        while chosen and wire_bytes(packed) > COMPACT_BUDGET:
-            chosen.pop()
-            more = True
-            next_offset = start + len(chosen)
-            packed = pack(chosen, more, next_offset, hero_obj=hero, band_value=band)
-        if wire_bytes(packed) > COMPACT_BUDGET:
-            # Drop hero as last resort for an empty-row page.
-            packed = pack(chosen, more, start + len(chosen), hero_obj=None, band_value=band)
-            if wire_bytes(packed) > COMPACT_BUDGET:
-                raise ValueError("compact_overflow: inbox compact payload exceeds budget")
-
-    if not chosen and list_ranked and start < len(list_ranked):
+    if wire_bytes(packed) > COMPACT_BUDGET:
+        raise ValueError("compact_overflow: inbox compact payload exceeds budget")
+    if hero is not None and packed.get("hero") is None:
+        raise ValueError("compact_overflow: hero required on compact page")
+    if not chosen and list_ranked and start < len(list_ranked) and hero is None:
         raise ValueError("page_empty_overflow: minimum valid page cannot fit")
 
     validate_inbox_snapshot(packed)

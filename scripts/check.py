@@ -881,6 +881,18 @@ def validate_plugin(root: Path) -> list[str]:
             if result.returncode != 0:
                 detail = (result.stderr or result.stdout or "boundary lint failed").strip()
                 errors.append(f"{root}: check_inbox_boundaries: {detail}")
+        # Fail tests that compute expected/got without asserting (Astra #176).
+        assert_lint = ROOT / "scripts" / "check_inbox_test_assertions.py"
+        if assert_lint.is_file():
+            result = subprocess.run(
+                [sys.executable, str(assert_lint)],
+                cwd=str(ROOT),
+                capture_output=True,
+                text=True,
+            )
+            if result.returncode != 0:
+                detail = (result.stderr or result.stdout or "assertion lint failed").strip()
+                errors.append(f"{root}: check_inbox_test_assertions: {detail}")
     return errors
 
 
