@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.56
+
+- Inbox ranking PR 3b (`inbox-priority-v2`): priority score is the PRIMARY sort key (band = f(score)); `needs_recheck` preference applies only on exact score ties. Public snapshot wire carries `ranking_version`. Fixes live Mini first-glance (recheck tier stole hero from Critical actives).
+
 ## 0.1.55
 
 - Inbox rebuild PR 3 Astra REWORK follow-up: structural boundary fixes for F1–F4/F6 and P1–P2 (raw evidence enumeration, hash-scoped joins, path_hash authority, per-build doc cache, public redaction, wire_snapshot-only MCP/HTTP, exact snapshot binding, scoped opaque ids, timeline_day in snapshot material, public_error, real hero/deltas/BCL/timestamps); sibling production-entry tests; strengthened `mutate_inbox_pr3` with baseline/proof/pyc purge; F5 deferred to PR 4.

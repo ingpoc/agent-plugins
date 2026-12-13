@@ -18,6 +18,7 @@ from .inbox_public import (
     resolve_public_id,
 )
 from .inbox_ranking import (
+    RANKING_VERSION,
     CadencePolicy,
     RankedIssue,
     golden_score_example,
@@ -27,7 +28,6 @@ from .inbox_ranking import (
 from .inbox_reconcile import ReconciledInventory, global_inventory
 from . import inbox_snapshot as snap
 
-RANKING_VERSION = "inbox-priority-v1"
 SCHEMA_VERSION = "unified-issue/v2"
 
 
