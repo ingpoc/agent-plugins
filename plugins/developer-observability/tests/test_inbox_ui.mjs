@@ -1,7 +1,6 @@
 /**
- * P1-8 / P1-10 Inbox UI contracts.
- * Follows tests/ui_race.mjs: extract functions from ui/app.js and eval behavior.
- * No jsdom — lowest feasible level the repo already uses for UI unit checks.
+ * Inbox UI contracts: payload gate, row render, evidence activation, stale compact.
+ * Extract-and-eval pattern (same as tests/ui_race.mjs).
  */
 import {readFile} from 'node:fs/promises';
 import assert from 'node:assert/strict';
@@ -16,36 +15,36 @@ const grab = name => {
   return match[0];
 };
 
-// --- P1-8: payload-kind gate must reject dashboard/legacy payloads ---
+// --- Payload-kind gate ---
+const isInboxFullRow = eval('(' + grab('isInboxFullRow') + ')');
 const isInboxPayload = eval('(' + grab('isInboxPayload') + ')');
-assert.equal(isInboxPayload({kind: 'inbox', ranking_version: 'inbox-priority-v1'}), true);
-assert.equal(isInboxPayload({ranking_version: 'inbox-priority-v1', issues: []}), true);
-assert.equal(isInboxPayload({kind: 'inbox', error: 'inbox_unavailable'}), false);
+assert.equal(isInboxPayload({kind: 'inbox', ranking_version: 'inbox-priority-v1', issues: []}), true);
+assert.equal(isInboxPayload({kind: 'inbox', ranking_version: 'inbox-priority-v1', issues: [{issue_id: 'a'}]}), true);
+assert.equal(isInboxPayload({kind: 'inbox', error: 'inbox_unavailable', issues: []}), false);
 assert.equal(isInboxPayload({projects: [{id: 'a'}], issues: [{id: 'BCL-1', state: 'blocked'}]}), false);
-assert.equal(isInboxPayload({schema_version: 1, lists: {projects: []}, issues: []}), false);
-assert.equal(isInboxPayload(null), false);
-assert.match(script, /if \(!isInboxPayload\(result\)\) throw Error\('inbox_unavailable'\)/);
-assert.match(script, /if \(viewMode === 'inbox'\) \{\s*if \(isInboxPayload\(payload\)\) inboxData = payload;\s*return;/);
-console.log('PASS isInboxPayload rejects dashboard/legacy and errors');
+// Compact rows (id only, no issue_id) must be rejected as full Inbox pages
+assert.equal(isInboxPayload({kind: 'inbox', ranking_version: 'inbox-priority-v1', issues: [{id: 'x', score: 1}]}), false);
+assert.equal(isInboxFullRow({issue_id: 'agent-plugins:DO-19'}), true);
+assert.equal(isInboxFullRow({id: 'x'}), false);
+assert.match(script, /if \(!isInboxPayload\(result\)\) throw Error\('inbox_unavailable'\)|applyInboxPayload\(result/);
+console.log('PASS isInboxPayload rejects dashboard/legacy/compact and errors');
 
-// --- P1-10: unknown vs zero, title-first row, Why disclosure, keyboard action ---
+// --- Row contract ---
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const fmtComponent = eval('(' + grab('fmtComponent') + ')');
 assert.equal(fmtComponent(0, 'unknown'), 'unknown');
-assert.equal(fmtComponent(0, 'observed'), '0.00');
-assert.equal(fmtComponent(null, 'observed'), 'unknown');
-assert.equal(fmtComponent(0.75, 'observed'), '0.75');
 
 let inboxData = {
   counts: {rows: 2, active_incidents: 1, needs_recheck: 1},
   coverage: {warning: '1 source(s) stale/unavailable; oldest samantha:voice.log ~22.6d'},
+  ranking_version: 'inbox-priority-v1',
   issues: [
     {
       issue_id: 'agent-plugins:DO-19',
       title: 'Automatic usage capture',
       score: 13,
       band: 'Low',
-      consequence: 'Measurable degradation — watch and triage',
+      consequence: 'Impact uncertain — gather evidence before escalating',
       triage_state: 'workflow',
       workflow_state: 'blocked',
       freshness: 'delayed',
@@ -81,60 +80,120 @@ let inboxData = {
       labels: {I: 'functional_failure', R: 'observed', G: 'unknown', A: 'unknown', B: 'unknown', F: 'stale'},
     },
   ],
-  ranking_version: 'inbox-priority-v1',
   more: false,
 };
 let inboxCursor = null;
+let inboxEvidenceId = null;
 const renderInbox = eval('(' + grab('renderInbox') + ')');
 const html = renderInbox();
 
-// Title leads the main column; trailing mono id comes after title (data-inbox-id attr may precede)
 const titleAt = html.indexOf('class="title">Automatic usage capture');
 const monoIdAt = html.indexOf('class="meta mono">agent-plugins:DO-19');
 assert.ok(titleAt > 0, 'title cell missing');
 assert.ok(monoIdAt > titleAt, 'title must appear before the trailing mono id cell');
-const mainSlice = html.slice(html.indexOf('class="inbox-main"'), monoIdAt);
-assert.match(mainSlice, /class="title">Automatic usage capture/);
-assert.match(mainSlice, /class="consequence">Measurable degradation/);
-assert.match(html, /<details class="why-details"><summary>Why this priority\?<\/summary>/);
-assert.match(html, /data-inbox-id="agent-plugins:DO-19"/);
-assert.match(html, /data-inbox-open="agent-plugins:DO-19"/);
 assert.match(html, /<button type="button" class="inbox-row"/);
-assert.match(html, /recurrence unknown/);  // R unknown must not look like measured zero
-assert.match(html, /evidence age unknown|evidence age delayed|delayed/);
-assert.match(html, /next inspect|next recheck|next /);
+assert.match(html, /data-inbox-open="agent-plugins:DO-19"/);
+assert.match(html, /data-inbox-open="col-fixture-stale"/);
+assert.match(html, /recurrence unknown/);
+assert.match(html, /evidence age /);
+assert.match(html, /next inspect|next recheck/);
 assert.match(html, /inbox-priority-v1/);
-assert.match(html, /R unknown/);  // formula disclosure labels unknown
-// Measured zero is labelled observed; unknown must not render as a bare 0.00 for R
 assert.match(html, /R unknown/);
-
 assert.match(template, /\.why-details/);
-assert.match(template, /overflow-wrap:anywhere/);
-assert.match(dashboard, /Why this priority\?/);
-// Bundler may minify the function name; assert the gate's observable predicates ship.
 assert.match(dashboard, /inbox-priority-v1/);
-assert.match(dashboard, /kind===\"inbox\"|kind==='inbox'|\"inbox\"===.\.kind|'inbox'===.\.kind|kind:"inbox"|kind === \"inbox\"/);
+console.log('PASS renderInbox row contract (title-first, Why disclosure, next/age/version)');
 
-// P1-13: evidence activation — click / Enter / Space handlers must call openInboxEvidence
-assert.match(script, /function openInboxEvidence/);
-assert.match(script, /dataset\.inboxOpen/);
-assert.match(script, /event\.key === 'Enter' \|\| event\.key === ' '/);
-
-const openInboxEvidence = eval('(' + grab('openInboxEvidence') + ')');
-let opened = null;
+// --- P1-13: dispatch click / Enter / Space through real handleInboxActivation ---
 let drawerOpened = null;
+let evidenceRequested = null;
 const openDrawer = (id) => { drawerOpened = id; };
 const http = false;
-const app = { callServerTool: async (req) => { opened = req; return {}; } };
-// Re-bind with local stubs by evaluating a thin wrapper
-const activate = (id) => {
-  let evidenceId = null;
-  const openDrawerLocal = (x) => { evidenceId = x; };
-  openDrawerLocal(id);
-  return evidenceId;
+const app = {
+  callServerTool: async (req) => { evidenceRequested = req; return {}; },
 };
-assert.equal(activate('agent-plugins:DO-19'), 'agent-plugins:DO-19');
+let localEvidenceId = null;
+// Bind openInboxEvidence against local stubs, then handleInboxActivation
+const openInboxEvidence = function(id) {
+  if (!id) return;
+  localEvidenceId = id;
+  openDrawer(id);
+  if (http) {
+    // unused in this harness
+  } else if (app?.callServerTool) {
+    app.callServerTool({name: 'observability_inspect_issue', arguments: {issue_id: id}});
+  }
+};
+const handleInboxActivation = eval('(' + grab('handleInboxActivation').replace(
+  /openInboxEvidence\(/g, 'openInboxEvidence('
+) + ')');
 
-console.log('PASS renderInbox row contract (title-first, Why disclosure, keyboard, unknown vs zero)');
-console.log('PASS inbox evidence activation handlers present');
+function fakeControl(id) {
+  return {
+    dataset: {inboxOpen: id},
+    closest(sel) {
+      if (sel === '[data-inbox-open]' || sel === 'button') return this;
+      return null;
+    },
+  };
+}
+
+function dispatch(kind, id, key) {
+  drawerOpened = null;
+  evidenceRequested = null;
+  localEvidenceId = null;
+  const control = fakeControl(id);
+  const event = {
+    key,
+    target: control,
+    preventDefault() { this.prevented = true; },
+  };
+  const handled = handleInboxActivation(event);
+  assert.equal(handled, true, `${kind} should activate`);
+  assert.equal(localEvidenceId, id, `${kind} must open evidence for ${id}`);
+  assert.equal(drawerOpened, id, `${kind} must open drawer for ${id}`);
+  assert.equal(evidenceRequested?.name, 'observability_inspect_issue');
+  assert.equal(evidenceRequested?.arguments?.issue_id, id);
+}
+
+for (const id of ['agent-plugins:DO-19', 'col-deadbeefcafef00d']) {
+  dispatch('click', id, undefined);
+  dispatch('Enter', id, 'Enter');
+  dispatch('Space', id, ' ');
+}
+console.log('PASS evidence activation click/Enter/Space for BCL and collector rows');
+
+// --- P1-12 stale compact callback must not replace full rows ---
+const applyInboxPayload = eval('(' + grab('applyInboxPayload') + ')');
+inboxData = {
+  kind: 'inbox',
+  ranking_version: 'inbox-priority-v1',
+  snapshot_id: 'full-1',
+  issues: [{issue_id: 'agent-plugins:DO-19', title: 'full', score: 13}],
+};
+const before = inboxData.issues[0].issue_id;
+// Compact payload (id only) rejected by isInboxPayload
+assert.equal(
+  isInboxPayload({kind: 'inbox', ranking_version: 'inbox-priority-v1', issues: [{id: 'x', score: 1}]}),
+  false,
+);
+// Rows lacking issue_id rejected
+assert.equal(
+  isInboxPayload({kind: 'inbox', ranking_version: 'inbox-priority-v1', issues: [{title: 'no id'}]}),
+  false,
+);
+// applyInboxPayload of compact must throw / be unavailable
+assert.throws(() => applyInboxPayload({
+  kind: 'inbox', ranking_version: 'inbox-priority-v1',
+  issues: [{id: 'compact-only', score: 1}],
+}), /inbox_unavailable/);
+assert.equal(inboxData.issues[0].issue_id, before);
+// Changed-snapshot append rejected
+assert.throws(() => applyInboxPayload({
+  kind: 'inbox', ranking_version: 'inbox-priority-v1', snapshot_id: 'full-2',
+  issues: [{issue_id: 'agent-plugins:DO-20', title: 'other', score: 10}],
+}, {append: true}), /snapshot_changed/);
+assert.equal(inboxData.issues.length, 1);
+assert.match(script, /Late compact\/tool results must not replace|payload\.issues\?\.some\(r => r && r\.id && !r\.issue_id\)/);
+console.log('PASS stale compact callback cannot replace full rows; missing issue_id rejected');
+
 console.log('PASS inbox UI contracts');

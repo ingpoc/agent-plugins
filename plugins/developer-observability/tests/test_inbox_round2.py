@@ -359,7 +359,7 @@ class P1HttpWireBytes(unittest.TestCase):
 
 
 class P1McpResourceRegistration(unittest.TestCase):
-    """P1-12: inbox resource + tool metadata registered through server.py."""
+    """P1-12: inbox resource + tool metadata registered through server.py (live MCP SDK)."""
 
     def test_inbox_resource_and_tool_meta_registered(self):
         try:
@@ -367,51 +367,41 @@ class P1McpResourceRegistration(unittest.TestCase):
         except ImportError:
             import subprocess
             subprocess.check_call([sys.executable, "-m", "pip", "install", "mcp==2.2.0", "-q"])
+            import mcp  # noqa: F401
+        import asyncio
         import server as server_module
+        from mcp import ClientSession
+        from mcp.client.stdio import StdioServerParameters, stdio_client
 
         self.assertEqual(server_module.INBOX_URI, "ui://developer-observability/inbox")
-        # Resource callback registered
-        resources = getattr(server_module.server, "_resource_manager", None) or getattr(
-            server_module.server, "resources", None
-        )
-        # Fall back to inspecting the decorated function presence
         self.assertTrue(callable(server_module.inbox_resource))
-        html = server_module.inbox_resource()
-        self.assertIn("Needs you", html)
-        self.assertIn("Inbox", html)
-        # Prefer live MCP registration when the SDK is importable
-        try:
-            import asyncio
-            from mcp import ClientSession
-            from mcp.client.stdio import stdio_client, StdioServerParameters
 
-            async def _probe():
-                params = StdioServerParameters(
-                    command=sys.executable,
-                    args=[str(ROOT / "runtime" / "server.py")],
-                    env={**os.environ, "PYTHONPATH": str(ROOT / "runtime")},
-                )
-                async with stdio_client(params) as (read, write):
-                    async with ClientSession(read, write) as client:
-                        await client.initialize()
-                        resources = await client.list_resources()
-                        uris = [str(r.uri) for r in resources.resources]
-                        self.assertIn("ui://developer-observability/inbox", uris)
-                        tools = await client.list_tools()
-                        inbox = next(t for t in tools.tools if t.name == "observability_inbox")
-                        meta = (inbox.meta or {}) if hasattr(inbox, "meta") else {}
-                        ui = (meta.get("ui") or {}) if isinstance(meta, dict) else {}
-                        self.assertEqual(ui.get("resourceUri"), "ui://developer-observability/inbox")
-                        content = await client.read_resource("ui://developer-observability/inbox")
-                        self.assertTrue(content.contents)
+        async def _probe():
+            params = StdioServerParameters(
+                command=sys.executable,
+                args=[str(ROOT / "runtime" / "server.py")],
+                env={**os.environ, "PYTHONPATH": str(ROOT / "runtime")},
+            )
+            async with stdio_client(params) as (read, write):
+                async with ClientSession(read, write) as client:
+                    await client.initialize()
+                    resources = await client.list_resources()
+                    uris = [str(r.uri) for r in resources.resources]
+                    self.assertIn("ui://developer-observability/inbox", uris)
+                    tools = await client.list_tools()
+                    inbox = next(t for t in tools.tools if t.name == "observability_inbox")
+                    meta = (inbox.meta or {}) if hasattr(inbox, "meta") else {}
+                    ui = (meta.get("ui") or {}) if isinstance(meta, dict) else {}
+                    dumped = inbox.model_dump(by_alias=True) if hasattr(inbox, "model_dump") else {}
+                    ui = ui or ((dumped.get("meta") or {}).get("ui") or {})
+                    self.assertEqual(
+                        ui.get("resourceUri"), "ui://developer-observability/inbox",
+                        f"tool meta missing inbox URI; meta={meta} dumped={dumped.get('meta')}",
+                    )
+                    content = await client.read_resource("ui://developer-observability/inbox")
+                    self.assertTrue(content.contents)
 
-            asyncio.run(_probe())
-        except Exception:
-            # Offline / SDK shape fallback: registration surfaces in server source + callable
-            src = Path(server_module.__file__).read_text()
-            self.assertIn("INBOX_URI", src)
-            self.assertIn("resourceUri': INBOX_URI", src.replace('"', "'"))
-            self.assertIn("@server.resource(INBOX_URI", src)
+        asyncio.run(_probe())
 
 
 class P1StoMergeExtractor(unittest.TestCase):
@@ -424,6 +414,115 @@ class P1StoMergeExtractor(unittest.TestCase):
         self.assertIn("sto-abcdef0123456789", keys)
         # Non-hex fixture-style must NOT match production extractor
         self.assertEqual(unified_issues.COLLECTOR_KEY_RE.findall("col-fixture00merge1"), [])
+
+
+class P1SnapshotCursorConsistency(unittest.TestCase):
+    """P1-11 a–d: snapshot identity, cursor binding, facets, unique compact ids."""
+
+    def test_a_resolving_without_timestamp_change_changes_snapshot_id(self):
+        shared_meta = [{
+            "source": "bcl:agent-plugins", "status": "ok", "input_count": 1,
+            "revision": "agent-plugins:frozen-as-of",
+        }]
+        open_issue = _bcl(
+            id="OBS-1", state="blocked", status_raw="blocked",
+            last_seen_at="2026-12-12T10:00:00Z",
+            last_evidence={"kind": "fail", "at": "2026-12-12T10:00:00Z", "ref": "job:j1"},
+            events=[{"kind": "fail", "at": "2026-12-12T10:00:00Z", "ref": "job:j1"}],
+        )
+        resolved = {**open_issue, "state": "resolved", "status_raw": "resolved"}
+        doc = {"generated_at": "2026-12-12T18:00:00Z", "findings": [], "snapshot_id": "frozen"}
+        p_open = unified_issues.merge_inbox(
+            findings_doc=doc, bcl_issues=[open_issue], now=NOW,
+            findings_meta={"source": "findings.json", "status": "ok", "input_count": 0},
+            source_metas=shared_meta, revisions=["frozen-as-of"],
+        )
+        p_res = unified_issues.merge_inbox(
+            findings_doc=doc, bcl_issues=[resolved], now=NOW,
+            findings_meta={"source": "findings.json", "status": "ok", "input_count": 0},
+            source_metas=shared_meta, revisions=["frozen-as-of"],
+        )
+        self.assertNotEqual(p_open["snapshot_id"], p_res["snapshot_id"])
+
+    def test_b_changed_snapshot_append_rejected_no_duplicates(self):
+        findings = [
+            _finding(finding_key=f"col-page{i:04d}{'a' * 12}", last_seen="2026-12-12T17:00:00Z")
+            for i in range(15)
+        ]
+        payload = unified_issues.merge_inbox(
+            findings_doc={"generated_at": NOW.isoformat(), "findings": findings, "snapshot_id": "snap-a"},
+            bcl_issues=[], now=NOW,
+            findings_meta={"source": "findings.json", "status": "ok", "input_count": 15},
+        )
+        page1 = unified_issues.paginate_inbox(payload, limit=5)
+        self.assertTrue(page1["more"])
+        cursor = page1["next_cursor"]
+        self.assertIn(payload["snapshot_id"], cursor)
+        # Mutate inventory → new snapshot; old cursor must not append
+        findings2 = findings + [
+            _finding(finding_key="col-newpage0000aaaa", last_seen="2026-12-12T18:00:00Z")
+        ]
+        payload2 = unified_issues.merge_inbox(
+            findings_doc={"generated_at": NOW.isoformat(), "findings": findings2, "snapshot_id": "snap-b"},
+            bcl_issues=[], now=NOW,
+            findings_meta={"source": "findings.json", "status": "ok", "input_count": 16},
+        )
+        self.assertNotEqual(payload["snapshot_id"], payload2["snapshot_id"])
+        with self.assertRaises(ValueError) as raised:
+            unified_issues.paginate_inbox(payload2, limit=5, cursor=cursor)
+        self.assertTrue(str(raised.exception).startswith("snapshot_changed"))
+
+    def test_c_project_facets_computed_before_filtering(self):
+        findings = [
+            _finding(finding_key="col-aaaa000011112222", latest_evidence={"project": "samantha"}),
+            _finding(finding_key="col-bbbb000011112222", latest_evidence={"project": "agent-plugins"}),
+            _finding(finding_key="col-cccc000011112222", latest_evidence={"project": "likeminded"}),
+        ]
+        bcl = [
+            _bcl(id="OBS-A", _inbox_project="agent-plugins"),
+            _bcl(id="OBS-L", _inbox_project="likeminded"),
+        ]
+        payload = unified_issues.merge_inbox(
+            findings_doc={"generated_at": NOW.isoformat(), "findings": findings, "snapshot_id": "facets"},
+            bcl_issues=bcl, now=NOW, project_filter="samantha",
+            findings_meta={"source": "findings.json", "status": "ok", "input_count": 3},
+            source_metas=[
+                {"source": "bcl:agent-plugins", "status": "ok", "input_count": 1},
+                {"source": "bcl:likeminded", "status": "ok", "input_count": 1},
+            ],
+        )
+        by_id = {p["id"]: p for p in payload["projects"]}
+        self.assertIn("samantha", by_id)
+        self.assertIn("agent-plugins", by_id)
+        self.assertIn("likeminded", by_id)
+        self.assertGreaterEqual(by_id["samantha"]["count"], 1)
+        self.assertGreaterEqual(by_id["agent-plugins"]["count"], 1)
+        self.assertGreaterEqual(by_id["likeminded"]["count"], 1)
+        # Filtered rows are samantha-only
+        self.assertTrue(all(r["project_id"] == "samantha" for r in payload["issues"]))
+
+    def test_d_compact_ids_unique_despite_shared_long_prefix(self):
+        prefix = "agent-plugins:" + ("X" * 80)
+        a, b = prefix + "AAA", prefix + "BBB"
+        payload = {
+            "snapshot_id": "uniq",
+            "scope": "all",
+            "coverage": {},
+            "counts": {"rows": 2, "active_incidents": 2, "needs_recheck": 0},
+            "issues": [
+                {"issue_id": a, "title": "a", "score": 1, "workflow_state": "blocked",
+                 "freshness": "current", "next_action": "inspect", "consequence": "c",
+                 "triage_state": "workflow"},
+                {"issue_id": b, "title": "b", "score": 1, "workflow_state": "blocked",
+                 "freshness": "current", "next_action": "inspect", "consequence": "c",
+                 "triage_state": "workflow"},
+            ],
+        }
+        packed = unified_issues.compact_inbox(payload, limit=8)
+        ids = [row["id"] for row in packed["structured"]["issues"]]
+        self.assertEqual(len(ids), 2)
+        self.assertEqual(len(set(ids)), 2, ids)
+        self.assertNotEqual(ids[0], ids[1])
 
 
 class P2TautologyReplacements(unittest.TestCase):

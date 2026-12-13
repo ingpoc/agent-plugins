@@ -233,8 +233,41 @@ function issuesQuery() {
 
 let inboxCursor = null;
 
+function isInboxFullRow(row) {
+  return Boolean(row && typeof row === 'object' && row.issue_id);
+}
+
 function isInboxPayload(payload) {
-  return Boolean(payload && (payload.kind === 'inbox' || payload.ranking_version === 'inbox-priority-v1') && !payload.error);
+  if (!payload || payload.error) return false;
+  if (!(payload.kind === 'inbox' || payload.ranking_version === 'inbox-priority-v1')) return false;
+  const rows = payload.issues;
+  if (!Array.isArray(rows)) return false;
+  // Compact projections use `id` and lack `issue_id` — reject them as full Inbox pages
+  if (rows.length && rows.every(r => r && r.id && !r.issue_id)) return false;
+  if (rows.some(r => r && !isInboxFullRow(r))) return false;
+  return true;
+}
+
+function applyInboxPayload(result, {append = false} = {}) {
+  if (!isInboxPayload(result)) throw Error('inbox_unavailable');
+  if (append && inboxData.snapshot_id && result.snapshot_id
+      && result.snapshot_id !== inboxData.snapshot_id) {
+    throw Error('snapshot_changed');
+  }
+  if (append && inboxData.issues) {
+    const seen = new Set((inboxData.issues || []).map(r => r.issue_id));
+    const added = (result.issues || []).filter(r => r.issue_id && !seen.has(r.issue_id));
+    inboxData = {
+      ...result,
+      issues: [...(inboxData.issues || []), ...added],
+    };
+  } else {
+    inboxData = result;
+  }
+  inboxCursor = result.next_cursor || null;
+  const facet = (result.projects || []).map(p => ({id: p.id, label: p.label || p.id, count: p.count}));
+  if (!data.lists) data.lists = {projects: [], prs: []};
+  if (facet.length) data.lists.projects = facet;
 }
 
 async function loadInbox(append = false) {
@@ -252,19 +285,7 @@ async function loadInbox(append = false) {
         });
     if (request !== generation) return;
     if (result.error) throw Error(result.error);
-    if (!isInboxPayload(result)) throw Error('inbox_unavailable');
-    if (append && inboxData.issues) {
-      inboxData = {
-        ...result,
-        issues: [...(inboxData.issues || []), ...(result.issues || [])],
-      };
-    } else {
-      inboxData = result;
-    }
-    inboxCursor = result.next_cursor || null;
-    const facet = (result.projects || []).map(p => ({id: p.id, label: p.label || p.id}));
-    if (!data.lists) data.lists = {projects: [], prs: []};
-    if (facet.length) data.lists.projects = facet;
+    applyInboxPayload(result, {append});
     render();
   } catch (e) {
     if (request !== generation) return;
@@ -533,6 +554,19 @@ function openInboxEvidence(id) {
   } else if (app?.callServerTool) {
     app.callServerTool({name: 'observability_inspect_issue', arguments: {issue_id: id}}).catch(() => {});
   }
+}
+
+function handleInboxActivation(event) {
+  // Shared click / Enter / Space path for native data-inbox-open controls.
+  const key = event?.key;
+  if (key && key !== 'Enter' && key !== ' ') return false;
+  const target = event?.target;
+  if (!target || typeof target.closest !== 'function') return false;
+  const control = target.closest('[data-inbox-open]');
+  if (!control) return false;
+  if (key) event.preventDefault?.();
+  openInboxEvidence(control.dataset.inboxOpen);
+  return true;
 }
 
 function isWindow() {
@@ -1038,7 +1072,7 @@ document.addEventListener('click', event => {
   }
   if (b.id === 'view-inbox') { setViewMode('inbox'); return; }
   if (b.id === 'view-issues') { setViewMode('issues'); return; }
-  if (b.dataset.inboxOpen) { openInboxEvidence(b.dataset.inboxOpen); return; }
+  if (handleInboxActivation(event)) return;
   if (b.dataset.inboxMore !== undefined) { loadInbox(true); return; }
   if (b.id === 'time') { toggle('time-pop'); return; }
   if (b.id === 'round') { toggle('round-pop'); return; }
@@ -1154,12 +1188,7 @@ document.addEventListener('keydown', event => {
     if (drawer) { closeDrawer(); event.preventDefault(); return; }
     closePops();
   }
-  const inboxRow = event.target.closest?.('[data-inbox-open]');
-  if (inboxRow && (event.key === 'Enter' || event.key === ' ')) {
-    event.preventDefault();
-    openInboxEvidence(inboxRow.dataset.inboxOpen);
-    return;
-  }
+  if (handleInboxActivation(event)) return;
   trapFocus(event);
 });
 
@@ -1181,7 +1210,10 @@ function init() {
     app.ontoolresult = result => {
       const payload = result.structuredContent ?? JSON.parse(result.content?.find(x => x.type === 'text')?.text ?? '{}');
       if (viewMode === 'inbox') {
-        if (isInboxPayload(payload)) inboxData = payload;
+        // Late compact/tool results must not replace a loaded full Inbox page
+        if (!isInboxPayload(payload)) return;
+        if (inboxData.issues?.length && payload.issues?.some(r => r && r.id && !r.issue_id)) return;
+        try { applyInboxPayload(payload, {append: false}); render(); } catch {}
         return;
       }
       data = payload;

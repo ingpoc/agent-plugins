@@ -27,6 +27,7 @@ SCRATCH_REASON = "scratch_project_excluded_by_policy"
 ERROR_ALLOWLIST = frozenset({
     "tracker_unavailable", "findings_missing", "findings_unreadable",
     "invalid_project", "inbox_unavailable", "backend_unavailable",
+    "snapshot_changed", "invalid_cursor",
 })
 
 I_CRITICAL_WORKFLOW = 1.0
@@ -1093,11 +1094,17 @@ def merge_inbox(*, findings_doc: dict, bcl_issues: list, now=None,
 
     # Index collector records by finding_key for explicit merges
     finding_records = {}
+    # Facet inventory is counted before project filtering so a single-project view
+    # still lists every project with its unfiltered counts.
+    facet_counts: dict[str, int] = {}
     for finding in findings:
         if not isinstance(finding, dict):
             exclusions.append({"id": None, "reason": "invalid_finding", "detail": "non-object"})
             continue
         record = finding_to_record(finding, generated_at=findings_doc.get("generated_at"), now=now)
+        if record.get("triage_state") != "hidden_resolved":
+            pid = str(record.get("project_id") or "unassigned")
+            facet_counts[pid] = facet_counts.get(pid, 0) + 1
         if project_filter and project_filter not in {"all", "*"} and record["project_id"] != project_filter:
             exclusions.append({
                 "id": record["issue_id"], "reason": "filtered_project",
@@ -1122,6 +1129,8 @@ def merge_inbox(*, findings_doc: dict, bcl_issues: list, now=None,
         project_id = str(issue.get("_inbox_project") or "unassigned")
         refs = list(issue.get("_collector_refs") or [])
         record = bcl_to_record(issue, now=now, project_id=project_id, collector_refs=refs)
+        if record.get("triage_state") not in {"hidden_resolved", "parked"}:
+            facet_counts[project_id] = facet_counts.get(project_id, 0) + 1
         if project_filter and project_filter not in {"all", "*"} and record["project_id"] != project_filter:
             exclusions.append({
                 "id": record["issue_id"], "reason": "filtered_project",
@@ -1305,14 +1314,29 @@ def merge_inbox(*, findings_doc: dict, bcl_issues: list, now=None,
     accounting["balanced"] = accounting["input"] == accounting["rows"] + accounting["excluded_ingested"]
 
     freshness = source_freshness(findings_doc, source_metas, now=now)
+    # Snapshot must change when any row identity/state changes — even if timestamps do not.
+    row_sig = ",".join(
+        sorted(
+            f"{r.get('issue_id')}:{r.get('workflow_state') or r.get('observed_condition') or r.get('severity')}:{r.get('triage_state')}"
+            for r in rows
+        )
+    )
+    excl_sig = ",".join(
+        sorted(f"{e.get('id')}:{e.get('reason')}" for e in exclusions if e.get("id") is not None)
+    )
     rev_parts = [str(findings_doc.get("snapshot_id") or findings_doc.get("generated_at") or "nofindings")]
     rev_parts.extend(sorted(str(r) for r in (revisions or [])))
     for meta in source_metas:
         if meta.get("revision"):
             rev_parts.append(str(meta["revision"]))
+    rev_parts.append(row_sig)
+    rev_parts.append(excl_sig)
     snapshot_id = "inbox-" + _sha(rev_parts)
 
-    projects = sorted({r.get("project_id") for r in rows if r.get("project_id")})
+    projects = [
+        {"id": p, "label": p, "count": facet_counts[p]}
+        for p in sorted(facet_counts)
+    ]
     return {
         "schema_version": SCHEMA_VERSION,
         "kind": "inbox",
@@ -1324,7 +1348,7 @@ def merge_inbox(*, findings_doc: dict, bcl_issues: list, now=None,
         "exclusions": exclusions,
         "merge_receipts": merge_receipts,
         "issues": rows,
-        "projects": [{"id": p, "label": p} for p in projects],
+        "projects": projects,
         "counts": {
             "rows": len(rows),
             "needs_recheck": sum(1 for r in rows if r.get("triage_state") == "needs_recheck"),
@@ -1343,14 +1367,53 @@ def _compact_serialize(obj: dict) -> bytes:
 
 
 def _bound_id(value, limit=48) -> str:
-    text = str(value or "")[:limit]
-    return text or "unknown"
+    """Bound an id for compact payloads without colliding common prefixes.
+
+    When truncation would drop a distinguishing suffix, keep a short hash tail so
+    two ids that share a long prefix stay distinguishable.
+    """
+    text = str(value or "")
+    if not text:
+        return "unknown"
+    if len(text) <= limit:
+        return text
+    # Keep head + '-' + 8-char content hash so shared prefixes remain unique
+    tail = _sha([text])[:8]
+    head_budget = max(8, limit - 1 - len(tail))
+    return f"{text[:head_budget]}-{tail}"
+
+
+def encode_inbox_cursor(*, snapshot_id: str, scope: str, offset: int) -> str:
+    """Bind pagination cursors to snapshot + scope so a changed snapshot cannot append."""
+    return f"{snapshot_id}|{scope}|{int(offset)}"
+
+
+def decode_inbox_cursor(cursor: str | None, *, snapshot_id: str, scope: str) -> int:
+    """Return start offset, or raise ValueError('snapshot_changed') when binding mismatches."""
+    if not cursor:
+        return 0
+    text = str(cursor)
+    if "|" in text:
+        parts = text.split("|", 2)
+        if len(parts) != 3:
+            raise ValueError("invalid_cursor: malformed inbox cursor")
+        snap, curscope, off = parts
+        if snap != str(snapshot_id) or curscope != str(scope or "all"):
+            raise ValueError("snapshot_changed: inbox snapshot or scope changed; restart from the first page")
+        try:
+            return max(0, int(off))
+        except (TypeError, ValueError):
+            raise ValueError("invalid_cursor: malformed inbox cursor") from None
+    # Bare integer cursors are unbound — reject so a changed snapshot cannot append
+    raise ValueError("snapshot_changed: inbox cursor missing snapshot binding; restart from the first page")
 
 
 def _minimal_compact_fallback(payload: dict, *, start: int, more: bool) -> dict:
+    snapshot_id = str(payload.get("snapshot_id") or "inbox")
+    scope = str(payload.get("scope") or "all")
     body = {
-        "snapshot_id": _bound_id(payload.get("snapshot_id"), 24),
-        "scope": "all",
+        "snapshot_id": _bound_id(snapshot_id, 24),
+        "scope": _bound_id(scope, 32),
         "kind": "inbox",
         "counts": {"rows": (payload.get("counts") or {}).get("rows", 0)},
         "issues": [],
@@ -1358,26 +1421,26 @@ def _minimal_compact_fallback(payload: dict, *, start: int, more: bool) -> dict:
         "ranking_version": RANKING_VERSION,
     }
     if body["more"]:
-        body["next_cursor"] = str(start)
+        body["next_cursor"] = encode_inbox_cursor(
+            snapshot_id=snapshot_id, scope=scope, offset=start,
+        )
     return body
 
 
 def compact_inbox(payload: dict, *, limit: int = 8, cursor: str | None = None) -> dict:
     """Model-facing compact JSON strictly under COMPACT_BUDGET bytes on FINAL serialization."""
     issues = list(payload.get("issues") or [])
-    start = 0
-    if cursor:
-        try:
-            start = max(0, int(cursor))
-        except (TypeError, ValueError):
-            start = 0
+    snapshot_id = str(payload.get("snapshot_id") or "inbox")
+    scope = str(payload.get("scope") or "all")
+    start = decode_inbox_cursor(cursor, snapshot_id=snapshot_id, scope=scope)
     window = issues[start:]
     limit = max(1, min(int(limit or 8), 20))
+    used_ids: set[str] = set()
 
     def pack(rows, more_flag):
         body = {
-            "snapshot_id": _bound_id(payload.get("snapshot_id"), 64),
-            "scope": _bound_id(payload.get("scope") or "all", 32),
+            "snapshot_id": _bound_id(snapshot_id, 64),
+            "scope": _bound_id(scope, 32),
             "kind": "inbox",
             "coverage": {"stale": (payload.get("coverage") or {}).get("stale_count", 0)},
             "counts": {
@@ -1391,14 +1454,20 @@ def compact_inbox(payload: dict, *, limit: int = 8, cursor: str | None = None) -
         }
         if (payload.get("coverage") or {}).get("warning"):
             body["stale_warning"] = True
-        next_cursor = start + len(rows) if more_flag else None
-        if next_cursor is not None:
-            body["next_cursor"] = str(next_cursor)
+        if more_flag:
+            body["next_cursor"] = encode_inbox_cursor(
+                snapshot_id=snapshot_id, scope=scope, offset=start + len(rows),
+            )
         return body
 
     def row_proj(row):
+        raw_id = str(row.get("issue_id") or "")
+        bound = _bound_id(raw_id, 48)
+        if bound in used_ids:
+            bound = _bound_id(raw_id + "#" + _sha([raw_id, str(len(used_ids))]), 48)
+        used_ids.add(bound)
         return {
-            "id": _bound_id(row.get("issue_id"), 48),
+            "id": bound,
             "title": str(row.get("title") or "")[:40],
             "score": int(row.get("score") or 0),
             "why": str(row.get("consequence") or row.get("why") or "")[:40],
@@ -1472,12 +1541,9 @@ def compact_inbox(payload: dict, *, limit: int = 8, cursor: str | None = None) -
 def paginate_inbox(payload: dict, *, limit: int = 40, cursor: str | None = None) -> dict:
     """Shared paginated projection for MCP and HTTP (non-compact UI payload)."""
     issues = payload.get("issues") or []
-    start = 0
-    if cursor:
-        try:
-            start = max(0, int(cursor))
-        except (TypeError, ValueError):
-            start = 0
+    snapshot_id = str(payload.get("snapshot_id") or "inbox")
+    scope = str(payload.get("scope") or "all")
+    start = decode_inbox_cursor(cursor, snapshot_id=snapshot_id, scope=scope)
     limit = max(1, min(int(limit or 40), 100))
     slice_rows = issues[start: start + limit]
     more = (start + len(slice_rows)) < len(issues)
@@ -1499,6 +1565,7 @@ def paginate_inbox(payload: dict, *, limit: int = 40, cursor: str | None = None)
             "failed_runs_30d": r.get("failed_runs_30d"),
             "labels": labels,
             "source_family": r.get("source_family"),
+            "ranking_version": r.get("ranking_version") or payload.get("ranking_version"),
             "score_components": {
                 "I": c.get("I"), "R": c.get("R"), "G": c.get("G"),
                 "A": c.get("A"), "B": c.get("B"), "F": c.get("F"),
@@ -1509,8 +1576,8 @@ def paginate_inbox(payload: dict, *, limit: int = 40, cursor: str | None = None)
         })
     out = {
         "kind": "inbox",
-        "snapshot_id": payload.get("snapshot_id"),
-        "scope": payload.get("scope"),
+        "snapshot_id": snapshot_id,
+        "scope": scope,
         "coverage": payload.get("coverage"),
         "accounting": payload.get("accounting"),
         "counts": payload.get("counts"),
@@ -1523,7 +1590,9 @@ def paginate_inbox(payload: dict, *, limit: int = 40, cursor: str | None = None)
         ],
         "issues": projection,
         "more": more,
-        "next_cursor": str(start + len(slice_rows)) if more else None,
+        "next_cursor": encode_inbox_cursor(
+            snapshot_id=snapshot_id, scope=scope, offset=start + len(slice_rows),
+        ) if more else None,
         "merge_receipts": payload.get("merge_receipts") or [],
     }
     return out

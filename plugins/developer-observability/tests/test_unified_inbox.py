@@ -585,6 +585,7 @@ class PaginationTests(unittest.TestCase):
                 break
             cursor = page["next_cursor"]
             self.assertIsNotNone(cursor)
+            self.assertIn("|", cursor)  # snapshot|scope|offset binding
             self.assertLess(pages, 50)
         self.assertEqual(len(seen), total)
         self.assertEqual(len(seen), len(set(seen)))
