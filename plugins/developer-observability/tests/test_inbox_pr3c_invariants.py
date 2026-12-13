@@ -12,23 +12,28 @@ import json
 import os
 import random
 import shutil
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from backend import inbox_authority as authority
-from backend import inbox_ingest as ingest
-from backend import inbox_snapshot as snap
-from backend import unified_issues
-from backend.inbox_public import (
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "runtime"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from backend import inbox_authority as authority  # noqa: E402
+from backend import inbox_ingest as ingest  # noqa: E402
+from backend import inbox_snapshot as snap  # noqa: E402
+from backend import unified_issues  # noqa: E402
+from backend.inbox_public import (  # noqa: E402
     _bound_id,
     resolve_public_id,
     scoped_public_id,
     validate_inbox_snapshot,
     wire_snapshot,
 )
-from backend.inbox_ranking import RANKING_VERSION
+from backend.inbox_ranking import RANKING_VERSION  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 CORPUS = HERE / "inbox_corpus" / "fixtures"
