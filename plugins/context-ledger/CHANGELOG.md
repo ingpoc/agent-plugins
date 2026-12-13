@@ -4,6 +4,7 @@
 
 - Default lookup is a scoped MCP `find`. The helper runs only for an exception: Mac-worker-only, many records, conflict, one reword still empty, or repeated capture/closeout.
 - Every attempt log line has `path` (`direct` or `helper`) and `reason` (1–5, or null).
+- The bridge and the unavailable server import the package even when `bin/context_ledger.py` is ahead on `sys.path`.
 
 ## 0.1.44
 

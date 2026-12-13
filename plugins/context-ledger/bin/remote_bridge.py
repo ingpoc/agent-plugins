@@ -17,9 +17,12 @@ from pathlib import Path
 import urllib.request
 from urllib.parse import urlparse
 
-_ROOT = Path(__file__).resolve().parent.parent
-if str(_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ROOT))
+_BIN = Path(__file__).resolve().parent
+_ROOT = _BIN.parent
+# bin/context_ledger.py is a module. With the plugin root already on PYTHONPATH,
+# the script directory stays first and that module hides the package.
+sys.path = [p for p in sys.path if os.path.abspath(p) != str(_BIN)]
+sys.path.insert(0, str(_ROOT))
 
 from context_ledger.route import choose_path  # noqa: E402
 

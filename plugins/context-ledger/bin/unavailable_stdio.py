@@ -9,13 +9,16 @@ state unavailable immediately.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+_BIN = Path(__file__).resolve().parent
+ROOT = _BIN.parent
+# bin/context_ledger.py hides the package when this script's directory is first on sys.path.
+sys.path = [p for p in sys.path if os.path.abspath(p) != str(_BIN)]
+sys.path.insert(0, str(ROOT))
 
 from context_ledger import __version__  # noqa: E402
 from context_ledger.route import choose_path  # noqa: E402

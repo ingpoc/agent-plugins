@@ -1345,12 +1345,18 @@ class StoreTests(unittest.TestCase):
                          "select must not surface a record find hides")
 
     def test_select_is_not_suppressed_on_a_former_off_day(self) -> None:
-        """A former even day inside the retired window must still return the semantic choice."""
-        _require_sentence_embedding(self)
+        """A former even day inside the retired window must still return a choice."""
         self._seed_situation_and_success()
         body = {"situation": "A plugin change is about to ship with only unit tests as proof",
                 "need": "What has to happen before that change goes to main"}
-        off = self._lookup("select", body, env={"LEDGER_AB_DATE": "2026-10-18"})
+        off = self._lookup(
+            "select",
+            body,
+            env={
+                "LEDGER_AB_DATE": "2026-10-18",
+                "CONTEXT_LEDGER_EMBEDDING_TABLE": json.dumps({"default": 0.3, "distances": {}}),
+            },
+        )
         self.assertNotEqual(off.get("arm"), "off")
         self.assertIsNotNone(off["decision"])
 
