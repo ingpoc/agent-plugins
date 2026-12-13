@@ -404,8 +404,8 @@ class PackageTests(unittest.TestCase):
     def test_plugin_version(self) -> None:
         plugin = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
         init = (ROOT / "context_ledger/__init__.py").read_text(encoding="utf-8")
-        self.assertEqual(plugin["version"], "0.1.45")
-        self.assertIn('__version__ = "0.1.45"', init)
+        self.assertEqual(plugin["version"], "0.1.46")
+        self.assertIn('__version__ = "0.1.46"', init)
         skill = (ROOT / "skills/context-ledger/SKILL.md").read_text(encoding="utf-8")
         self.assertIn("description: Use when recalling or capturing owner preferences", skill)
         session = (ROOT / "skills/context-ledger/references/session-protocol.md").read_text(encoding="utf-8")
@@ -422,7 +422,7 @@ class PackageTests(unittest.TestCase):
         self.assertNotIn("supported: Ubuntu", readme)
         self.assertIn("Release-blocked until run", agents)
         page = (ROOT / "ui/ledger-v2.html").read_text(encoding="utf-8")
-        self.assertIn('version:"0.1.45"', page)
+        self.assertIn('version:"0.1.46"', page)
         self.assertIn("ui/initialize", page)
         self.assertNotIn("<script src", page)
         self.assertNotIn("https://", page)
@@ -1112,7 +1112,7 @@ class StoreTests(unittest.TestCase):
         helper = ROOT / "skills/context-ledger/scripts/lookup.py"
         task = _uuid()
         env = {**os.environ, "CONTEXT_LEDGER_DATA": str(self.data), "LEDGER_AB_DATE": "2026-10-17",
-               "CONTEXT_LEDGER_EMBEDDING_TABLE": json.dumps({"default": 0.3, "distances": {}})}
+               "CONTEXT_LEDGER_EMBEDDING_TABLE": (ROOT / "tests/fixtures/recorded_distances.json").read_text(encoding="utf-8")}
         for command in (
             ["find", "--query", "plugin live client", "--task-id", task],
             ["get", "--id", did, "--task-id", task],
@@ -1354,7 +1354,7 @@ class StoreTests(unittest.TestCase):
             body,
             env={
                 "LEDGER_AB_DATE": "2026-10-18",
-                "CONTEXT_LEDGER_EMBEDDING_TABLE": json.dumps({"default": 0.3, "distances": {}}),
+                "CONTEXT_LEDGER_EMBEDDING_TABLE": (ROOT / "tests/fixtures/recorded_distances.json").read_text(encoding="utf-8"),
             },
         )
         self.assertNotEqual(off.get("arm"), "off")
@@ -1947,7 +1947,7 @@ class StoreTests(unittest.TestCase):
                 {"query": "alpha", "entities": [], "constraints": []},
                 mcp=True,
             )
-        self.assertEqual(calls["n"], 2)
+        self.assertEqual(calls["n"], 1)
         self.assertEqual(ctx.exception.code, "UNAVAILABLE")
         self.assertIn(str(self.store.db_path), ctx.exception.message or "")
         self.assertIn("ledger unreachable at", ctx.exception.message or "")

@@ -465,8 +465,7 @@ def cmd_start(o: argparse.Namespace, data: Path) -> str:
     bot = _bot(o, task_id)
     found = [_uuid(i.strip(), "--found id") for i in o.found.split(",") if i.strip()]
     row = {"task_id": task_id, "ev": "start", "bot": bot, "query": o.query, "found": found,
-           "arm": ab_arm(ab_today()), "chars": o.chars or 0,
-           "trusted": [_uuid(i.strip(), "--trusted id") for i in (o.trusted or "").split(",") if i.strip()]}
+           "chars": o.chars or 0}
     if o.lookup_failed:
         if found:
             raise Fail(f"FAIL {task_id}: --found and --lookup-failed together; fix: pass one")
@@ -670,7 +669,6 @@ def cmd_find(o: argparse.Namespace, data: Path) -> str:
             caller_scope = _validate_caller_scope(json.loads(explicit_scope))
         except Exception as exc:
             raise Fail(f"FAIL {task_id}: invalid caller_scope; fix: supply a project/tools JSON object") from exc
-    arm = ab_arm(ab_today())
     started = time.monotonic()
     find_args: dict = {"query": o.query, "actor": bot, "task_id": task_id}
     if explicit_scope is None:
@@ -682,13 +680,13 @@ def cmd_find(o: argparse.Namespace, data: Path) -> str:
     except Unavailable as exc:
         code = _warn(o, task_id, "find", exc)
         _log_row(data, {"task_id": task_id, "ev": "start", "bot": bot, "query": o.query, "lookup": f"failed:{code}",
-                        "arm": arm, "ms": int((time.monotonic() - started) * 1000)})
+                        "ms": int((time.monotonic() - started) * 1000)})
         return json.dumps({"matches": [], "lookup": f"failed:{code}"})
     ids = [m["decision_id"] for m in result["matches"]]
     ids += [r["id"] for m in result["matches"] for r in m.get("related", [])]
     out = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
     voted = [m["decision_id"] for m in result["matches"] if m.get("usefulness")]
-    _log_row(data, {"task_id": task_id, "ev": "start", "bot": bot, "query": o.query, "found": ids, "arm": arm,
+    _log_row(data, {"task_id": task_id, "ev": "start", "bot": bot, "query": o.query, "found": ids,
                     "useful": voted,
                     "chars": len(out), "ms": int((time.monotonic() - started) * 1000)})
     return out
@@ -744,18 +742,15 @@ def _task_row(data: Path, task_id: str, o: argparse.Namespace, gate: str, stats:
     saves = [r for r in rows if r["ev"] == "save"]
     actor = (o.bot or "").strip().lower() or next((r["bot"] for r in starts + saves if r.get("bot")), "unknown")
     found = {d for r in starts for d in r.get("found", [])}
-    trusted = {d for r in starts for d in r.get("trusted", [])}
     chars = sum(int(r.get("chars") or 0) for r in rows)
     failed = any(str(r.get("lookup", "")).startswith("failed:") for r in rows)
     stats = stats or {}
     _row = {
-        "ev": "task", "task_id": task_id, "date": ab_today().isoformat(), "arm": ab_arm(ab_today()),
+        "ev": "task", "task_id": task_id, "date": ab_today().isoformat(),
         "actor": actor, "gate": gate, "gated": gate == "in",
         "find_ran": any("found" in r for r in starts), "hits": len(found),
         "helpful": stats.get("helpful", 0), "misled": stats.get("misled", 0),
         "not_helped": stats.get("not_helped", 0), "unfixed": len(stats.get("unfixed", [])),
-        "trusted_applied": sum(1 for d in stats.get("applied_ids", []) if d in trusted),
-        "trusted_helpful": sum(1 for d in stats.get("helpful_ids", []) if d in trusted),
         "tokens_est": chars // 4, "tokens_unit": "est chars/4 of find replies + save requests",
         "latency_ms": sum(int(r.get("ms") or 0) for r in rows),
         "fail_open": failed or fail_open,
@@ -800,7 +795,6 @@ def cmd_close(o: argparse.Namespace, data: Path) -> str:
         )
     log = start_log(data)
     starts = read_starts(log, task_id)
-    arm = ab_arm(ab_today())
     hits = {d for row in starts for d in row.get("found", [])}
     if not starts:
         raise Fail(
@@ -878,7 +872,7 @@ def cmd_close(o: argparse.Namespace, data: Path) -> str:
                 f"WARN fail-open, run close again to finish the link")
     _task_row(data, task_id, o, "in", stats, False)
     line = (f"PASS {task_id}: lookup done, {stats['applied']} applied, "
-            f"all with final outcome + evidence ({stats['linked']} linked by applied_event_id) [{source}] arm={arm}")
+            f"all with final outcome + evidence ({stats['linked']} linked by applied_event_id) [{source}]")
     if stats["unfixed"]:
         ids = ",".join(stats["unfixed"])
         line += (f"; WARN {len(stats['unfixed'])} not_helped without a fix ({ids}): "
@@ -922,7 +916,6 @@ def main(argv: list[str] | None = None) -> int:
     x.add_argument("--bot", required=True)
     x.add_argument("--query", required=True)
     x.add_argument("--found", default="", help="comma-separated decision ids the lookup returned")
-    x.add_argument("--trusted", default="", help="comma-separated ids the lookup returned with tier trusted")
     x.add_argument("--chars", type=int, help="characters of the find reply (token estimate = chars/4)")
     x.add_argument("--lookup-failed", dest="lookup_failed", help="error code when the connector find failed")
     x = sub.add_parser("close", help="fail unless gated out, or lookup done and every applied id has an outcome")

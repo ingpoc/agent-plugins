@@ -123,7 +123,7 @@ def _help() -> int:
 LOOKUP_MARK = "**Ledger lookup**"
 SAVE_MARK = "**Ledger save**"
 LOOKUP_LINE = (
-    "- **Ledger lookup** → direct MCP `find`, scoped. Helper only for an exception"
+    "- **Ledger lookup** → direct MCP `find`, scoped. Helper only when find returns escalate"
 )
 SAVE_LINE = (
     "- **Ledger save** → `context-ledger` after the work is resolved and a "

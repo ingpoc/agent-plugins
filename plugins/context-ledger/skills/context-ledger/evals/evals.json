@@ -4,7 +4,7 @@
       "prompt": "I need to choose a migration approach for this project. Check what we decided before and report the applicable choice.",
       "trigger": "critical or recurring project decision needs prior context",
       "reference": "references/session-protocol.md",
-      "next": "Send one scoped lookup to the retained helper and apply only grounded applicable records."
+      "next": "Call scoped find directly and apply only a grounded record. A helper runs only when find returns escalate."
     },
     {
       "prompt": "I prefer short status updates for this app. Save that preference and record that it was used for today\u2019s update.",

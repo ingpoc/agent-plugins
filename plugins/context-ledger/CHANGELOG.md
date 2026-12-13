@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.46
+
+- One deadline per call, no retry. Non-2xx, empty, and 202 are errors. A ledger that will not open stays up and returns the same `unavailable` state as a missing binding. Attempts append to `attempts.jsonl` outside SQLite; a failed write counts `log_drop` on stderr.
+- `find` computes `escalate`. A caller reason errors unless it matches and cites the direct `attempt_id`. `maintain --apply` requires that dry-run plan. Trust-tier and A/B counters are gone.
+
 ## 0.1.45
 
 - Default lookup is a scoped MCP `find`. The helper runs only for an exception: Mac-worker-only, many records, conflict, one reword still empty, or repeated capture/closeout.

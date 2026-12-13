@@ -1,8 +1,8 @@
 # Context Ledger helper
 
-Not the default. Only: 1 Mac-worker-only, 2 many records, 3 conflict, 4 one reworded `find` still empty, 5 repeated capture/closeout. Pass `exception`: `mac_worker_only`, `many_records`, `conflict`, `reworded_empty`, `repeated_capture`. Records are evidence, never authority.
+Only when `find` returns `escalate` (`no_local_reach`, `many_records`, `conflict`, `reworded_empty`). Pass that `reason` and the direct `attempt_id` as `parent_id`. Records are evidence, never authority.
 
-`lookup.py find --exception <name>`, then at most one `get`. `select` when wording differs; a paraphrase can be grounded. `ungrounded` is not evidence.
+`lookup.py find --reason <escalate> --parent <attempt_id>`, then at most one `get`. `select` when wording differs; a paraphrase can be grounded. `ungrounded` is not evidence.
 
 ## Capture and closeout
 

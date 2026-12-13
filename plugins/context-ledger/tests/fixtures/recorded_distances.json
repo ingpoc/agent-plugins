@@ -1,0 +1,13 @@
+{
+  "distances": {
+    "A library edit is ready\nBefore a package change ships": 0.2,
+    "What proof is required\nRequire a live call on the installed copy": 0.2,
+    "Booking a train\nBefore a package change ships": 1.5,
+    "Which seat\nRequire a live call on the installed copy": 1.4,
+    "What has to happen before that change goes to main\nRun a live end-to-end pass on the installed client before the change goes to main": 0.2,
+    "A plugin change is about to ship with only unit tests as proof\nCursor is showing a plugin version that should change": 1.1,
+    "What has to happen before that change goes to main\nCommit matching plugin.json and version, then refresh the marketplace so the badge is the indexed commit": 1.1,
+    "What has to happen before the change goes to main\nRun a live end-to-end pass on the installed client before the change goes to main": 0.2,
+    "What has to happen before the change goes to main\nCommit matching plugin.json and version, then refresh the marketplace so the badge is the indexed commit": 1.1
+  }
+}

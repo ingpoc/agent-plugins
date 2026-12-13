@@ -314,8 +314,9 @@ class ABLogTests(LedgerLoopBase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("lookup done", r.stdout)
         row = self.rows()[-1]
-        self.assertEqual((row["arm"], row["date"], row["actor"], row["gated"], row["find_ran"]),
-                         ("none", "2026-10-18", "efficient", True, True))
+        self.assertNotIn("arm", row)
+        self.assertEqual((row["date"], row["actor"], row["gated"], row["find_ran"]),
+                         ("2026-10-18", "efficient", True, True))
         self.assertEqual(row["guru_correction"], "Guru re-stated the Kite rule")
 
     def test_former_off_day_close_without_start_fails(self) -> None:
@@ -338,16 +339,19 @@ class ABLogTests(LedgerLoopBase):
         r = self.run_loop("close", self.task, "--repeat-of", f"{d}: re-checked the same Kite rule", env=on)
         self.assertEqual(r.returncode, 0, r.stderr)
         row = self.rows()[-1]
-        self.assertEqual((row["arm"], row["find_ran"], row["hits"], row["helpful"], row["misled"], row["writes"],
-                          row["fail_open"]), ("none", True, 1, 1, 0, 1, False))
+        self.assertEqual((row["find_ran"], row["hits"], row["helpful"], row["misled"], row["writes"],
+                          row["fail_open"]), (True, 1, 1, 0, 1, False))
         self.assertGreater(row["tokens_est"], 0)
-        self.assertEqual((row["trusted_applied"], row["trusted_helpful"]), (0, 0))
+        self.assertNotIn("arm", row)
+        self.assertNotIn("trusted_applied", row)
+        self.assertNotIn("trusted_helpful", row)
         self.assertTrue(row["repeat_of"].startswith(d))
 
     def test_gated_out_is_logged_and_long_flags_fail(self) -> None:
         r = self.run_loop("close", self.task, "--gated-out", "simple", "--bot", "jev")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual((self.rows()[-1]["gate"], self.rows()[-1]["gated"], self.rows()[-1]["arm"]), ("simple", False, "none"))
+        self.assertEqual((self.rows()[-1]["gate"], self.rows()[-1]["gated"]), ("simple", False))
+        self.assertNotIn("arm", self.rows()[-1])
         self.assert_fail(self.run_loop("close", self.task, "--gated-out", "simple", "--repeat-of", " ".join(["w"] * 21)),
                          "--repeat-of needs one line")
 

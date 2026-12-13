@@ -37,6 +37,7 @@ from context_ledger.mcp_schema import (
     Uuid,
 )
 from context_ledger.store import Store
+from context_ledger.unavailable import unavailable_body
 from context_ledger.viewer import LedgerView
 
 logging.getLogger().handlers.clear()
@@ -68,6 +69,8 @@ def _call(fn, arguments: dict[str, Any], *, structured: bool = True) -> CallTool
         payload = ok(data)
         return _result(payload, is_error=False, structured=structured)
     except LedgerError as exc:
+        if exc.code == "UNAVAILABLE":
+            return _result(unavailable_body(), is_error=True, structured=structured)
         return _result(fail_dict(exc), is_error=True, structured=structured)
     except Exception as exc:
         frames = traceback.extract_tb(exc.__traceback__)
@@ -132,7 +135,9 @@ def build_server(store: Store) -> MCPServer:
         caller_scope: dict | None = None,
         scope: str | None = None,
         rule: str | None = None,
-        exception: str | None = None,
+        prior_query: str | None = None,
+        reason: str | None = None,
+        parent_id: str | None = None,
     ) -> CallToolResult:
         args: dict[str, Any] = {
             "query": query,
@@ -152,8 +157,12 @@ def build_server(store: Store) -> MCPServer:
             args["scope"] = scope
         if rule is not None:
             args["rule"] = rule
-        if exception:
-            args["exception"] = exception
+        if prior_query is not None:
+            args["prior_query"] = prior_query
+        if reason is not None:
+            args["reason"] = reason
+        if parent_id is not None:
+            args["parent_id"] = parent_id
         return _call(lambda a: store.find(a, mcp=True), args, structured=False)
 
     @server.tool(
@@ -477,7 +486,10 @@ def _write_parse_error(req_id: Any) -> None:
 
 def serve(plugin_data: Path) -> int:
     store = Store(plugin_data, actor_channel="agent")
-    store.open()
+    try:
+        store.open()
+    except Exception:
+        store.close()
     _install_bounded_stdin()
     server = build_server(store)
     server.run("stdio")

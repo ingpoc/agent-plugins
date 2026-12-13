@@ -832,7 +832,7 @@ def validate_find_input(value: Any) -> dict[str, Any]:
     obj = require_keys(
         value,
         {"query"},
-        {"entities", "constraints", "include_superseded", "limit", "offset", "task_id", "actor", "caller_scope", "scope", "rule", "exception"},
+        {"entities", "constraints", "include_superseded", "limit", "offset", "task_id", "actor", "caller_scope", "scope", "rule", "prior_query", "reason", "parent_id"},
     )
     include = obj.get("include_superseded", False)
     if type(include) is not bool:
@@ -855,7 +855,9 @@ def validate_find_input(value: Any) -> dict[str, Any]:
         "task_id": require_uuid(obj["task_id"]) if obj.get("task_id") else None,
         "actor": require_actor(obj.get("actor")),
         "caller_scope": _validate_caller_scope(obj["caller_scope"]) if "caller_scope" in obj else None,
-        "exception": obj.get("exception"),
+        "prior_query": require_str(obj["prior_query"], 240, allow_empty=True) if obj.get("prior_query") is not None else None,
+        "reason": obj.get("reason"),
+        "parent_id": require_uuid(obj["parent_id"]) if obj.get("parent_id") else None,
     }
 
 

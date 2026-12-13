@@ -11,7 +11,6 @@ import json
 import os
 import ssl
 import sys
-import time
 import urllib.error
 from pathlib import Path
 import urllib.request
@@ -24,7 +23,10 @@ _ROOT = _BIN.parent
 sys.path = [p for p in sys.path if os.path.abspath(p) != str(_BIN)]
 sys.path.insert(0, str(_ROOT))
 
-from context_ledger.route import choose_path  # noqa: E402
+from context_ledger.budget import CallBudget  # noqa: E402
+from context_ledger.contracts import LedgerError  # noqa: E402
+from context_ledger.route import claimed_reason  # noqa: E402
+from context_ledger.unavailable import unavailable_body  # noqa: E402
 
 DEFAULT_URL = "https://gurusharan-mac-codex.taild2e98e.ts.net/mcp"
 TOKEN_ENV = "CONTEXT_LEDGER_MCP_TOKEN"
@@ -67,36 +69,41 @@ def _fail_startup(code: str, message: str) -> int:
     return 2
 
 
-def _route(message: dict) -> tuple[str, int | None]:
+def _arguments(message: dict) -> dict:
     params = message.get("params")
     args = params.get("arguments") if isinstance(params, dict) else None
-    name = args.get("exception") if isinstance(args, dict) else None
-    if not isinstance(name, str) or not name:
-        return "direct", None
-    try:
-        return choose_path(name)
-    except Exception:
-        return "direct", None
+    return args if isinstance(args, dict) else {}
+
+
+def _caller(message: dict) -> str | None:
+    actor = _arguments(message).get("actor")
+    return actor if isinstance(actor, str) and actor else None
 
 
 def _attempt(
-    tool: str, state: str, started: float, deadline_ms: int, tokens: int | None,
-    path: str = "direct", reason: int | None = None,
+    tool: str, state: str, budget: CallBudget, deadline_ms: int, tokens: int | None,
+    *, caller: str | None, path: str = "direct", reason: int | None = None,
+    escalate: str | None = None,
 ) -> None:
-    ms = int((time.monotonic() - started) * 1000)
     sys.stderr.write(
         json.dumps(
             {
                 "event": "attempt",
                 "tool": tool,
-                "caller": "unnamed",
+                "caller": caller,
                 "deadline_ms": deadline_ms,
-                "ms": ms,
+                "ms": budget.elapsed_ms(),
                 "state": state,
+                "outcome": state,
                 "tokens": tokens,
                 "path": path,
                 "reason": reason,
-            }
+                "escalate": escalate,
+                "spawn": 0,
+                "doc_tokens": 0,
+                "eligible": 1 if tool == "find" and path == "direct" else 0,
+            },
+            sort_keys=True,
         )
         + "\n"
     )
@@ -237,11 +244,52 @@ def _post(url: str, payload: bytes, token: str, timeout: float, session: dict[st
     if url.lower().startswith("https://"):
         handlers.append(urllib.request.HTTPSHandler(context=ssl.create_default_context()))
     opener = urllib.request.build_opener(*handlers)
+    if timeout <= 0:
+        raise TimeoutError("TIMEOUT")
     try:
         with opener.open(req, timeout=timeout) as resp:
             return resp.status, resp.headers, resp.read()
     except urllib.error.HTTPError as exc:
         return exc.code, exc.headers, exc.read()
+
+
+def _auth_code(body: bytes) -> str:
+    try:
+        code = json.loads(body.decode("utf-8")).get("error", {}).get("code")
+    except (UnicodeError, json.JSONDecodeError, AttributeError):
+        code = None
+    if code in {"AUTH_MISSING", "AUTH_INVALID"}:
+        return code
+    return "UNAUTHORIZED"
+
+
+def _confirmed(message: dict, escalate: str | None) -> tuple[str, int | None]:
+    """Helper only when the response's escalate is the reason this call cited."""
+    try:
+        claimed = claimed_reason(_arguments(message))
+    except LedgerError:
+        return "direct", None
+    if not claimed or claimed != escalate:
+        return "direct", None
+    from context_ledger.route import known_reason
+
+    return "helper", known_reason(claimed)
+
+
+def _unavailable_result(is_request: bool, req_id: object) -> None:
+    if not is_request:
+        _stderr("LEDGER_UNAVAILABLE", unavailable_body()["message"], retryable=False)
+        return
+    _stdout(
+        {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "content": [{"type": "text", "text": json.dumps(unavailable_body())}],
+                "isError": True,
+            },
+        }
+    )
 
 
 def _auth_message(body: bytes) -> str:
@@ -302,55 +350,97 @@ def _probe_ledger(url: str, token: str, timeout: float, session: dict[str, str])
 def _ensure_ledger(
     url: str,
     token: str,
-    timeout: float,
+    budget: CallBudget,
     session: dict[str, str],
-    state: dict[str, bool],
 ) -> str | None:
-    state["ok"] = False
-    failure = _probe_ledger(url, token, timeout, session)
-    # A timeout already used the deadline. Retry only a fast refusal.
-    if failure is not None and "TIMEOUT" not in failure:
-        failure = _probe_ledger(url, token, timeout, session)
-    return failure
+    """One probe. It spends the same deadline as the request that follows."""
+    return _probe_ledger(url, token, budget.remaining(), session)
 
 
-def _forward(message: dict, url: str, token: str, timeout: float, session: dict[str, str]) -> None:
+def _parsed_outcome(messages: list[dict], body: bytes) -> tuple[str, int | None, str | None]:
+    """state, tokens, escalate from the JSON object. Not from a search of the raw text."""
+    tokens = len(body) // 4 if body else None
+    escalate = None
+    state = "success"
+    for item in messages:
+        if "error" in item and "result" not in item:
+            state = "error"
+            continue
+        result = item.get("result")
+        if not isinstance(result, dict):
+            continue
+        parsed = None
+        content = result.get("content")
+        if isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and isinstance(part.get("text"), str):
+                    try:
+                        parsed = json.loads(part["text"])
+                    except json.JSONDecodeError:
+                        state = "error"
+                    break
+        if parsed is None and isinstance(result.get("structuredContent"), dict):
+            parsed = result["structuredContent"]
+        if isinstance(parsed, dict):
+            if isinstance(parsed.get("escalate"), str):
+                escalate = parsed["escalate"]
+            named = parsed.get("state")
+            if named in {"unavailable", "timeout", "error", "empty", "success"}:
+                state = named
+            elif isinstance(parsed.get("matches"), list):
+                state = "empty" if not parsed["matches"] else "success"
+            elif parsed.get("ok") is False or result.get("isError"):
+                state = "error"
+        elif result.get("isError"):
+            state = "error"
+    return state, tokens, escalate
+
+
+def _forward(message: dict, url: str, token: str, budget: CallBudget, session: dict[str, str]) -> None:
     req_id, is_request = _request_id(message)
     host = _host(url)
-    started = time.monotonic()
-    deadline_ms = int(timeout * 1000)
+    deadline_ms = int(budget.seconds * 1000)
     tool = _tool_name(message)
+    caller = _caller(message)
 
-    def note(state: str, tokens: int | None) -> None:
+    def note(state: str, tokens: int | None, *, path: str = "direct", reason: int | None = None, escalate: str | None = None) -> None:
         if message.get("method") != "tools/call":
             return
-        path, reason = _route(message)
-        _attempt(tool, state, started, deadline_ms, tokens, path, reason)
+        _attempt(tool, state, budget, deadline_ms, tokens, caller=caller, path=path, reason=reason, escalate=escalate)
 
     try:
         status, headers, body = _post(
             url,
             json.dumps(message).encode("utf-8"),
             token,
-            timeout,
+            budget.remaining(),
             session,
         )
     except Exception as exc:  # noqa: BLE001 — network failures must become a named JSON-RPC error
         cause = _cause(exc)
-        note("timeout" if cause == "TIMEOUT" else "unavailable", None)
-        _fail(is_request, req_id, cause, f"{cause} {host}", retryable=True)
+        note("timeout" if cause == "TIMEOUT" else "unavailable", None, escalate="no_local_reach" if cause != "TIMEOUT" else None)
+        if cause == "TIMEOUT":
+            _fail(is_request, req_id, cause, f"{cause} {host}", retryable=False)
+        else:
+            _unavailable_result(is_request, req_id)
         return
     _capture(headers, session)
     if status == 401:
         note("error", None)
-        _fail(is_request, req_id, "UNAUTHORIZED", _auth_message(body), retryable=False)
+        code = _auth_code(body)
+        _fail(is_request, req_id, code, _auth_message(body), retryable=False)
         return
-    if status == 202 or not body.strip():
-        note("success", 0 if body is not None else None)
+    if status == 202:
+        note("error", None)
+        _fail(is_request, req_id, "ACCEPTED", "ACCEPTED", retryable=False)
+        return
+    if not body.strip():
+        note("error", None)
+        _fail(is_request, req_id, "EMPTY", "EMPTY", retryable=False)
         return
     if status < 200 or status >= 300:
         note("error", None)
-        _fail(is_request, req_id, "HTTP_ERROR", f"HTTP {status}", retryable=status >= 500)
+        _fail(is_request, req_id, "HTTP_ERROR", f"HTTP {status}", retryable=False)
         return
     content_type = ""
     if headers is not None:
@@ -364,9 +454,9 @@ def _forward(message: dict, url: str, token: str, timeout: float, session: dict[
         note("error", None)
         _fail(is_request, req_id, "INVALID_RESPONSE", "INVALID_RESPONSE", retryable=False)
         return
-    text = body.decode("utf-8", errors="replace")
-    state = "empty" if '"matches":[]' in text.replace(" ", "") or '"matches": []' in text else "success"
-    note(state, len(body) // 4)
+    state, tokens, escalate = _parsed_outcome(messages, body)
+    path, reason = _confirmed(message, escalate if state != "error" else None)
+    note(state, tokens, path=path, reason=reason, escalate=escalate)
     for item in messages:
         _stdout(item)
 
@@ -394,24 +484,38 @@ def main() -> int:
         if not isinstance(message, dict):
             _stderr("PARSE_ERROR", "stdin line is not a JSON object", retryable=False)
             continue
+        budget = CallBudget(timeout)
+        try:
+            claimed_reason(_arguments(message))
+        except LedgerError as exc:
+            if message.get("method") == "tools/call":
+                _attempt(
+                    _tool_name(message), "error", budget, int(timeout * 1000), None,
+                    caller=_caller(message),
+                )
+            req_id, is_request = _request_id(message)
+            _fail(is_request, req_id, "INVALID_ARGUMENT", exc.message or "INVALID_ARGUMENT", retryable=False)
+            continue
         if _is_find_call(message):
-            started = time.monotonic()
-            failure = _ensure_ledger(url, token, timeout, session, health)
+            failure = _ensure_ledger(url, token, budget, session)
             if failure is not None:
-                path, reason = _route(message)
+                timed_out = "TIMEOUT" in failure
                 _attempt(
                     "find",
-                    "timeout" if "TIMEOUT" in failure else "unavailable",
-                    started,
+                    "timeout" if timed_out else "unavailable",
+                    budget,
                     int(timeout * 1000),
                     None,
-                    path,
-                    reason,
+                    caller=_caller(message),
+                    escalate=None if timed_out else "no_local_reach",
                 )
                 req_id, is_request = _request_id(message)
-                _fail(is_request, req_id, "UNAVAILABLE", failure, retryable=True)
+                if timed_out:
+                    _fail(is_request, req_id, "TIMEOUT", failure, retryable=False)
+                else:
+                    _unavailable_result(is_request, req_id)
                 continue
-        _forward(message, url, token, timeout, session)
+        _forward(message, url, token, budget, session)
     return 0
 
 
