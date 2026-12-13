@@ -1108,11 +1108,11 @@ class StoreTests(unittest.TestCase):
         return json.loads(proc.stdout)
 
     def test_lookup_task_ids_reach_access_logs_and_reject_invalid_ids(self) -> None:
-        _require_sentence_embedding(self)
         did, _ = self._seed_situation_and_success()
         helper = ROOT / "skills/context-ledger/scripts/lookup.py"
         task = _uuid()
-        env = {**os.environ, "CONTEXT_LEDGER_DATA": str(self.data), "LEDGER_AB_DATE": "2026-10-17"}
+        env = {**os.environ, "CONTEXT_LEDGER_DATA": str(self.data), "LEDGER_AB_DATE": "2026-10-17",
+               "CONTEXT_LEDGER_EMBEDDING_TABLE": json.dumps({"default": 0.3, "distances": {}})}
         for command in (
             ["find", "--query", "plugin live client", "--task-id", task],
             ["get", "--id", did, "--task-id", task],
@@ -1128,7 +1128,7 @@ class StoreTests(unittest.TestCase):
             "select tool, task_id from access_log where caller=?", (self.binding["actor_id"],)
         ).fetchall()
         self.assertEqual([(row["tool"], row["task_id"]) for row in rows],
-                         [("find", task), ("get", task), ("get", task)])
+                         [("find", task), ("get", task), ("get", task), ("select", task)])
         before = self.store.open().execute("select count(*) from access_log").fetchone()[0]
         for command in (["find", "--query", "plugin"], ["get", "--id", did]):
             proc = subprocess.run([sys.executable, str(helper), *command, "--task-id", "invalid"],

@@ -604,6 +604,8 @@ def main() -> int:
                 body = _json_arg(args.json)
                 if "caller_scope" in body:
                     _validate_caller_scope(body["caller_scope"])
+                if "task_id" in body:
+                    _uuid_text(body["task_id"])
                 path, reason = choose_path(body.get("exception") if isinstance(body.get("exception"), str) else None)
                 started = time.monotonic()
                 try:
