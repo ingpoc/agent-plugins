@@ -200,8 +200,9 @@ class PublicFacade(unittest.TestCase):
                 config_path=cfg,
             )
             self.assertEqual(ev["kind"], "inbox_evidence")
-            self.assertEqual(ev["issue"]["id"], issue_id)
-            self.assertIn(ev["band"], {"Critical", "High", "Medium", "Low"})
+            self.assertEqual(ev["id"], issue_id)
+            self.assertEqual(ev["snapshot_id"], page["snapshot_id"])
+            self.assertIn("events", ev)
 
     def test_evidence_missing_raises(self):
         with tempfile.TemporaryDirectory() as td:
