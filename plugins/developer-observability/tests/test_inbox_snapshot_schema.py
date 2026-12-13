@@ -28,6 +28,7 @@ from backend.inbox_public import (  # noqa: E402
     snapshot_state_words,
     validate_inbox_snapshot,
 )
+from backend.inbox_ranking import RANKING_VERSION  # noqa: E402
 
 FIXTURE = ROOT / "tests" / "fixtures" / "inbox" / "snapshot_public_v1.json"
 
@@ -40,6 +41,7 @@ class FixtureValidates(unittest.TestCase):
     def test_fixture_validates(self):
         snap = validate_inbox_snapshot(_load_fixture())
         self.assertEqual(snap.schema_version, SCHEMA_VERSION)
+        self.assertEqual(snap.ranking_version, RANKING_VERSION)
         self.assertEqual(snap.kind, "inbox_page")
         self.assertEqual(snap.band, "Critical")
         self.assertIsNotNone(snap.hero)
@@ -56,6 +58,8 @@ class FixtureValidates(unittest.TestCase):
         self.assertTrue(path.is_file(), path)
         schema = load_inbox_snapshot_schema()
         self.assertEqual(schema["properties"]["schema_version"]["const"], SCHEMA_VERSION)
+        self.assertEqual(schema["properties"]["ranking_version"]["const"], RANKING_VERSION)
+        self.assertIn("ranking_version", schema["required"])
         self.assertEqual(
             set(schema["$defs"]["state"]["enum"]),
             set(INBOX_STATES),
@@ -97,6 +101,20 @@ class NegativeCases(unittest.TestCase):
     def test_missing_required_field_rejected(self):
         raw = _load_fixture()
         del raw["snapshot_id"]
+        with self.assertRaises(InboxPublicError) as ctx:
+            validate_inbox_snapshot(raw)
+        self.assertIn("missing_field", str(ctx.exception))
+
+    def test_wrong_ranking_version_rejected(self):
+        raw = _load_fixture()
+        raw["ranking_version"] = "inbox-priority-v1"
+        with self.assertRaises(InboxPublicError) as ctx:
+            validate_inbox_snapshot(raw)
+        self.assertEqual(str(ctx.exception), "invalid_ranking_version")
+
+    def test_missing_ranking_version_rejected(self):
+        raw = _load_fixture()
+        del raw["ranking_version"]
         with self.assertRaises(InboxPublicError) as ctx:
             validate_inbox_snapshot(raw)
         self.assertIn("missing_field", str(ctx.exception))

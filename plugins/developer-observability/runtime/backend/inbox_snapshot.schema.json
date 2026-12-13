@@ -11,6 +11,7 @@
     "format",
     "snapshot_id",
     "scope_digest",
+    "ranking_version",
     "band",
     "hero",
     "counts",
@@ -31,6 +32,11 @@
       "minLength": 1,
       "maxLength": 128,
       "description": "SHA-256 hex or sha256:<hex> of canonical filter/sort definition"
+    },
+    "ranking_version": {
+      "type": "string",
+      "const": "inbox-priority-v2",
+      "description": "Score-primary ranking contract; UI must not re-rank"
     },
     "band": {
       "type": "string",

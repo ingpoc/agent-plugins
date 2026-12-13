@@ -7,6 +7,9 @@
 - UI reads `/api/inbox` + `/api/inbox/evidence` (`observability_inbox` format=full); legacy `/api/issues` / `round-view.js` removed from the redesign surface.
 - Acceptance bands Critical≥25 / High≥20 / Medium≥15; UI displays snapshot `band` only.
 
+## 0.1.56
+
+- Inbox ranking PR 3b (`inbox-priority-v2`): priority score is the PRIMARY sort key (band = f(score)); `needs_recheck` preference applies only on exact score ties. Public snapshot wire carries `ranking_version`. Fixes live Mini first-glance (recheck tier stole hero from Critical actives).
 
 ## 0.1.55
 
