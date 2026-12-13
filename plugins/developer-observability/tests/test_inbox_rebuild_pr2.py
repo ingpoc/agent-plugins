@@ -237,7 +237,9 @@ class GoldenAndRanking(unittest.TestCase):
             )
             row = next(r for r in payload["rows"] if r["id"] == "col-golden79")
             self.assertEqual(row["score"], 79, row)
-            self.assertEqual(row["band"], "High")
+            # PR 3 cutoffs: Critical≥25 (was High under mockup ≥60/<80)
+            self.assertEqual(row["band"], "Critical")
+
 
 
 class ReconcileInvariants(unittest.TestCase):

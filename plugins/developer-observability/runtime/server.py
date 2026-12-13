@@ -187,24 +187,34 @@ def observability_issues(project_id: str, status: str = 'all', cursor: str | Non
 
 @server.tool(annotations=READ)
 @track
-def observability_inbox(project_id: str | None = None, limit: int = 20) -> CallToolResult:
-    """Ranked Inbox via load_inventory → reconcile → rank (PR 2 production path)."""
+def observability_inbox(project_id: str | None = None, limit: int = 20,
+                        cursor: str | None = None, format: str = 'compact') -> CallToolResult:
+    """Ranked Inbox page via load_inventory → reconcile → rank → public projection (PR 3).
+
+    Default format=compact enforces the <3000-byte agent JSON contract with cursors.
+    Pass format=full for the UI page envelope. Never dispatches by identifier spelling.
+    """
     from backend.unified_issues import build_inbox
     try:
-        payload = build_inbox(project=project_id)
-        rows = payload.get('rows') or []
-        public = {
-            'schema': payload['schema'],
-            'ranking_version': payload['ranking_version'],
-            'coverage_complete': payload['coverage_complete'],
-            'coverage': payload['coverage'],
-            'counts': payload['counts'],
-            'disposition_counts': payload['disposition_counts'],
-            'rows': rows[: max(1, min(int(limit), 100))],
-            'golden_79': payload['golden_79'],
-        }
+        fmt = 'compact' if str(format or 'compact').lower() != 'full' else 'full'
+        payload = build_inbox(
+            project=project_id,
+            limit=max(1, min(int(limit or 20), 100)),
+            cursor=cursor,
+            format=fmt,
+        )
+        if fmt == 'compact':
+            structured = {k: v for k, v in payload.items() if not k.startswith('_') and k not in {'json', 'text', 'bytes'}}
+            text = payload.get('text') or f"Inbox {structured.get('counts', {}).get('rows', 0)} rows."
+            # Structured object + separate summary — no duplicate full JSON in text.
+            return CallToolResult(
+                content=[TextContent(type='text', text=text)],
+                structuredContent=structured,
+            )
+        public = {k: v for k, v in payload.items() if not k.startswith('_')}
+        wire = json.dumps(public, separators=(',', ':'), ensure_ascii=False)
         return CallToolResult(
-            content=[TextContent(type='text', text=json.dumps(public, separators=(',', ':')))],
+            content=[TextContent(type='text', text=wire)],
             structuredContent=public,
         )
     except Exception as error:
@@ -286,8 +296,29 @@ def observability_storage(dry_run: bool = True) -> CallToolResult:
 @track
 def observability_inspect_issue(project_id: str, issue_id: str, cursor: str | None = None, limit: int = 10,
                                 include_diagnostics: bool = False, version: str | None = None,
-                                attribution: str | None = None, include_coverage: bool = False) -> CallToolResult:
-    """Inspect one evidence page for a listed issue (limit 1–10; only that page's timeline is returned). Diagnostics are credential-redacted and off by default; never reads arbitrary logs."""
+                                attribution: str | None = None, include_coverage: bool = False,
+                                inbox: bool = False, snapshot_id: str | None = None) -> CallToolResult:
+    """Inspect one evidence page for a listed issue (limit 1–10).
+
+    Legacy arguments (cursor, limit, diagnostics, attribution, version) are preserved.
+    Pass inbox=True for the unified Inbox evidence DTO; never infer inbox mode from
+    identifier spelling (col-/sto-/colon).
+    """
+    if inbox:
+        from backend.unified_issues import build_inbox_evidence
+        try:
+            payload = build_inbox_evidence(
+                issue_id, project=project_id, snapshot_id=snapshot_id, limit=limit,
+            )
+            return CallToolResult(
+                content=[TextContent(type='text', text=json.dumps(payload, separators=(',', ':')))],
+                structuredContent=payload,
+            )
+        except Exception as error:
+            code = str(error).split(':', 1)[0] or 'issue_not_found'
+            payload = {'error': code, 'next_step': 'Use an id from observability_inbox for this snapshot.'}
+            return CallToolResult(isError=True, content=[TextContent(type='text', text=json.dumps(payload))],
+                                  structuredContent=payload)
     return invoke('inspect', project_id, issue_id, cursor, limit, include_diagnostics, version, attribution, include_coverage)
 
 

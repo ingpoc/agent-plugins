@@ -1,7 +1,13 @@
-"""Pure Inbox ranking over CanonicalIssue (PR 2).
+"""Pure Inbox ranking over CanonicalIssue (PR 2–3).
 
 Formula (design §3.5 / retained U:204-229 arithmetic):
   Priority = round((40I + 25R + 15G + 10A + 10B) × F)
+
+Bands (PR 3 recalibration): Critical≥25, High≥20, Medium≥15, else Low.
+Mockup/design originally used 80/60/35 for an F≈1 absolute scale; live Mini
+scores top out near 32 when F is stale, so those cutoffs made every row Low.
+Band is derived once via band_for_score(score) and carried on the public row /
+snapshot — UI must not recompute.
 
 No request filters, no generated timestamps as freshness, no secondary source reads.
 """
@@ -36,6 +42,18 @@ F_UNKNOWN = 0.4
 
 DELAYED_AFTER = timedelta(hours=6)
 STALE_AFTER = timedelta(hours=24)
+
+# Band cutoffs — derived once from integer score (band = f(score) only).
+# Mockup / design §3.5 used Critical≥80, High≥60, Medium≥35 assuming F≈1
+# golden-class incidents (e.g. score 79). Live Mini FY26 backlog (n=584,
+# scores 6–32, median 13; F stale/unknown on 583/584) never reached 35, so
+# every row was Low and severity conveyed nothing. Operational cutoffs below
+# are calibrated to that observed distribution (Critical≈top 1%, High≈next
+# ~2%, Medium≈next ~12%). Explicitly changed from 80/60/35 — update any UI
+# mockup that still quotes those numbers. Golden 79 remains Critical.
+BAND_CRITICAL = 25
+BAND_HIGH = 20
+BAND_MEDIUM = 15
 
 _FAIL = frozenset({Outcome.FAILED})
 _PASS = frozenset({Outcome.PASSED})
@@ -127,17 +145,22 @@ def freshness_F(
     return F_STALE, "stale"
 
 
+def band_for_score(score: int) -> str:
+    """Single derivation of severity band from integer priority score."""
+    score = int(score)
+    if score >= BAND_CRITICAL:
+        return "Critical"
+    if score >= BAND_HIGH:
+        return "High"
+    if score >= BAND_MEDIUM:
+        return "Medium"
+    return "Low"
+
+
 def score_priority(*, I, R, G, A, B, F, i_label: str | None = None) -> dict:
     raw = (40 * I + 25 * R + 15 * G + 10 * A + 10 * B) * F
     score = int(round(raw))
-    if score >= 80:
-        band = "Critical"
-    elif score >= 60:
-        band = "High"
-    elif score >= 35:
-        band = "Medium"
-    else:
-        band = "Low"
+    band = band_for_score(score)
     return {
         "score": score,
         "band": band,

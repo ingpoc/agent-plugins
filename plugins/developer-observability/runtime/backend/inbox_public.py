@@ -11,7 +11,13 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from datetime import datetime, timezone
 from typing import Any, Literal, Mapping
+
+from .finding_text import redact
+from .inbox_ranking import CadencePolicy, RankedIssue, RANKING_VERSION
+from .inbox_reconcile import ReconciledInventory
+from . import inbox_snapshot as snap
 
 SCHEMA_VERSION = "inbox-snapshot/v1"
 SCHEMA_KIND = "inbox_page"
@@ -568,3 +574,315 @@ def _day(raw: Any, label: str) -> str:
     if not (y.isdigit() and m.isdigit() and d.isdigit()):
         raise InboxPublicError(f"invalid_{label}")
     return value
+
+# --- PR3 public projection / compact packing (emitter) ---
+
+COMPACT_BUDGET = 2999  # strictly < 3000 UTF-8 bytes
+PAGE_SCHEMA_VERSION = snap.SCHEMA_VERSION
+
+ERROR_ALLOWLIST = frozenset({
+    "tracker_unavailable", "findings_missing", "findings_unreadable",
+    "invalid_project", "inbox_unavailable", "backend_unavailable",
+    "snapshot_changed", "invalid_cursor", "compact_overflow",
+    "missing_state", "findings_invalid", "issue_not_found", "invalid_issue",
+    "page_empty_overflow",
+})
+
+# Public compact / page row keys — nothing else may appear on the wire.
+COMPACT_ROW_KEYS = frozenset({"id", "title", "score", "band", "why", "state", "fresh", "next", "project"})
+PAGE_ROW_KEYS = frozenset({
+    "id", "project", "family", "score", "band", "triage", "why",
+    "latest_support_at", "needs_recheck", "confirmed_current_critical",
+    "workflow_state", "freshness",
+})
+
+
+def compact_serialize(obj: dict) -> bytes:
+    return json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _bound_id(value: Any, limit: int = 48) -> str:
+    text = str(value or "")
+    if not text:
+        return "unknown"
+    if len(text) <= limit:
+        return text
+    tail = snap._sha([text])[:8]
+    head = max(8, limit - 1 - len(tail))
+    return f"{text[:head]}-{tail}"
+
+
+def public_error(code: str, **extra: Any) -> dict:
+    token = str(code).split(":", 1)[0]
+    if token not in ERROR_ALLOWLIST:
+        token = "inbox_unavailable"
+    body = {"error": token, "kind": "inbox"}
+    for key, value in extra.items():
+        if key in {"snapshot_id", "scope", "next_cursor", "counts"}:
+            body[key] = value
+    return body
+
+
+def _title_for(row: RankedIssue) -> str:
+    # Prefer identity key; titles from evidence are not always present.
+    return redact(row.issue.identity.key, 40)
+
+
+def _fresh_label(row: RankedIssue, now: datetime, cadence: CadencePolicy) -> str:
+    from .inbox_ranking import freshness_F
+    _, label = freshness_F(row.latest_support_at, now, cadence)
+    return label
+
+
+def project_full_row(row: RankedIssue, *, now: datetime, cadence: CadencePolicy) -> dict:
+    issue = row.issue
+    support = None
+    if row.latest_support_at is not None:
+        support = row.latest_support_at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    out = {
+        "id": issue.identity.key,
+        "project": redact(str(issue.identity.project), 64),
+        "family": issue.identity.family,
+        "score": int(row.score),
+        "band": row.band,
+        "triage": redact(row.triage, 40),
+        "why": redact(row.why, 120),
+        "latest_support_at": support,
+        "needs_recheck": bool(row.needs_recheck),
+        "confirmed_current_critical": bool(row.confirmed_current_critical),
+        "workflow_state": redact(str(issue.workflow_state or "unknown"), 32),
+        "freshness": _fresh_label(row, now, cadence),
+    }
+    return {k: out[k] for k in PAGE_ROW_KEYS}
+
+
+def project_compact_row(row: RankedIssue, *, now: datetime, cadence: CadencePolicy) -> dict:
+    issue = row.issue
+    return {
+        "id": _bound_id(issue.identity.key, 48),
+        "title": _title_for(row),
+        "score": int(row.score),
+        "band": row.band,
+        "why": redact(row.why, 40),
+        "state": _bound_id(issue.workflow_state or "unknown", 16),
+        "fresh": _bound_id(_fresh_label(row, now, cadence), 12),
+        "next": "inspect",
+        "project": _bound_id(str(issue.identity.project), 24),
+    }
+
+
+def build_snapshot_page(
+    ranked: list[RankedIssue],
+    reconciled: ReconciledInventory,
+    *,
+    now: datetime,
+    project: str | None = None,
+    cadence: CadencePolicy | None = None,
+    limit: int = 40,
+    cursor: str | None = None,
+    format: str = "full",  # full | compact
+) -> dict:
+    """Shared HTTP/MCP page: snapshot-bound cursor, redacted rows, compact budget."""
+    cadence = cadence or CadencePolicy()
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    material = snap.snapshot_material(
+        ranked, reconciled, now=now, cadence=cadence, project=project,
+    )
+    snapshot_id = snap.compute_snapshot_id(material)
+    scope_def = {"project": project, "sort": "inbox-default", "format": format}
+    digest = snap.scope_digest(scope_def)
+    start = snap.decode_cursor(cursor, snapshot_id=snapshot_id, scope_digest_value=digest)
+    if start > len(ranked):
+        raise ValueError("invalid_cursor: offset beyond inventory")
+
+    coverage = [
+        {
+            "source": redact(c.source, 60),
+            "status": c.status.value if hasattr(c.status, "value") else str(c.status),
+        }
+        for c in reconciled.coverage
+    ]
+    counts = {
+        "rows": len(ranked),
+        "needs_recheck": sum(1 for r in ranked if r.needs_recheck),
+        "active": sum(1 for r in ranked if not r.needs_recheck),
+        "by_band": {
+            band: sum(1 for r in ranked if r.band == band)
+            for band in ("Critical", "High", "Medium", "Low")
+        },
+    }
+
+    if format == "compact":
+        return _pack_compact(
+            ranked,
+            start=start,
+            limit=limit,
+            snapshot_id=snapshot_id,
+            digest=digest,
+            coverage=coverage,
+            counts=counts,
+            now=now,
+            cadence=cadence,
+            project=project,
+        )
+
+    limit = max(1, min(int(limit or 40), 100))
+    window = ranked[start: start + limit]
+    rows = [project_full_row(r, now=now, cadence=cadence) for r in window]
+    more = (start + len(rows)) < len(ranked)
+    next_cursor = None
+    if more:
+        next_cursor = snap.encode_cursor(
+            snapshot_id=snapshot_id,
+            scope_digest_value=digest,
+            offset=start + len(rows),
+        )
+    return {
+        "kind": "inbox_page",
+        "format": "full",
+        "schema_version": PAGE_SCHEMA_VERSION,
+        "ranking_version": RANKING_VERSION,
+        "snapshot_id": snapshot_id,
+        "scope_digest": digest,
+        "scope": {"project": project},
+        "coverage": coverage,
+        "coverage_complete": bool(reconciled.coverage_complete),
+        "counts": counts,
+        "rows": rows,
+        "next_cursor": next_cursor,
+        "more": more,
+    }
+
+
+def _pack_compact(
+    ranked: list[RankedIssue],
+    *,
+    start: int,
+    limit: int,
+    snapshot_id: str,
+    digest: str,
+    coverage: list,
+    counts: dict,
+    now: datetime,
+    cadence: CadencePolicy,
+    project: str | None,
+) -> dict:
+    limit = max(1, min(int(limit or 8), 20))
+    window = ranked[start:]
+
+    def pack(rows: list[dict], more_flag: bool) -> dict:
+        body = {
+            "kind": "inbox_compact",
+            "format": "compact",
+            "schema_version": PAGE_SCHEMA_VERSION,
+            "ranking_version": RANKING_VERSION,
+            "snapshot_id": _bound_id(snapshot_id, 48),
+            "scope_digest": digest,
+            "coverage": {"stale": sum(1 for c in coverage if c.get("status") == "stale")},
+            "counts": {
+                "rows": counts["rows"],
+                "active": counts["active"],
+                "recheck": counts["needs_recheck"],
+            },
+            "rows": rows,
+            "more": more_flag,
+        }
+        if more_flag:
+            body["next_cursor"] = snap.encode_cursor(
+                snapshot_id=snapshot_id,
+                scope_digest_value=digest,
+                offset=start + max(len(rows), 1),
+            )
+        return body
+
+    chosen: list[dict] = []
+    more = start < len(ranked)
+    for row in window:
+        if len(chosen) >= limit:
+            more = True
+            break
+        trial = chosen + [project_compact_row(row, now=now, cadence=cadence)]
+        trial_more = (start + len(trial)) < len(ranked)
+        raw_trial = compact_serialize(pack(trial, trial_more))
+        if len(raw_trial) > COMPACT_BUDGET:
+            more = True
+            if not chosen:
+                slim = project_compact_row(row, now=now, cadence=cadence)
+                slim = {"id": _bound_id(slim["id"], 16), "score": slim["score"], "next": "inspect"}
+                body = pack([slim], True)
+                raw = compact_serialize(body)
+                if len(raw) > COMPACT_BUDGET:
+                    err = public_error(
+                        "compact_overflow",
+                        snapshot_id=_bound_id(snapshot_id, 16),
+                        scope=digest,
+                        counts={"rows": counts["rows"]},
+                    )
+                    raw = compact_serialize(err)
+                    if len(raw) >= COMPACT_BUDGET:
+                        raise ValueError("compact_overflow: inbox compact payload exceeds budget")
+                    return {
+                        "structured": err,
+                        "text": "Inbox compact overflow; restart without cursor.",
+                        "bytes": len(raw),
+                        "json": raw.decode("utf-8"),
+                    }
+                chosen = [slim]
+                more = True
+            break
+        chosen = trial
+        more = trial_more
+
+    body = pack(chosen, more)
+    raw = compact_serialize(body)
+    if len(raw) > COMPACT_BUDGET:
+        while chosen and len(raw) > COMPACT_BUDGET:
+            chosen.pop()
+            more = True
+            body = pack(chosen, more)
+            raw = compact_serialize(body)
+        if len(raw) > COMPACT_BUDGET:
+            raise ValueError("compact_overflow: inbox compact payload exceeds budget")
+    if not chosen and ranked and start < len(ranked):
+        raise ValueError("page_empty_overflow: minimum valid page cannot fit")
+
+    text = (
+        f"Inbox {counts['rows']} rows "
+        f"({counts['active']} active, {counts['needs_recheck']} recheck); "
+        f"top {len(chosen)} shown."
+    )
+    return {"structured": body, "text": text, "bytes": len(raw), "json": raw.decode("utf-8")}
+
+
+def resolve_public_id(ranked: list[RankedIssue], public_id: str) -> RankedIssue | None:
+    """Reverse index: exact key or compact bound id → ranked row."""
+    for row in ranked:
+        key = row.issue.identity.key
+        if key == public_id or _bound_id(key, 48) == public_id or _bound_id(key, 16) == public_id:
+            return row
+    return None
+
+
+def project_evidence(row: RankedIssue, *, limit: int = 10) -> dict:
+    """Safe evidence DTO — no raw observed/expected/paths/dicts."""
+    from .inbox_domain import Known
+
+    events = []
+    for ev in row.issue.evidence.events[: max(1, min(int(limit), 10))]:
+        at = None
+        if isinstance(ev.observed_at, Known):
+            at = ev.observed_at.value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        run = str(ev.run_id.value) if isinstance(ev.run_id, Known) else None
+        events.append({
+            "at": at,
+            "outcome": ev.outcome.value if hasattr(ev.outcome, "value") else str(ev.outcome),
+            "run_id": _bound_id(run, 32) if run else None,
+            "source": redact(str(ev.source.value if hasattr(ev.source, "value") else ev.source), 40),
+        })
+    return {
+        "kind": "inbox_evidence",
+        "id": row.issue.identity.key,
+        "project": redact(str(row.issue.identity.project), 64),
+        "events": events,
+    }

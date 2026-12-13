@@ -313,6 +313,18 @@ def global_inventory(inventory: Inventory) -> ReconciledInventory:
             )
         visible.append(issue)
 
+    # One receipt per (survivor, disposition, input set) — multi-revision
+    # trackers must not multiply identical adopted_collector / duplicate_union rows.
+    unique_receipts: dict[tuple, MergeReceipt] = {}
+    for receipt in receipts:
+        key = (
+            receipt.survivor_key,
+            receipt.disposition,
+            frozenset(receipt.input_keys),
+        )
+        unique_receipts.setdefault(key, receipt)
+    receipts = list(unique_receipts.values())
+
     return ReconciledInventory(
         survivors=visible,
         merge_receipts=receipts,
