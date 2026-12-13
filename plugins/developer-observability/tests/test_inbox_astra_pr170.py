@@ -350,7 +350,11 @@ class CoverageFixtureHasFindings(unittest.TestCase):
 
 class F1IdlessFindingEvidence(unittest.TestCase):
     def test_idless_finding_with_timeline_counts_evidence(self):
-        """Sibling: evidence discovery independent of issue disposition."""
+        """Sibling: evidence discovery independent of issue disposition.
+
+        Production entry only (`load_inventory`). Old tip left timeline evidence
+        undiscovered (discovered=0) while still reporting a balanced ledger.
+        """
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             write_tracker(
@@ -367,11 +371,16 @@ class F1IdlessFindingEvidence(unittest.TestCase):
                 }],
                 written="2026-12-13T00:00:00Z",
             )
-            data = json.loads((root / "agent-plugins" / "1.json").read_text())
-            raw_n = ingest.raw_evidence_locator_count(data, locator="doc")
-            self.assertEqual(raw_n, 2)
             inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root))
-            self.assertGreaterEqual(inv.evidence_ledger.discovered, 2, inv.evidence_ledger)
+            # Named production output: evidence ledger must discover the two
+            # timeline rows even though the finding is idless/rejected.
+            self.assertGreaterEqual(
+                inv.evidence_ledger.discovered, 2, inv.evidence_ledger,
+            )
+            self.assertGreaterEqual(
+                inv.evidence_ledger.rejected + inv.evidence_ledger.accepted, 2,
+                inv.evidence_ledger,
+            )
             self.assertTrue(inv.evidence_ledger.balanced, inv.evidence_ledger)
             self.assertTrue(
                 any(r.code == "idless_finding" for r in inv.rejections),
