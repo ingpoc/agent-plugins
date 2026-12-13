@@ -868,6 +868,19 @@ def validate_plugin(root: Path) -> list[str]:
     errors.extend(grok_package_errors(root, data))
     if name == "batched-change-list":
         errors.extend(batched_change_list_skill_errors(root))
+    if name == "developer-observability":
+        # Inbox production-path boundary lint (PR 1); legacy suites exempt until PR 4.
+        boundary = ROOT / "scripts" / "check_inbox_boundaries.py"
+        if boundary.is_file():
+            result = subprocess.run(
+                [sys.executable, str(boundary)],
+                cwd=str(ROOT),
+                capture_output=True,
+                text=True,
+            )
+            if result.returncode != 0:
+                detail = (result.stderr or result.stdout or "boundary lint failed").strip()
+                errors.append(f"{root}: check_inbox_boundaries: {detail}")
     return errors
 
 

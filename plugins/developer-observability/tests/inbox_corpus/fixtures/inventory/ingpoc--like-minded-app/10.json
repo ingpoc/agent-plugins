@@ -1,0 +1,17 @@
+{
+  "findings": [
+    {
+      "id": "LM-1",
+      "status": "untested",
+      "title": "lm"
+    }
+  ],
+  "title": "likeminded",
+  "tracking": {
+    "last_written_at": "2026-12-02T00:00:00Z",
+    "plan": {
+      "groups": []
+    },
+    "project": "likeminded"
+  }
+}

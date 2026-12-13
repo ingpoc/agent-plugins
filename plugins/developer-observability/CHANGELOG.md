@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.49
+
+- Inbox root-cause rebuild PR 1: typed canonical ingest (`inbox_domain` / `inbox_ingest` / `inbox_authority`), hashed BCL job ownership, write-chronology rollover, distinct collector coverage failure classes (`missing` / `skipped` / `io_error`), corpus harness and production-path boundary lint. Closures without positive verification stay Needs recheck ("Closed — verification missing").
+
 ## 0.1.48
 
 - Codex usage via built-in OpenTelemetry: on-demand loopback OTLP/HTTP receiver (`otel-serve` on 127.0.0.1:7438, idle exit, no KeepAlive LaunchAgent), idempotent `~/.codex/config.toml` `[otel]` merge (`log_user_prompt=false`, agent responses off, `metrics_exporter` for `turn.token_usage`), maps token types to labeled `task_usage` rows; never stores prompt/response content. `launchctl` is refused unless HOME is the real user home (CI/temp HOME cannot bootstrap gui jobs). Docs: <https://github.com/openai/codex/blob/main/codex-rs/otel/README.md>

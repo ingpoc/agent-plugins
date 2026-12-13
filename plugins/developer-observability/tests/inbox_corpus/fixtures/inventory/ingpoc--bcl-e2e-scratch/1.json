@@ -1,0 +1,12 @@
+{
+  "findings": [
+    {
+      "id": "SCR-1",
+      "status": "untested"
+    }
+  ],
+  "title": "scratch",
+  "tracking": {
+    "project": "bcl-e2e-scratch"
+  }
+}

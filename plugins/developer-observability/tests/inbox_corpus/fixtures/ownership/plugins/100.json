@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "id": "SHARED",
+      "status": "untested"
+    }
+  ],
+  "title": "agent-plugins decoy title",
+  "tracking": {
+    "last_written_at": "2026-12-01T00:00:00Z",
+    "list_id": "agent-plugins",
+    "project": "plugins"
+  }
+}

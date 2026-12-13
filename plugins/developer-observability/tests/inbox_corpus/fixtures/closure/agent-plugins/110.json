@@ -1,0 +1,38 @@
+{
+  "findings": [
+    {
+      "id": "HYG-01",
+      "status": "verified_fixed",
+      "verification_evidence": []
+    },
+    {
+      "id": "AGENT-22",
+      "status": "verified_fixed",
+      "verification_evidence": [
+        {
+          "outcome": "inconclusive",
+          "timestamp": "2026-11-14T10:30:44Z"
+        }
+      ]
+    },
+    {
+      "id": "AGENT-26",
+      "resolved_at": "2026-11-17T08:25:27Z",
+      "status": "verified_fixed",
+      "verification_evidence": [
+        {
+          "outcome": "fixed",
+          "timestamp": "2026-11-17T08:25:27Z"
+        }
+      ]
+    },
+    {
+      "id": "PARK-1",
+      "status": "parked"
+    }
+  ],
+  "tracking": {
+    "last_written_at": "2026-12-10T00:00:00Z",
+    "project": "agent-plugins"
+  }
+}

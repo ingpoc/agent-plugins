@@ -1,0 +1,31 @@
+{
+  "findings": [
+    {
+      "created_at": "2026-11-01T00:00:00Z",
+      "id": "OBS-1",
+      "status": "blocked",
+      "title": "row"
+    },
+    {
+      "status": "untested",
+      "title": "idless"
+    }
+  ],
+  "title": "agent-plugins 120",
+  "tracking": {
+    "last_written_at": "2026-12-01T00:00:00Z",
+    "list_id": "120",
+    "plan": {
+      "groups": [
+        {
+          "finding_ids": [
+            "OBS-1"
+          ],
+          "id": "g1",
+          "status": "open"
+        }
+      ]
+    },
+    "project": "agent-plugins"
+  }
+}
