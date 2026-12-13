@@ -1,7 +1,7 @@
 import {App} from '@modelcontextprotocol/ext-apps';
 
 const http = Boolean(globalThis.DEVOBS_VIEWER);
-const app = http ? null : new App({name: 'Developer observability', version: '0.1.55'});
+const app = http ? null : new App({name: 'Developer observability', version: '0.1.57'});
 const root = () => document.getElementById('app');
 const errEl = () => document.getElementById('error');
 
@@ -162,32 +162,61 @@ function bclOn() {
   return Boolean(S.shared.bcl && S.page?.bcl_available);
 }
 
+function heroFromSnapshot() {
+  /** Snapshot hero only — never recompute from list order. */
+  return S.page?.hero || null;
+}
+
+function heroAsRow(hero) {
+  if (!hero) return null;
+  return {
+    id: hero.id,
+    rank: 1,
+    title: hero.title,
+    project: hero.project,
+    score: hero.score,
+    band: hero.band,
+    state: hero.state,
+    flag: hero.flag,
+    last_seen: hero.last_seen,
+    next_action: hero.next_action || hero.primary_action,
+    cause_parts: hero.cause_parts,
+    bcl: hero.bcl,
+    cause: hero.cause,
+    impact: hero.impact,
+    primary_action: hero.primary_action,
+    _hero: true,
+  };
+}
+
 function allIssues() {
   const page = S.page;
   if (!page) return [];
+  // Snapshot order: hero first (for selection/lookup), then rows exactly as given.
   const rows = [...(page.rows || [])];
-  if (page.hero) {
-    const heroAsRow = {
-      id: page.hero.id,
-      rank: 1,
-      title: page.hero.title,
-      project: page.hero.project,
-      score: page.hero.score,
-      band: page.hero.band,
-      state: page.hero.state,
-      flag: page.hero.flag,
-      last_seen: page.hero.last_seen,
-      next_action: page.hero.next_action || page.hero.primary_action,
-      cause_parts: page.hero.cause_parts,
-      bcl: page.hero.bcl,
-      cause: page.hero.cause,
-      impact: page.hero.impact,
-      primary_action: page.hero.primary_action,
-      _hero: true,
-    };
-    if (!rows.some((r) => r.id === heroAsRow.id)) rows.unshift(heroAsRow);
-  }
+  const hero = heroAsRow(page.hero);
+  if (hero && !rows.some((r) => r.id === hero.id)) return [hero, ...rows];
   return rows;
+}
+
+function listFromSnapshot(sh) {
+  /** Preserve snapshot row order; filter only — never re-rank by score/rank. */
+  const page = S.page;
+  if (!page) return [];
+  let list = [...(page.rows || [])];
+  const heroId = page.hero?.id;
+  if (heroId) list = list.filter((r) => r.id !== heroId);
+  list = list.filter((r) => pass(r, sh));
+  if (sh.since) list = list.filter((r) => r.flag === 'New' || r.flag === 'Regressed');
+  if (sh.day !== null && sh.day !== undefined && page.timeline?.[sh.day]) {
+    const day = page.timeline[sh.day].day;
+    list = list.filter((r) => String(r.last_seen || '').startsWith(day));
+  }
+  if (sh.sort === 'latest') {
+    // Explicit user sort by last_seen only — not inbox ranking.
+    list = [...list].sort((x, y) => String(y.last_seen || '').localeCompare(String(x.last_seen || '')));
+  }
+  return list;
 }
 
 function pass(r, sh) {
@@ -200,20 +229,6 @@ function pass(r, sh) {
     if (!hay.includes(sh.q.toLowerCase())) return false;
   }
   return true;
-}
-
-function ranked(rows, sort) {
-  const a = [...rows];
-  if (sort === 'latest') {
-    return a.sort((x, y) => String(y.last_seen).localeCompare(String(x.last_seen)) || (y.score - x.score));
-  }
-  return a.sort((x, y) => (x.rank - y.rank) || (y.score - x.score) || (x.id < y.id ? -1 : 1));
-}
-
-function heroOf(rows, sh) {
-  const top = ranked(rows, 'priority');
-  const flagged = top.filter((r) => r.flag === 'New' || r.flag === 'Regressed');
-  return sh.since && flagged.length ? flagged[0] : top[0];
 }
 
 function fontCtl(withIds = false) {
@@ -372,17 +387,8 @@ function renderPane(row) {
 function renderInbox() {
   const sh = S.shared;
   const rows = allIssues();
-  const hero = heroOf(rows, sh) || S.page?.hero;
-  let list = ranked(rows, sh.sort).filter((r) => r.id !== hero?.id && pass(r, sh));
-  if (sh.since) list = [...list.filter((r) => r.flag), ...list.filter((r) => !r.flag)];
-  if (bclOn()) list = [...list.filter((r) => r.bcl), ...list.filter((r) => !r.bcl)];
-  // day filter uses timeline index — issues without per-day data pass when day unset
-  if (sh.day !== null && sh.day !== undefined && S.page?.timeline?.[sh.day]) {
-    // Keep list when timeline day selected; server may refine later. Soft filter: prefer flagged that day via last_seen prefix.
-    const day = S.page.timeline[sh.day].day;
-    const dayHits = list.filter((r) => String(r.last_seen || '').startsWith(day));
-    if (dayHits.length) list = dayHits;
-  }
+  const hero = heroFromSnapshot();
+  const list = listFromSnapshot(sh);
   const shown = S.more ? list : list.slice(0, 5);
   const hidden = Math.max(0, list.length - shown.length);
   const selRow = sh.sel ? rows.find((r) => r.id === sh.sel) : null;
@@ -448,7 +454,7 @@ function renderInbox() {
 
 function renderIssue() {
   const rows = allIssues();
-  const r = rows.find((x) => x.id === S.shared.sel) || heroOf(rows, S.shared);
+  const r = rows.find((x) => x.id === S.shared.sel) || heroAsRow(heroFromSnapshot());
   if (!r) return `<div class="view-pad">No issue</div>`;
   const bcl = bclOn() && r.bcl;
   return `<div class="do-fade">
@@ -527,9 +533,8 @@ function renderActivity() {
 
 function renderInline() {
   const sh = S.shared;
-  const rows = ranked(allIssues(), 'priority');
-  const hero = heroOf(rows, sh);
-  const rest = rows.filter((r) => r.id !== hero?.id);
+  const hero = heroFromSnapshot();
+  const rest = listFromSnapshot({...sh, sort: 'priority'});
   const stale = S.page?.coverage?.stale;
   const bcl = bclOn();
   if (!hero) return '<div class="card view-pad">No issues</div>';

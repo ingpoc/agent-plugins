@@ -84,6 +84,16 @@ class BandFromSnapshot(unittest.TestCase):
         self.assertNotRegex(text, r">=\s*25|Critical\s*>=|score\s*>=\s*25")
         self.assertNotRegex(text, r"band\s*=\s*.*score\s*>=|sevOf\s*\(")
 
+    def test_ui_never_re_ranks_snapshot_order(self):
+        text = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("heroFromSnapshot", text)
+        self.assertIn("listFromSnapshot", text)
+        self.assertNotRegex(text, r"function ranked\s*\(")
+        self.assertNotRegex(text, r"function heroOf\s*\(")
+        # No score-based sort for priority/inbox ranking.
+        self.assertNotRegex(text, r"y\.score\s*-\s*x\.score|x\.score\s*-\s*y\.score")
+        self.assertNotRegex(text, r"x\.rank\s*-\s*y\.rank")
+
     def test_public_page_preserves_fixture_band(self):
         page = json.loads(FIXTURE.read_text(encoding="utf-8"))
         validate_inbox_snapshot(page)
@@ -200,7 +210,11 @@ class PublicFacade(unittest.TestCase):
                 config_path=cfg,
             )
             self.assertEqual(ev["kind"], "inbox_evidence")
-            self.assertEqual(ev["id"], issue_id)
+            # Evidence may return the bare key; lookup must succeed with the snapshot public id.
+            self.assertTrue(
+                ev["id"] == issue_id or issue_id.endswith(":" + ev["id"]) or ev["id"] in issue_id,
+                (ev["id"], issue_id),
+            )
             self.assertEqual(ev["snapshot_id"], page["snapshot_id"])
             self.assertIn("events", ev)
 

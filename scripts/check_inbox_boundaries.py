@@ -19,6 +19,7 @@ TESTS = ROOT / "tests"
 
 MIGRATED_GLOBS = (
     "test_inbox_rebuild*.py",
+    "test_inbox_astra*.py",
     "test_inbox_corpus*.py",
     "test_inbox_prod_discipline.py",
     "test_inbox_snapshot_schema.py",

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.57
+
+- Inbox UI redesign on public `inbox-snapshot/v1`: hero/list/drawer from snapshot fields only (cause, titles, deltas, BCL availability, timestamps, scoped ids); never re-ranks.
+- F5 boundary lint: entry receipts required; `LEGACY_EXEMPT` removed; alias-aware forbid of internal authority/ranking helpers; Astra suites in migrated globs.
+- UI reads `/api/inbox` + `/api/inbox/evidence` (`observability_inbox` format=full); legacy `/api/issues` / `round-view.js` removed from the redesign surface.
+- Acceptance bands Critical≥25 / High≥20 / Medium≥15; UI displays snapshot `band` only.
+
+
 ## 0.1.55
 
 - Inbox rebuild PR 3 Astra REWORK follow-up: structural boundary fixes for F1–F4/F6 and P1–P2 (raw evidence enumeration, hash-scoped joins, path_hash authority, per-build doc cache, public redaction, wire_snapshot-only MCP/HTTP, exact snapshot binding, scoped opaque ids, timeline_day in snapshot material, public_error, real hero/deltas/BCL/timestamps); sibling production-entry tests; strengthened `mutate_inbox_pr3` with baseline/proof/pyc purge; F5 deferred to PR 4.
