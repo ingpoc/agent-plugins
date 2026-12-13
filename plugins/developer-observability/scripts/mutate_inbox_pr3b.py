@@ -204,27 +204,35 @@ def fail_before_full_parent() -> list[str]:
             )
             print(summary or out[-800:])
             print(
-                f"fail-before counts: assertion_FAIL={len(fails)} "
+                f"fail-before counts: assertion_FAIL_reports={len(fails)} "
                 f"ERROR={len(errors)} exit={code}"
             )
             for ln in fails:
                 print("  FAIL", ln[:220])
             for ln in errors:
                 print("  ERROR", ln[:220])
-            # Proof: at least 3 assertion-failing methods; KeyError must not be
-            # counted as the only evidence.
+            # Tip tests on f8e769e3: exactly these 4 assertion-failing methods
+            # (seeded contributes 5 FAIL reports). ERROR KeyError:7 on seeded
+            # cleanup is not fail-before proof. (Old bc1fdd64 tests on the same
+            # tip: 3 assertion methods + KeyError ranking_version on pagination.)
             methods = {ln.split("(")[0].replace("FAIL: ", "").strip() for ln in fails}
-            if len(methods) < 3:
+            expected = {
+                "test_live_shaped_hero_is_actionable_critical",
+                "test_filtered_hero_is_max_score_in_scope",
+                "test_pagination_cursors_preserve_global_score_order",
+                "test_seeded_live_shaped_invariants_across_permutations",
+            }
+            if methods != expected:
                 print(out[-3000:])
-                failures.append("fail-before:too-few-assertion-methods")
+                failures.append("fail-before:assertion-methods-mismatch")
                 print(
-                    f"FAIL: expected ≥3 assertion-failing methods, got {len(methods)}: "
-                    f"{sorted(methods)}"
+                    f"FAIL: expected exactly {sorted(expected)}, got {sorted(methods)}"
                 )
             else:
-                print(f"ok: fail-before assertion methods={sorted(methods)}")
-            if any("KeyError" in ln or "ranking_version" in ln for ln in errors):
-                print("note: KeyError/ranking_version ERROR present (not counted as fail-before proof)")
+                print(
+                    f"ok: fail-before assertion methods={sorted(methods)} "
+                    f"(reports={len(fails)}; ERROR not counted)"
+                )
             if code == 0:
                 failures.append("fail-before:suite-passed")
         finally:
