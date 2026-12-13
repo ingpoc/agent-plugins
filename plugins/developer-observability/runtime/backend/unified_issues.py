@@ -563,16 +563,20 @@ def load_findings_document(path: Path | None) -> tuple[dict, dict]:
     return data, meta
 
 
-def _coverage_detail_age(details: dict, source: str, now) -> timedelta | None:
+def _coverage_detail_row(details: dict, source: str) -> dict | None:
     if not isinstance(details, dict):
         return None
     row = details.get(source)
-    if not isinstance(row, dict):
-        # try nested by prefix
-        for key, value in details.items():
-            if key == source or str(key).endswith(source) or str(source).endswith(str(key)):
-                row = value if isinstance(value, dict) else None
-                break
+    if isinstance(row, dict):
+        return row
+    for key, value in details.items():
+        if key == source or str(key).endswith(str(source)) or str(source).endswith(str(key)):
+            return value if isinstance(value, dict) else None
+    return None
+
+
+def _coverage_detail_age(details: dict, source: str, now) -> timedelta | None:
+    row = _coverage_detail_row(details, source)
     if not isinstance(row, dict):
         return None
     for key in ("last_event_at", "last_seen_at", "heartbeat_at", "as_of", "generated_at"):
@@ -582,61 +586,136 @@ def _coverage_detail_age(details: dict, source: str, now) -> timedelta | None:
     return None
 
 
+def _classify_source_age(age: timedelta | None, *, threshold: timedelta, detail_status: str | None = None,
+                        heartbeat_age: timedelta | None = None) -> str:
+    """missing/unavailable handled by callers; classify timed sources."""
+    if age is None:
+        return "unknown"
+    if age > threshold:
+        return "stale"
+    if age > DELAYED_AFTER:
+        return "delayed"
+    # Within cadence: collected/ok with a fresh heartbeat but quiet traffic → healthy-idle
+    status = str(detail_status or "").lower()
+    if status in {"collected", "ok", "idle", "healthy"} and heartbeat_age is not None and heartbeat_age <= DELAYED_AFTER:
+        if age > timedelta(hours=1):
+            return "healthy-idle"
+    if age <= DELAYED_AFTER:
+        return "ok"
+    return "ok"
+
+
 def source_freshness(findings_doc: dict, bcl_sources: list, now=None) -> dict:
+    """Recompute ages at read time from coverage_details timestamps — never trust frozen gap ages alone."""
     now = now or _now()
     gaps = findings_doc.get("coverage_gaps") or []
     details = findings_doc.get("coverage_details") or {}
     sources = []
     gen = _parse(findings_doc.get("generated_at"))
     findings_age = (now - gen) if gen else None
+    if findings_doc.get("_missing") or (isinstance(findings_doc.get("findings"), list) and findings_doc.get("_status") == "missing"):
+        findings_status = "missing"
+    elif findings_age is None and not findings_doc.get("generated_at"):
+        findings_status = "missing" if not (findings_doc.get("findings")) else "unknown"
+    else:
+        findings_status = _classify_source_age(findings_age, threshold=STALE_AFTER)
     sources.append({
         "source": "findings.json",
         "as_of": findings_doc.get("generated_at"),
         "age_seconds": int(findings_age.total_seconds()) if findings_age else None,
-        "status": (
-            "missing" if findings_doc.get("_missing") else
-            "stale" if findings_age and findings_age > STALE_AFTER else
-            "delayed" if findings_age and findings_age > DELAYED_AFTER else
-            "ok" if findings_age is not None else "unknown"
-        ),
-        "stale": bool(findings_age and findings_age > STALE_AFTER),
+        "status": findings_status,
+        "stale": findings_status == "stale",
     })
+    seen_gap_sources = set()
     for gap in gaps:
         if not isinstance(gap, dict):
             continue
         name = gap.get("source")
+        seen_gap_sources.add(name)
+        detail = _coverage_detail_row(details, str(name or "")) or {}
         age = _coverage_detail_age(details, str(name or ""), now)
-        if age is None and isinstance(gap.get("age_seconds"), (int, float)):
-            # Recompute when we have last_event; else keep gap age only as fallback label
+        # Frozen gap.age_seconds is collection-time only — ignore when last_event_at exists
+        if age is None and isinstance(gap.get("age_seconds"), (int, float)) and not detail.get("last_event_at"):
             age = timedelta(seconds=float(gap["age_seconds"]))
-            # Prefer recomputed: if coverage_details has last_event use that (already tried)
-        stale_after = gap.get("stale_after_s")
+        stale_after = detail.get("stale_after_s", gap.get("stale_after_s"))
         threshold = timedelta(seconds=float(stale_after)) if isinstance(stale_after, (int, float)) else STALE_AFTER
-        status = "stale" if age and age > threshold else (
-            "delayed" if age and age > DELAYED_AFTER else ("ok" if age is not None else str(gap.get("status") or "unknown"))
+        heartbeat_age = None
+        hb = _parse(detail.get("collector_heartbeat_at") or detail.get("last_received_at"))
+        if hb:
+            heartbeat_age = now - hb
+        status = _classify_source_age(
+            age, threshold=threshold,
+            detail_status=detail.get("status") or gap.get("status"),
+            heartbeat_age=heartbeat_age,
         )
         sources.append({
             "source": name,
-            "as_of": None,
-            "age_seconds": int(age.total_seconds()) if age else gap.get("age_seconds"),
+            "as_of": detail.get("last_event_at"),
+            "age_seconds": int(age.total_seconds()) if age else None,
             "status": status,
             "stale": status == "stale",
+            "stale_after_s": int(stale_after) if isinstance(stale_after, (int, float)) else int(STALE_AFTER.total_seconds()),
         })
+    # Details present without a gap row (healthy sources)
+    if isinstance(details, dict):
+        for name, detail in details.items():
+            if name in seen_gap_sources or not isinstance(detail, dict):
+                continue
+            age = _coverage_detail_age(details, str(name), now)
+            stale_after = detail.get("stale_after_s")
+            threshold = timedelta(seconds=float(stale_after)) if isinstance(stale_after, (int, float)) else STALE_AFTER
+            heartbeat_age = None
+            hb = _parse(detail.get("collector_heartbeat_at") or detail.get("last_received_at"))
+            if hb:
+                heartbeat_age = now - hb
+            status = _classify_source_age(
+                age, threshold=threshold, detail_status=detail.get("status"), heartbeat_age=heartbeat_age,
+            )
+            sources.append({
+                "source": name,
+                "as_of": detail.get("last_event_at"),
+                "age_seconds": int(age.total_seconds()) if age else None,
+                "status": status,
+                "stale": status == "stale",
+            })
     for src in bcl_sources:
         if not isinstance(src, dict):
             continue
-        status = src.get("status") or "ok"
+        raw_status = src.get("status") or "ok"
+        if raw_status in {"unavailable", "missing", "excluded"}:
+            status = raw_status if raw_status != "excluded" else "ok"
+            if raw_status == "unavailable":
+                status = "unavailable"
+            elif raw_status == "missing":
+                status = "missing"
+            else:
+                status = "ok"
+            sources.append({
+                "source": src.get("source"),
+                "as_of": src.get("as_of"),
+                "age_seconds": None,
+                "status": status if raw_status != "excluded" else "ok",
+                "stale": status in {"unavailable", "missing"},
+                "error": src.get("error"),
+                "detail": src.get("detail") or src.get("reason"),
+            })
+            if raw_status == "excluded":
+                # Scratch exclusion is not a freshness warning
+                sources[-1]["stale"] = False
+                sources[-1]["status"] = "ok"
+            continue
         as_of = src.get("as_of")
         age = None
         at = _parse(as_of)
         if at:
             age = now - at
+        status = _classify_source_age(age, threshold=STALE_AFTER)
         sources.append({
             "source": src.get("source"),
             "as_of": as_of,
             "age_seconds": int(age.total_seconds()) if age else None,
             "status": status,
-            "stale": bool(age and age > STALE_AFTER) or status in {"unavailable", "missing"},
+            "stale": status == "stale",
             "error": src.get("error"),
             "detail": src.get("detail") or src.get("reason"),
         })
@@ -659,7 +738,9 @@ def source_freshness(findings_doc: dict, bcl_sources: list, now=None) -> dict:
             warning = f"{len(stale)} source(s) stale or unavailable: " + ", ".join(
                 str(s.get("source")) for s in stale[:6]
             )
-    return {"sources": sources, "stale_count": len(stale), "warning": warning}
+    return {"sources": sources, "stale_count": len(stale), "warning": warning, "oldest": (
+        {"source": oldest[1], "age_seconds": oldest[0]} if oldest else None
+    )}
 
 
 def _index_collector_refs(state_dir=None) -> dict:

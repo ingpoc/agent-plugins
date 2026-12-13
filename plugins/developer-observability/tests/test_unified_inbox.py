@@ -427,5 +427,164 @@ class ViewerHttpCompactTests(unittest.TestCase):
                 os.environ.pop("DEVOBS_FINDINGS_JSON", None)
 
 
+class CoverageAgeTests(unittest.TestCase):
+    """P1-6: recompute ages at read time from coverage_details.last_event_at / stale_after_s."""
+
+    # Fixed review clock (Asia/Calcutta afternoon Dec 13 ≈ 07:30Z was earlier; use noon Z for 22.6/4.7/2.6d)
+    REVIEW_NOW = datetime(2026, 12, 13, 12, 0, 0, tzinfo=timezone.utc)
+
+    def test_coverage_ages_recomputed_from_last_event_at_not_frozen_gap(self):
+        # Frozen gap ages pretend the world stopped at collect (~14h earlier) — must be ignored
+        # when last_event_at is present. Real last_event timestamps from Mini at review.
+        doc = {
+            "generated_at": "2026-12-12T18:00:37Z",
+            "findings": [],
+            "coverage_gaps": [
+                {"source": "samantha:voice.log", "status": "stale", "age_seconds": 100},  # lie
+                {"source": "agent-plugins:origin-ci", "status": "stale", "age_seconds": 100},
+                {"source": "bcl_events", "status": "stale", "age_seconds": 100},
+            ],
+            "coverage_details": {
+                "samantha:samantha-activity.jsonl": {
+                    "status": "collected",
+                    "collector_heartbeat_at": "2026-12-13T11:55:00Z",
+                    "last_event_at": "2026-12-13T11:50:00Z",
+                    "stale_after_s": 86400,
+                },
+                "samantha:voice.log": {
+                    "status": "stale",
+                    "collector_heartbeat_at": "2026-12-12T18:00:37Z",
+                    "last_event_at": "2026-11-20T18:21:32.664000Z",
+                    "age_seconds": 1899544,
+                    "stale_after_s": 86400,
+                },
+                "agent-plugins:origin-ci": {
+                    "status": "stale",
+                    "collector_heartbeat_at": "2026-12-12T18:00:37Z",
+                    "last_event_at": "2026-12-08T14:39:53.242075Z",
+                    "age_seconds": 357643,
+                    "stale_after_s": 86400,
+                },
+                "bcl_events": {
+                    "status": "stale",
+                    "collector_heartbeat_at": "2026-12-12T18:00:37Z",
+                    "last_event_at": "2026-12-10T17:09:57.497503+00:00",
+                    "age_seconds": 175839,
+                    "stale_after_s": 86400,
+                },
+            },
+        }
+        cov = unified_issues.source_freshness(doc, [], now=self.REVIEW_NOW)
+        by = {s["source"]: s for s in cov["sources"]}
+        voice = by["samantha:voice.log"]
+        ci = by["agent-plugins:origin-ci"]
+        bcl = by["bcl_events"]
+        activity = by["samantha:samantha-activity.jsonl"]
+        # Ages recomputed from last_event_at (~22.6d, ~4.7d, ~2.6d) — not frozen 100s
+        # Review reported ~22.6 / ~4.7 / ~2.6 days; tolerate half-day clock skew on the fixed NOW
+        self.assertAlmostEqual(voice["age_seconds"] / 86400.0, 22.6, delta=0.2)
+        self.assertAlmostEqual(ci["age_seconds"] / 86400.0, 4.7, delta=0.2)
+        self.assertAlmostEqual(bcl["age_seconds"] / 86400.0, 2.6, delta=0.2)
+        self.assertNotEqual(voice["age_seconds"], 100)
+        self.assertEqual(voice["status"], "stale")
+        self.assertEqual(ci["status"], "stale")
+        self.assertEqual(bcl["status"], "stale")
+        self.assertIn(activity["status"], {"ok", "healthy-idle"})
+        self.assertTrue(cov["warning"])
+        self.assertIn("samantha:voice.log", cov["warning"])
+        self.assertRegex(cov["warning"], r"~22\.[67]d")
+        self.assertEqual(cov["oldest"]["source"], "samantha:voice.log")
+
+    def test_coverage_status_distinguishes_missing_unavailable_delayed_stale_healthy_idle(self):
+        now = self.REVIEW_NOW
+        doc = {
+            "generated_at": (now - timedelta(hours=2)).isoformat(),
+            "findings": [],
+            "coverage_gaps": [
+                {"source": "late.source", "status": "stale", "stale_after_s": 86400},
+            ],
+            "coverage_details": {
+                "late.source": {
+                    "status": "collected",
+                    "last_event_at": (now - timedelta(hours=12)).isoformat(),
+                    "collector_heartbeat_at": (now - timedelta(minutes=5)).isoformat(),
+                    "stale_after_s": 86400,
+                },
+                "idle.source": {
+                    "status": "collected",
+                    "last_event_at": (now - timedelta(hours=3)).isoformat(),
+                    "collector_heartbeat_at": (now - timedelta(minutes=2)).isoformat(),
+                    "stale_after_s": 86400,
+                },
+            },
+        }
+        metas = [
+            {"source": "bcl:gone", "status": "unavailable", "input_count": 0, "error": "tracker_unavailable"},
+            {"source": "bcl:missing", "status": "missing", "input_count": 0, "error": "findings_missing"},
+        ]
+        cov = unified_issues.source_freshness(doc, metas, now=now)
+        by = {s["source"]: s for s in cov["sources"]}
+        self.assertEqual(by["late.source"]["status"], "delayed")
+        self.assertEqual(by["idle.source"]["status"], "healthy-idle")
+        self.assertEqual(by["bcl:gone"]["status"], "unavailable")
+        self.assertEqual(by["bcl:missing"]["status"], "missing")
+        self.assertTrue(any(s["status"] == "missing" for s in cov["sources"]))
+
+
+class PaginationTests(unittest.TestCase):
+    """P1-7: walk next_cursor to the end; union equals total; no duplicates."""
+
+    def test_paginate_inbox_cursor_walk_covers_all_rows_without_duplicates(self):
+        findings = [
+            _finding(finding_key=f"col-fixturepage{i:03d}", status="active",
+                     last_seen="2026-12-12T17:00:00Z",
+                     failure_attempt_times=["2026-12-12T00:00:00Z"])
+            for i in range(25)
+        ]
+        bcl = [
+            _bcl(id=f"PAGE-{i}", _inbox_project="agent-plugins",
+                 title=f"Page issue {i}",
+                 last_evidence={"kind": "fail", "at": "2026-12-12T10:00:00Z", "ref": f"job:j{i}"})
+            for i in range(15)
+        ]
+        payload = unified_issues.merge_inbox(
+            findings_doc={"generated_at": "2026-12-12T18:00:00Z", "findings": findings, "snapshot_id": "page1"},
+            bcl_issues=bcl, now=NOW,
+            findings_meta={"source": "findings.json", "status": "ok", "input_count": len(findings)},
+            source_metas=[{"source": "bcl:agent-plugins", "status": "ok", "input_count": len(bcl)}],
+        )
+        total = payload["counts"]["rows"]
+        self.assertGreater(total, 10)
+        seen = []
+        cursor = None
+        pages = 0
+        while True:
+            page = unified_issues.paginate_inbox(payload, limit=7, cursor=cursor)
+            pages += 1
+            ids = [row["issue_id"] for row in page["issues"]]
+            seen.extend(ids)
+            if not page.get("more"):
+                self.assertIsNone(page.get("next_cursor"))
+                break
+            cursor = page["next_cursor"]
+            self.assertIsNotNone(cursor)
+            self.assertLess(pages, 50)
+        self.assertEqual(len(seen), total)
+        self.assertEqual(len(seen), len(set(seen)))
+        self.assertEqual(set(seen), {r["issue_id"] for r in payload["issues"]})
+
+
+class InboxUiContractTests(unittest.TestCase):
+    """P1-8/P1-10 via the repo's existing Node extract-and-eval UI test pattern (ui_race.mjs)."""
+
+    def test_inbox_ui_payload_gate_and_row_contract(self):
+        import subprocess
+        script = ROOT / "tests" / "test_inbox_ui.mjs"
+        run = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("PASS isInboxPayload", run.stdout)
+        self.assertIn("PASS renderInbox row contract", run.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
