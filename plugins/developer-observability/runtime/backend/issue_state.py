@@ -607,11 +607,13 @@ def _issue_authority_key(issue):
     has_write = 1 if written else 0
     pr = str(issue.get("pr") or "")
     live_boost = 0 if issue.get("merged") else 1
-    return (has_write, written_ts, live_boost, _pr_key(pr), pr)
+    # Write chronology + live boost only — never numeric PR as authority tiebreak
+    # (ingest already persisted the chosen revision; this path must not reverse it).
+    return (has_write, written_ts, live_boost, pr)
 
 
 def _dedupe_latest_pr(issues):
-    """Select authoritative tracker row per issue id via write chronology (not numeric PR alone)."""
+    """Keep one row per issue id using persisted write chronology (no numeric PR fallback)."""
     chosen = {}
     order = []
     for issue in issues:
@@ -620,7 +622,7 @@ def _dedupe_latest_pr(issues):
         if previous is None:
             chosen[identifier] = issue
             order.append(identifier)
-        elif _issue_authority_key(issue) >= _issue_authority_key(previous):
+        elif _issue_authority_key(issue) > _issue_authority_key(previous):
             chosen[identifier] = issue
     return [chosen[identifier] for identifier in order if identifier in chosen]
 
@@ -1129,6 +1131,7 @@ def build_issues(project, pr="current", scope="now", from_time=None, to_time=Non
                           "impact": finding.get("impact"), "done_when": finding.get("done_when"),
                           "tracker_written_at": written_at, "last_written_at": written_at,
                           "merged": bool(tracking.get("merged")),
+                          "tracker_hash": path_hash, "path_hash": path_hash,
                           "jobs": issue_jobs, "raw": finding, "pr": tracker_pr,
                           "_lane_plan": ({"lane": group.get("id"),
                                           "at": group.get("plan_recorded_at") or group.get("recorded_at") or plan.get("recorded_at"),

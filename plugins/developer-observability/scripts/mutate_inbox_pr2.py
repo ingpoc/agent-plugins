@@ -67,8 +67,64 @@ CASES = [
         "name": "join_bare_ids",
         "edits": [(
             RUNTIME / "inbox_ingest.py",
-            "def jobs_for_issue(\n    inventory: Inventory,\n    *,\n    tracker_path: Path,\n    issue_id: str,\n    project: ProjectId | None = None,\n) -> list[dict]:\n    \"\"\"Exact hash join + finding_ids membership. Never bare-ID across trackers.\"\"\"\n    path_hash = authority.tracker_path_hash(tracker_path)\n    rows = list(inventory.jobs_by_hash.get(path_hash) or ())\n    rows.extend(inventory.trail_events_by_hash.get(path_hash) or ())\n",
-            "def jobs_for_issue(\n    inventory: Inventory,\n    *,\n    tracker_path: Path,\n    issue_id: str,\n    project: ProjectId | None = None,\n) -> list[dict]:\n    \"\"\"MUTATION: bare-ID join across every hashed job dir.\"\"\"\n    path_hash = authority.tracker_path_hash(tracker_path)\n    rows = []\n    for bucket in (inventory.jobs_by_hash or {}).values():\n        rows.extend(bucket)\n    for bucket in (inventory.trail_events_by_hash or {}).values():\n        rows.extend(bucket)\n    root = Path(tracker_path).parents[1] if tracker_path.parents else Path()\n    for events_path in root.glob(\"*/events.jsonl\"):\n        try:\n            for line in events_path.read_text(encoding=\"utf-8\").splitlines():\n                if not line.strip():\n                    continue\n                import json as _json\n                row = _json.loads(line)\n                if isinstance(row, dict):\n                    rows.append({**row, \"_job_dir\": events_path.parent.name})\n        except OSError:\n            pass\n",
+            "def jobs_for_issue(\n"
+            "    inventory: Inventory,\n"
+            "    *,\n"
+            "    tracker_path: Path,\n"
+            "    issue_id: str,\n"
+            "    project: ProjectId | None = None,\n"
+            ") -> list[dict]:\n"
+            "    \"\"\"Exact hash join + finding_ids membership. Never bare-ID across trackers.\"\"\"\n"
+            "    path_hash = authority.tracker_path_hash(tracker_path)\n"
+            "    rows = list(inventory.jobs_by_hash.get(path_hash) or ())\n"
+            "    rows.extend(inventory.trail_events_by_hash.get(path_hash) or ())\n"
+            "    matched = []\n"
+            "    for row in rows:\n"
+            "        ids = row.get(\"finding_ids\") if isinstance(row.get(\"finding_ids\"), list) else []\n"
+            "        extra = row.get(\"ids\") if isinstance(row.get(\"ids\"), list) else []\n"
+            "        if issue_id not in {str(x) for x in (*ids, *extra) if x}:\n"
+            "            continue\n"
+            "        job_dir = row.get(\"_job_dir\") or row.get(\"tracker_hash\")\n"
+            "        if job_dir and str(job_dir) != path_hash:\n"
+            "            continue\n"
+            "        if project is not None and not authority.job_matches_tracker(\n"
+            "            row, tracker_path=tracker_path, tracker_project=project, path_hash=path_hash,\n"
+            "        ):\n"
+            "            # Hash match with contradictory owners is rejected inside job_matches_tracker\n"
+            "            if job_dir == path_hash:\n"
+            "                continue\n"
+            "        matched.append(row)\n"
+            "    return matched\n",
+            "def jobs_for_issue(\n"
+            "    inventory: Inventory,\n"
+            "    *,\n"
+            "    tracker_path: Path,\n"
+            "    issue_id: str,\n"
+            "    project: ProjectId | None = None,\n"
+            ") -> list[dict]:\n"
+            "    \"\"\"MUTATION: bare-ID join across every on-disk events.jsonl (F2 past bug).\"\"\"\n"
+            "    path_hash = authority.tracker_path_hash(tracker_path)\n"
+            "    rows = []\n"
+            "    root = Path(tracker_path).parents[1] if len(Path(tracker_path).parents) > 1 else Path(tracker_path).parent\n"
+            "    for events_path in root.glob(\"*/events.jsonl\"):\n"
+            "        try:\n"
+            "            for line in events_path.read_text(encoding=\"utf-8\").splitlines():\n"
+            "                if not line.strip():\n"
+            "                    continue\n"
+            "                import json as _json\n"
+            "                row = _json.loads(line)\n"
+            "                if isinstance(row, dict):\n"
+            "                    rows.append({**row, \"_job_dir\": events_path.parent.name, \"tracker_hash\": events_path.parent.name})\n"
+            "        except (OSError, ValueError):\n"
+            "            pass\n"
+            "    matched = []\n"
+            "    for row in rows:\n"
+            "        ids = row.get(\"finding_ids\") if isinstance(row.get(\"finding_ids\"), list) else []\n"
+            "        extra = row.get(\"ids\") if isinstance(row.get(\"ids\"), list) else []\n"
+            "        if issue_id not in {str(x) for x in (*ids, *extra) if x}:\n"
+            "            continue\n"
+            "        matched.append(row)\n"
+            "    return matched\n",
         )],
         "test": "test_inbox_rebuild_pr1.OwnershipAndJobs.test_unrelated_hash_dir_does_not_join_by_bare_id",
     },
@@ -93,7 +149,16 @@ CASES = [
         "edits": [(
             RUNTIME / "inbox_authority.py",
             "    for key in (\"last_written_at\", \"written_at\"):\n        at = parse_instant(tracking.get(key))\n        if at is not None:\n            return known(at, \"declared\")\n    return unknown(UnknownReason.ABSENT)\n",
-            "    # MUTATION: fall back to workflow.updated_at\n    for key in (\"last_written_at\", \"written_at\"):\n        at = parse_instant(tracking.get(key))\n        if at is not None:\n            return known(at, \"declared\")\n    wf = tracking.get(\"workflow\") if isinstance(tracking.get(\"workflow\"), dict) else {}\n    at = parse_instant(wf.get(\"updated_at\"))\n    if at is not None:\n        return known(at, \"declared\")\n    return unknown(UnknownReason.ABSENT)\n",
+            "    # MUTATION: treat workflow.updated_at / mtime as write chronology (past bug)\n"
+            "    for key in (\"last_written_at\", \"written_at\", \"mtime\", \"updated_at\"):\n"
+            "        at = parse_instant(tracking.get(key))\n"
+            "        if at is not None:\n"
+            "            return known(at, \"declared\")\n"
+            "    wf = tracking.get(\"workflow\") if isinstance(tracking.get(\"workflow\"), dict) else {}\n"
+            "    at = parse_instant(wf.get(\"updated_at\") or wf.get(\"mtime\"))\n"
+            "    if at is not None:\n"
+            "        return known(at, \"declared\")\n"
+            "    return unknown(UnknownReason.ABSENT)\n",
         )],
         "test": "test_inbox_rebuild_pr1.RolloverAuthority.test_write_extraction_ignores_workflow_mtime",
     },

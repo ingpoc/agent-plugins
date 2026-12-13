@@ -93,10 +93,12 @@ class TrailFromHashedJobs(unittest.TestCase):
             self.assertIn(path_hash, inv.trail_events_by_hash)
             self.assertEqual(len(inv.trail_events_by_hash[path_hash]), 2)
             self.assertEqual(len(inv.jobs_by_hash.get(path_hash) or []), 1)
-            from backend.issue_trail import read_trail_events
+            from backend.issue_trail import read_trail_events, trail_scope_key
             emitted = read_trail_events(inventory=inv)
-            self.assertIn("TR-1", emitted)
-            self.assertEqual(len(emitted["TR-1"]), 2)
+            scoped = trail_scope_key(path_hash, "TR-1")
+            self.assertIn(scoped, emitted)
+            self.assertEqual(len(emitted[scoped]), 2)
+            self.assertNotIn("TR-1", emitted)  # never bare-id across projects
             with self.assertRaises(ValueError):
                 read_trail_events(state_dir=root)  # independent scan deleted
 

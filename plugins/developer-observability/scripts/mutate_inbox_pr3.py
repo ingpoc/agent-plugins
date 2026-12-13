@@ -168,7 +168,8 @@ CASES = [
             "        )\n"
             "        unique_receipts.setdefault(key, receipt)\n"
             "    receipts = list(unique_receipts.values())\n\n",
-            "    # MUTATION: keep duplicated merge receipts\n",
+            "    # MUTATION: keep duplicated merge receipts (past multi-revision fan-out)\n"
+            "    receipts = list(receipts) + list(receipts)\n\n",
         )],
         "test": "test_inbox_rebuild_pr3.MergeReceiptDedupe.test_one_receipt_per_survivor_input_set",
     },
@@ -184,6 +185,157 @@ CASES = [
             "BAND_MEDIUM = 35\n",
         )],
         "test": "test_inbox_rebuild_pr3.ScoreBandCalibration.test_real_sized_corpus_band_counts_and_score_identity",
+    },
+    {
+        "name": "skip_rejected_descendant_accounting",
+        "edits": [(
+            RUNTIME / "inbox_ingest.py",
+            "        if owner is None:\n"
+            "            rejected_docs += 1\n"
+            "            raw_issue_count, rejected_issue_count, finding_n = _account_rejected_descendants(\n"
+            "                data,\n"
+            "                locator=locator,\n"
+            "                revision_name=path.name,\n"
+            "                code=\"ownership_ambiguous\",\n"
+            "                raw_issue_count=raw_issue_count,\n"
+            "                rejected_issue_count=rejected_issue_count,\n"
+            "                issue_disp=issue_disp,\n"
+            "                evidence_disp=evidence_disp,\n"
+            "                rejections=inv.rejections,\n"
+            "            )\n",
+            "        if owner is None:\n"
+            "            rejected_docs += 1\n"
+            "            # MUTATION: drop descendants without ledger accounting (F1 past bug)\n"
+            "            finding_n = len(data.get(\"findings\") or []) if isinstance(data.get(\"findings\"), list) else 0\n"
+            "            raw_issue_count, rejected_issue_count = raw_issue_count, rejected_issue_count\n",
+        )],
+        "test": "test_inbox_astra_pr170.F1ConservationContradictoryOwnership.test_contradictory_ownership_accounts_descendants",
+    },
+    {
+        "name": "bare_id_trail_index",
+        "edits": [
+            (
+                RUNTIME / "issue_trail.py",
+                "                    scoped = trail_scope_key(path_hash, issue_id)\n"
+                "                    by_issue.setdefault(scoped, []).append(\n"
+                "                        {**item, \"tracker_hash\": path_hash, \"_scope\": scoped}\n"
+                "                    )\n",
+                "                    # MUTATION: index by bare issue id (F2 past bug)\n"
+                "                    scoped = trail_scope_key(path_hash, issue_id)\n"
+                "                    by_issue.setdefault(issue_id, []).append(\n"
+                "                        {**item, \"tracker_hash\": path_hash, \"_scope\": scoped}\n"
+                "                    )\n",
+            ),
+            (
+                RUNTIME / "issue_trail.py",
+                "    if scoped in emitted:\n"
+                "        return emitted[scoped]\n"
+                "    # Legacy callers may still key by bare id — only accept rows whose tracker_hash matches.\n"
+                "    bare = emitted.get(issue_id) or []\n"
+                "    if not bare:\n"
+                "        return []\n"
+                "    if not issue_hash:\n"
+                "        return []\n"
+                "    return [row for row in bare if str(row.get(\"tracker_hash\") or \"\") == str(issue_hash)]\n",
+                "    # MUTATION: bare-id lookup with no hash filter\n"
+                "    if scoped in emitted:\n"
+                "        return emitted[scoped]\n"
+                "    return list(emitted.get(issue_id) or [])\n",
+            ),
+            (
+                RUNTIME / "issue_trail.py",
+                "        if issue_id in _job_ids(job):\n"
+                "            if issue_hash and job_hash and str(job_hash) != str(issue_hash):\n"
+                "                continue\n"
+                "            rows.append((job, \"recorded\"))\n",
+                "        if issue_id in _job_ids(job):\n"
+                "            # MUTATION: ignore tracker_hash mismatch on recorded jobs\n"
+                "            rows.append((job, \"recorded\"))\n",
+            ),
+        ],
+        "test": "test_inbox_astra_pr170.F2CrossProjectJoin.test_foreign_trail_and_job_do_not_cross_projects",
+    },
+    {
+        "name": "discard_authority_selection",
+        "edits": [(
+            RUNTIME / "inbox_ingest.py",
+            "        if selection.chosen is None:\n"
+            "            authoritative.append(group[0])\n"
+            "            continue\n"
+            "        chosen_tid = str(selection.chosen.revision.tracker_id)\n"
+            "        winner = next(\n"
+            "            (\n"
+            "                issue for issue in group\n"
+            "                if not isinstance(issue.authority, Unknown)\n"
+            "                and str(issue.authority.tracker_id) == chosen_tid\n"
+            "            ),\n"
+            "            None,\n"
+            "        )\n"
+            "        if winner is None:\n"
+            "            # Attach the selected revision onto the first candidate when ids diverge.\n"
+            "            winner = replace(group[0], authority=selection.chosen.revision)\n"
+            "        authoritative.append(winner)\n",
+            "        # MUTATION: keep first-seen revision (numeric/order fallback — F3 past bug)\n"
+            "        authoritative.append(group[0])\n"
+            "        continue\n"
+            "        chosen_tid = str(selection.chosen.revision.tracker_id) if selection.chosen else \"\"\n"
+            "        winner = group[0]\n"
+            "        authoritative.append(winner)\n",
+        )],
+        "test": "test_inbox_astra_pr170.F3AuthorityPersisted.test_acu07_excluded_obs_r_active_through_build_inbox",
+    },
+    {
+        "name": "bypass_document_cache",
+        "edits": [(
+            RUNTIME / "round_view.py",
+            "def _read_tracker(path):\n"
+            "    \"\"\"Load a tracker document once per build — reuse inbox_ingest document cache.\"\"\"\n"
+            "    try:\n"
+            "        from . import inbox_ingest as ingest\n"
+            "    except ImportError:\n"
+            "        from inbox_ingest import cached_document as _cached  # type: ignore\n"
+            "        ingest = None\n"
+            "    else:\n"
+            "        _cached = ingest.cached_document\n"
+            "    cached = _cached(path)\n"
+            "    if isinstance(cached, tuple):\n"
+            "        return None\n"
+            "    if cached is not None:\n"
+            "        return cached if _is_tracker_document(cached) else None\n"
+            "    # Populate the shared cache via ingest's single-read path when available.\n"
+            "    if ingest is not None:\n"
+            "        data, err = ingest._read_json(Path(path))\n"
+            "        if err or not isinstance(data, dict):\n"
+            "            return None\n"
+            "        return data if _is_tracker_document(data) else None\n"
+            "    try:\n"
+            "        data = json.loads(Path(path).read_text(encoding=\"utf-8\"))\n"
+            "    except (OSError, ValueError):\n"
+            "        return None\n"
+            "    if not _is_tracker_document(data):\n"
+            "        return None\n"
+            "    return data\n",
+            "def _read_tracker(path):\n"
+            "    \"\"\"MUTATION: re-open every tracker JSON from disk (F4 past bug).\"\"\"\n"
+            "    try:\n"
+            "        data = json.loads(Path(path).read_text(encoding=\"utf-8\"))\n"
+            "    except (OSError, ValueError):\n"
+            "        return None\n"
+            "    if not _is_tracker_document(data):\n"
+            "        return None\n"
+            "    return data\n",
+        )],
+        "test": "test_inbox_astra_pr170.F4SingleTrackerOpen.test_build_issues_opens_each_tracker_json_once",
+    },
+    {
+        "name": "allow_private_text_marker",
+        "edits": [(
+            RUNTIME / "finding_text.py",
+            "    line = _PRIVATE_MARKER.sub(\"[redacted]\", line)\n",
+            "    # MUTATION: leave private-text / SENTINEL markers intact (F6 past bug)\n"
+            "    line = line if True else _PRIVATE_MARKER.sub(\"[redacted]\", line)\n",
+        )],
+        "test": "test_inbox_astra_pr170.F6PrivateTextRedaction.test_private_text_marker_stripped_by_redact",
     },
 ]
 

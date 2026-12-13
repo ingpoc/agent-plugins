@@ -395,8 +395,27 @@ def _tracker_id_for(path, data):
 
 
 def _read_tracker(path):
+    """Load a tracker document once per build — reuse inbox_ingest document cache."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        from . import inbox_ingest as ingest
+    except ImportError:
+        from inbox_ingest import cached_document as _cached  # type: ignore
+        ingest = None
+    else:
+        _cached = ingest.cached_document
+    cached = _cached(path)
+    if isinstance(cached, tuple):
+        return None
+    if cached is not None:
+        return cached if _is_tracker_document(cached) else None
+    # Populate the shared cache via ingest's single-read path when available.
+    if ingest is not None:
+        data, err = ingest._read_json(Path(path))
+        if err or not isinstance(data, dict):
+            return None
+        return data if _is_tracker_document(data) else None
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if not _is_tracker_document(data):

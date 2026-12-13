@@ -199,27 +199,41 @@ def _merge_pair(a: CanonicalIssue, b: CanonicalIssue) -> CanonicalIssue:
         first = known(min(a.evidence.first_seen.value, b.evidence.first_seen.value), "observed")
     aliases = frozenset(set(a.aliases) | set(b.aliases) | {b.identity})
     impact = a.impact_category if isinstance(a.impact_category, Known) else b.impact_category
-    # Authority: prefer Known tracker revision
-    authority = a.authority if not isinstance(a.authority, Unknown) else b.authority
-    # Closure: verified recovery wins over missing; else keep survivor
-    closure = a.closure
-    if a.closure.triage_hint == TriageHint.CLOSED_VERIFICATION_MISSING:
-        if b.closure.triage_hint == TriageHint.VERIFIED_RECOVERY:
+    # Authority: ingest already persisted the chosen revision — never re-pick /
+    # numeric-fallback here. Prefer a's Known authority; only fill from b when absent.
+    if not isinstance(a.authority, Unknown):
+        authority = a.authority
+        workflow_state = a.workflow_state
+        closure = a.closure
+    elif not isinstance(b.authority, Unknown):
+        authority = b.authority
+        workflow_state = b.workflow_state
+        closure = b.closure
+    else:
+        authority = a.authority
+        workflow_state = a.workflow_state
+        closure = a.closure
+    # Closure: verified recovery on the survivor wins over missing
+    if closure.triage_hint == TriageHint.CLOSED_VERIFICATION_MISSING:
+        if b.closure.triage_hint == TriageHint.VERIFIED_RECOVERY and authority is b.authority:
             closure = b.closure
+        elif a.closure.triage_hint == TriageHint.VERIFIED_RECOVERY and authority is a.authority:
+            closure = a.closure
     recovery = _positive_recovery(replace(
-        a, evidence=EvidenceSet(
+        a, authority=authority, workflow_state=workflow_state, closure=closure,
+        evidence=EvidenceSet(
             events=events, first_seen=first, affected_pairs=pairs,
             breadth_count=breadth,
             complete_failure_history=a.evidence.complete_failure_history or b.evidence.complete_failure_history,
         ),
     ))
-    if recovery and a.closure.declaration == Declaration.CLOSED:
+    if recovery and closure.declaration == Declaration.CLOSED:
         closure = Closure.from_declaration(Declaration.CLOSED, recovery=recovery)
     return CanonicalIssue(
         identity=a.identity,
         aliases=aliases,
         authority=authority,
-        workflow_state=a.workflow_state,
+        workflow_state=workflow_state,
         closure=closure,
         evidence=EvidenceSet(
             events=events,

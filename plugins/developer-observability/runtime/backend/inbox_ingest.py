@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -46,6 +46,8 @@ from .inbox_domain import (
 )
 
 _READ_LOG: list[str] = []
+# Shared document bodies for one inventory/build pass — round_view/issue_state reuse.
+_DOC_CACHE: dict[str, Any] = {}
 
 
 def _record_read(path: Path) -> None:
@@ -54,10 +56,16 @@ def _record_read(path: Path) -> None:
 
 def reset_read_log() -> None:
     _READ_LOG.clear()
+    _DOC_CACHE.clear()
 
 
 def read_log() -> tuple[str, ...]:
     return tuple(_READ_LOG)
+
+
+def cached_document(path: Path) -> Any | None:
+    """Return a previously loaded JSON document body, or None."""
+    return _DOC_CACHE.get(str(Path(path).resolve()))
 
 
 def assert_single_reads() -> None:
@@ -124,16 +132,67 @@ def is_sync_cache_document(data: dict) -> bool:
     )
 
 
+def _account_rejected_descendants(
+    data: dict,
+    *,
+    locator: str,
+    revision_name: str,
+    code: str,
+    raw_issue_count: int,
+    rejected_issue_count: int,
+    issue_disp: list,
+    evidence_disp: list,
+    rejections: list,
+) -> tuple[int, int, int]:
+    """Enumerate findings/evidence under a rejected document into conservation ledgers.
+
+    Locators are counted independently of whether the document is later accepted.
+    Returns (raw_issue_count, rejected_issue_count, raw_finding_n).
+    """
+    findings = data.get("findings") if isinstance(data.get("findings"), list) else []
+    for index, finding in enumerate(findings):
+        raw_issue_count += 1
+        rejected_issue_count += 1
+        loc = f"{locator}#findings[{index}]"
+        issue_disp.append((loc, "rejected"))
+        rejections.append(Rejection(
+            source=Source.TRACKER, revision=revision_name, locator=loc, code=code,
+        ))
+        if not isinstance(finding, dict):
+            continue
+        ve = finding.get("verification_evidence")
+        if isinstance(ve, list):
+            for v_i, _row in enumerate(ve):
+                evidence_disp.append((f"{loc}/ve[{v_i}]", "rejected"))
+        timeline = finding.get("event_timeline")
+        if isinstance(timeline, list):
+            for t_i, _row in enumerate(timeline):
+                evidence_disp.append((f"{loc}/timeline[{t_i}]", "rejected"))
+    return raw_issue_count, rejected_issue_count, len(findings)
+
+
 def _read_json(path: Path) -> tuple[dict | list | None, str | None]:
+    key = str(path.resolve())
+    if key in _DOC_CACHE:
+        cached = _DOC_CACHE[key]
+        if isinstance(cached, tuple):
+            return cached  # (None, err)
+        return cached, None
     _record_read(path)
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as error:
-        return None, f"unreadable:{type(error).__name__}"
+        err = f"unreadable:{type(error).__name__}"
+        _DOC_CACHE[key] = (None, err)
+        return None, err
     try:
-        return json.loads(text), None
+        data = json.loads(text)
     except ValueError as error:
-        return None, f"invalid_json:{type(error).__name__}"
+        err = f"invalid_json:{type(error).__name__}"
+        _DOC_CACHE[key] = (None, err)
+        return None, err
+    _DOC_CACHE[key] = data
+    return data, None
 
 
 def _revision_of(path: Path, data: Any) -> str:
@@ -559,14 +618,27 @@ def load_inventory(paths: SourcePaths, *, now: datetime | None = None) -> Invent
             ))
             continue
 
+        # Enumerate raw finding/evidence locators before ownership validation so
+        # conservation cannot stay True when a document (and its descendants) drop.
+        findings = data.get("findings") if isinstance(data.get("findings"), list) else []
         owner = authority.resolve_owner(path, data, inv.owner_map)
         if owner is None:
-            # Contradictory / unresolvable — reject document ownership, keep record accounting
             rejected_docs += 1
+            raw_issue_count, rejected_issue_count, finding_n = _account_rejected_descendants(
+                data,
+                locator=locator,
+                revision_name=path.name,
+                code="ownership_ambiguous",
+                raw_issue_count=raw_issue_count,
+                rejected_issue_count=rejected_issue_count,
+                issue_disp=issue_disp,
+                evidence_disp=evidence_disp,
+                rejections=inv.rejections,
+            )
             doc_disp.append((locator, "invalid"))
             inv.documents.append(DocumentReceipt(
                 path=locator, disposition="invalid", revision=_revision_of(path, data),
-                record_count=None, detail="ownership_ambiguous",
+                record_count=finding_n, detail="ownership_ambiguous",
             ))
             inv.rejections.append(Rejection(
                 source=Source.TRACKER, revision=path.name, locator=locator,
@@ -575,7 +647,6 @@ def load_inventory(paths: SourcePaths, *, now: datetime | None = None) -> Invent
             inv.coverage_complete = False
             continue
 
-        findings = data.get("findings") if isinstance(data.get("findings"), list) else []
         finding_ids: set[str] = set()
         for index, finding in enumerate(findings):
             raw_issue_count += 1
@@ -615,7 +686,7 @@ def load_inventory(paths: SourcePaths, *, now: datetime | None = None) -> Invent
                     evidence_disp.append((f"{loc}/ve[{v_i}]", "accepted" if isinstance(row, dict) else "rejected"))
                     if not isinstance(row, dict):
                         continue
-                    at = authority.parse_instant(row.get("timestamp") or row.get("at"))
+                    at = authority.parse_instant(row.get("timestamp") or row.get("at") or row.get("event_at"))
                     outcome_raw = str(row.get("outcome") or row.get("verdict") or row.get("status") or "").lower()
                     if outcome_raw in {"pass", "passed", "fixed", "verified", "verified_fixed", "success", "done"}:
                         outcome = Outcome.PASSED
@@ -636,6 +707,51 @@ def load_inventory(paths: SourcePaths, *, now: datetime | None = None) -> Invent
                             source=Source.TRACKER,
                             document_revision=revision.revision,
                             record_locator=f"{loc}/ve[{v_i}]",
+                            method="declared",
+                        ),),
+                    ))
+            # Mini-shaped event_timeline rows (event_at + nested safe_evidence.run_ref)
+            timeline = finding.get("event_timeline")
+            if isinstance(timeline, list):
+                seen_run: set[str] = set()
+                for t_i, row in enumerate(timeline):
+                    ok = isinstance(row, dict)
+                    evidence_disp.append((f"{loc}/timeline[{t_i}]", "accepted" if ok else "rejected"))
+                    if not ok:
+                        continue
+                    at = authority.parse_instant(
+                        row.get("event_at") or row.get("at") or row.get("timestamp")
+                    )
+                    safe = row.get("safe_evidence") if isinstance(row.get("safe_evidence"), dict) else {}
+                    run_raw = safe.get("run_ref") or row.get("run_id") or row.get("run_ref")
+                    outcome_raw = str(row.get("outcome") or "").lower()
+                    if outcome_raw in {"pass", "passed", "success"}:
+                        outcome = Outcome.PASSED
+                    elif outcome_raw in {"fail", "failed", "failure"}:
+                        outcome = Outcome.FAILED
+                    elif outcome_raw in {"inconclusive", "pending"}:
+                        outcome = Outcome.INCONCLUSIVE
+                    else:
+                        outcome = Outcome.UNKNOWN
+                    if isinstance(run_raw, str) and run_raw.strip():
+                        if run_raw.strip() in seen_run and outcome == Outcome.FAILED:
+                            continue
+                        if outcome == Outcome.FAILED:
+                            seen_run.add(run_raw.strip())
+                        run_id: Known[RunId] | Unknown = known(RunId(run_raw.strip()), "observed")
+                    else:
+                        run_id = unknown(UnknownReason.ABSENT)
+                    events.append(EvidenceEvent(
+                        evidence_id=EvidenceId(f"{fid}:tl:{t_i}"),
+                        run_id=run_id,
+                        observed_at=known(at, "observed") if at else unknown(UnknownReason.ABSENT),
+                        scope=Scope(project=owner),
+                        outcome=outcome,
+                        source=Source.TRACKER,
+                        provenance=(Provenance(
+                            source=Source.TRACKER,
+                            document_revision=revision.revision,
+                            record_locator=f"{loc}/timeline[{t_i}]",
                             method="declared",
                         ),),
                     ))
@@ -830,24 +946,42 @@ def load_inventory(paths: SourcePaths, *, now: datetime | None = None) -> Invent
                     ),),
                 ))
 
-    # Rollover ambiguity receipts for tracker issues
+    # Persist authoritative revision once: keep only the chosen tracker row per
+    # (project, issue_id). Downstream must consume issue.authority — never re-pick.
     by_project: dict[str, list[authority.RolloverNode]] = {}
     for node in nodes:
         by_project.setdefault(str(node.revision.project), []).append(node)
-    seen_ids: set[tuple[str, str]] = set()
-    for issue in inv.issues:
-        if issue.identity.family != "tracker":
-            continue
-        key = (str(issue.identity.project), issue.identity.key)
-        if key in seen_ids:
-            continue
-        seen_ids.add(key)
+    collectors = [i for i in inv.issues if i.identity.family == "collector"]
+    trackers = [i for i in inv.issues if i.identity.family == "tracker"]
+    by_issue: dict[tuple[str, str], list] = {}
+    for issue in trackers:
+        by_issue.setdefault((str(issue.identity.project), issue.identity.key), []).append(issue)
+    authoritative: list = []
+    for (project_key, issue_id), group in sorted(by_issue.items()):
+        project = group[0].identity.project
         selection = authority.select_authoritative(
-            by_project.get(str(issue.identity.project), []),
-            issue_id=issue.identity.key,
-            project=issue.identity.project,
+            by_project.get(project_key, []),
+            issue_id=issue_id,
+            project=project,
         )
         inv.ambiguities.extend(selection.ambiguities)
+        if selection.chosen is None:
+            authoritative.append(group[0])
+            continue
+        chosen_tid = str(selection.chosen.revision.tracker_id)
+        winner = next(
+            (
+                issue for issue in group
+                if not isinstance(issue.authority, Unknown)
+                and str(issue.authority.tracker_id) == chosen_tid
+            ),
+            None,
+        )
+        if winner is None:
+            # Attach the selected revision onto the first candidate when ids diverge.
+            winner = replace(group[0], authority=selection.chosen.revision)
+        authoritative.append(winner)
+    inv.issues = authoritative + collectors
 
     inv.document_ledger = Ledger(
         name="documents",

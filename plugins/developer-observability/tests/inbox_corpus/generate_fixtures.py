@@ -85,7 +85,8 @@ def _synthetic_rollover() -> None:
         },
         "findings": [{"id": "ACU-07", "status": "blocked", "created_at": "2026-11-30T00:00:00Z"}],
     })
-    write_redacted(root / "agent-plugins/118.json", {
+    # Authority winner id "99" is lower than competing "117" — write chronology wins.
+    write_redacted(root / "agent-plugins/99.json", {
         "tracking": {
             "project": "agent-plugins",
             "last_written_at": "2026-12-10T00:00:00Z",
@@ -98,8 +99,8 @@ def _synthetic_rollover() -> None:
             "verification_evidence": [{"outcome": "pass", "timestamp": "2026-11-20T00:00:00Z"}],
         }],
     })
-    # Reverse: newer unresolved beats older resolved
-    write_redacted(root / "agent-plugins/200.json", {
+    # Authority winner id "50" is lower than competing "100".
+    write_redacted(root / "agent-plugins/50.json", {
         "tracking": {
             "project": "agent-plugins",
             "last_written_at": "2026-12-12T10:00:00Z",
@@ -154,7 +155,18 @@ def _synthetic_coverage() -> None:
     root = FIXTURES / "coverage"
     write_redacted(root / "findings.json", {
         "generated_at": "2026-12-12T18:00:00Z",
-        "findings": [],
+        "findings": [{
+            "finding_key": "col-coverage0001",
+            "owner_ref": "owner:agent-plugins",
+            "status": "active",
+            "kind": "failure",
+            "headline": "coverage fixture finding",
+            "event_timeline": [{
+                "event_at": "2026-12-12T17:30:00Z",
+                "outcome": "failure",
+                "safe_evidence": {"run_ref": "run-coverage-1", "classification": "error"},
+            }],
+        }],
         "collector_stats": {
             "samantha:voice.log": {"missing": 1, "read": False, "skipped": 0, "io_errors": 0},
             "agent-plugins:origin-ci": {"missing": 0, "read": True, "skipped": 3, "io_errors": 0, "last_event_at": "2026-12-12T17:00:00Z"},

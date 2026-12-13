@@ -35,6 +35,10 @@ _LONG_RUN = re.compile(r"[A-Za-z0-9+=]{24,}")
 _HEX = re.compile(r"\b[0-9a-fA-F]{12,}\b")
 _TMP = re.compile(r"(?:/private)?/var/folders/[^\s'\"]*|/tmp/[^\s'\"]+")
 _USERS = re.compile(r"/Users/[^/\s'\"]+")
+# Private-text / corpus sentinel markers — never survive the public boundary.
+_PRIVATE_MARKER = re.compile(
+    r"(?i)\b(?:private-text[-_]\S+|SENTINEL_SECRET_PATH_\S*|SENTINEL_[A-Za-z0-9_]*)"
+)
 # A path of 3+ parts (absolute, ~/ or relative); long lines shed its leading parts first.
 _PATH = re.compile(r"(?:~|[\w.@+-]+)?(?:/[\w.@+-]+){2,}")
 # Lines that state an error; checked in order of usefulness per class.
@@ -51,6 +55,7 @@ def redact(text: str | None, limit: int = MAX_EXCERPT) -> str:
     line = line.replace(_HOME, "~")
     line = _USERS.sub("~", line)
     line = _TMP.sub("<tmp>", line)
+    line = _PRIVATE_MARKER.sub("[redacted]", line)
     line = _SECRET_PAIR.sub(lambda match: match.group(1) + match.group(2) + "[redacted]", line)
     line = _KNOWN_TOKEN.sub("[redacted]", line)
     line = _LONG_RUN.sub(lambda match: "[redacted]" if re.search(r"\d", match.group())
