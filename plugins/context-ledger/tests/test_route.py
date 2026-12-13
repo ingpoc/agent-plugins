@@ -14,7 +14,6 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from context_ledger.contracts import LedgerError  # noqa: E402
-from context_ledger.route import EXCEPTIONS  # noqa: E402
 from context_ledger.store import Store, init_ledger  # noqa: E402
 
 HELPER = ROOT / "skills" / "context-ledger" / "scripts" / "lookup.py"
@@ -46,7 +45,14 @@ class RouteTests(unittest.TestCase):
         self.assertIsNone(row["reason"])
 
     def test_each_exception_is_helper_with_its_number(self) -> None:
-        for name, number in EXCEPTIONS:
+        # Numbers are the rule, not read back from the router.
+        for name, number in (
+            ("mac_worker_only", 1),
+            ("many_records", 2),
+            ("conflict", 3),
+            ("reworded_empty", 4),
+            ("repeated_capture", 5),
+        ):
             self.store.find({"query": "zzzz unmatched phrase", "exception": name}, mcp=True)
             row = self.last()
             self.assertEqual(row["state"], "empty", name)
