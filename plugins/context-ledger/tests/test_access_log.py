@@ -119,7 +119,7 @@ class AccessLogTests(unittest.TestCase):
     def test_find_reply_unchanged(self) -> None:
         self.save()
         result = self.store.find({"query": "project default workflow"}, mcp=True)
-        self.assertEqual(set(result), {"matches", "has_more"})
+        self.assertEqual(set(result), {"matches", "has_more", "attempt_id", "escalate", "parent_id"})
 
 
     def test_get_row_records_the_caller_project_not_the_record_project(self) -> None:

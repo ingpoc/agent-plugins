@@ -30,15 +30,7 @@ class ParaphraseGroundingTests(unittest.TestCase):
                 "PATH": "/usr/bin:/bin",
                 "HOME": tmp,
                 "CONTEXT_LEDGER_DATA": str(data),
-                "CONTEXT_LEDGER_EMBEDDING_TABLE": json.dumps({
-                    "default": 1.6,
-                    "distances": {
-                        f"{situation}\n{applicability}": 0.2,
-                        f"{need}\n{action}": 0.2,
-                        "Booking a train\nBefore a package change ships": 1.5,
-                        "Which seat\nRequire a live call on the installed copy": 1.4,
-                    },
-                }),
+                "CONTEXT_LEDGER_EMBEDDING_TABLE": (ROOT / "tests/fixtures/recorded_distances.json").read_text(encoding="utf-8"),
             }
             init = subprocess.run(
                 [sys.executable, "-m", "context_ledger", "--data", str(data),

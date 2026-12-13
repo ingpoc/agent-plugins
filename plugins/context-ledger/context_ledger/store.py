@@ -14,7 +14,9 @@ from pathlib import Path
 from typing import Any
 
 from context_ledger import __version__
-from context_ledger.route import choose_path
+from context_ledger.attempts import AttemptLog
+from context_ledger.budget import CallBudget
+from context_ledger.route import claimed_reason, escalate_for, helper_doc_tokens, known_reason
 from context_ledger.contracts import (
     APPEND_TYPES,
     ist_today,
@@ -410,6 +412,8 @@ class Store:
         self.conn: sqlite3.Connection | None = None
         self._lock = threading.Lock()
         self._reachable = False
+        self._budget: CallBudget | None = None
+        self.attempts = AttemptLog(self.plugin_data / "attempts.jsonl")
 
     def _unreachable(self, exc: BaseException | None = None) -> LedgerError:
         err = LedgerError(
@@ -429,11 +433,12 @@ class Store:
             raise self._unreachable(exc)
         if not stat.S_ISREG(st.st_mode):
             raise self._unreachable()
+        timeout = self._socket_timeout()
         try:
             conn = sqlite3.connect(
                 path.resolve().as_uri() + "?mode=ro",
                 uri=True,
-                timeout=5.0,
+                timeout=timeout,
                 isolation_level=None,
                 check_same_thread=False,
             )
@@ -455,23 +460,28 @@ class Store:
         if row is None or str(row[0]) != "ok":
             raise LedgerError("CORRUPT_LEDGER")
 
+    def _socket_timeout(self) -> float:
+        """Seconds left on this call. Zero means the deadline is already spent."""
+        if self._budget is None:
+            self._budget = CallBudget(_deadline_ms() / 1000)
+        left = self._budget.remaining()
+        if left <= 0:
+            raise self._unreachable()
+        return left
+
     def _ensure_reachable(self) -> None:
+        """One probe per call. A failure is not tried again on the same clock."""
         if self._reachable:
             return
-        last: LedgerError | None = None
-        for _attempt in range(2):
-            try:
-                self.probe()
-            except LedgerError as exc:
-                if exc.code != "UNAVAILABLE":
-                    raise
-                last = exc
-                continue
-            self._reachable = True
-            return
-        if last is not None and last.message:
-            raise last
-        raise self._unreachable()
+        try:
+            self.probe()
+        except LedgerError as exc:
+            if exc.code != "UNAVAILABLE":
+                raise
+            if exc.message:
+                raise
+            raise self._unreachable() from exc
+        self._reachable = True
 
     def open(self) -> sqlite3.Connection:
         if self.conn is not None:
@@ -487,7 +497,7 @@ class Store:
         try:
             conn = sqlite3.connect(
                 str(self.db_path),
-                timeout=5.0,
+                timeout=self._socket_timeout(),
                 isolation_level=None,
                 check_same_thread=False,
             )
@@ -567,9 +577,12 @@ class Store:
         conn.execute("pragma journal_mode=DELETE")
         conn.execute("pragma synchronous=FULL")
         conn.execute("pragma secure_delete=ON")
-        conn.execute("pragma busy_timeout=5000")
+        left = 0.0 if self._budget is None else self._budget.remaining()
+        conn.execute(f"pragma busy_timeout={int(left * 1000)}")
 
     def _begin(self, conn: sqlite3.Connection) -> None:
+        if self._budget is not None:
+            conn.execute(f"pragma busy_timeout={int(self._budget.remaining() * 1000)}")
         try:
             conn.execute("begin immediate")
         except sqlite3.OperationalError as exc:
@@ -899,7 +912,12 @@ class Store:
                     arguments, tool="get",
                     state="unavailable" if exc.code == "UNAVAILABLE" else "error",
                     started=started, deadline=deadline,
+                    escalate="no_local_reach" if exc.code == "UNAVAILABLE" else None,
                 )
+            raise
+        except Exception:
+            if mcp:
+                self._log_terminal(arguments, tool="get", state="error", started=started, deadline=deadline)
             raise
 
     def _get_impl(
@@ -1045,8 +1063,10 @@ class Store:
 
     def find(self, arguments: dict[str, Any], *, mcp: bool) -> dict[str, Any]:
         """Compact, text-first find. One copy of each field; nothing below the relevance floor."""
-        started = time.monotonic()
-        deadline = _deadline_ms()
+        self._budget = CallBudget(_deadline_ms() / 1000)
+        self._reachable = False
+        started = self._budget.started
+        deadline = int(self._budget.seconds * 1000)
         try:
             return self._find_impl(arguments, mcp=mcp, started=started, deadline=deadline)
         except LedgerError as exc:
@@ -1055,16 +1075,23 @@ class Store:
                     arguments, tool="find",
                     state="unavailable" if exc.code == "UNAVAILABLE" else "error",
                     started=started, deadline=deadline,
+                    escalate="no_local_reach" if exc.code == "UNAVAILABLE" else None,
+                )
+            raise
+        except Exception:
+            if mcp:
+                self._log_terminal(
+                    arguments, tool="find", state="error", started=started, deadline=deadline,
                 )
             raise
 
     def _find_impl(
         self, arguments: dict[str, Any], *, mcp: bool, started: float, deadline: int,
     ) -> dict[str, Any]:
+        parsed = validate_find_input(arguments)
+        claimed = claimed_reason(parsed)
         self._reachable = False
         self._ensure_reachable()
-        parsed = validate_find_input(arguments)
-        path, reason = choose_path(parsed.get("exception"))
         qterms = ranking.query_terms(parsed["query"])
         if not qterms and not parsed["scope"]:
             raise LedgerError(
@@ -1173,7 +1200,35 @@ class Store:
                     shown |= {r["id"] for r in rel}
                 matches.append(hit)
             has_more = offset + len(window) < len(ranked)
-            result: dict[str, Any] = {"matches": matches, "has_more": has_more}
+            conflict_n = sum(1 for rec in ranked if rec.get("conflicts"))
+            empty = not matches
+            escalate = escalate_for(
+                reachable=True,
+                hits=len(ranked),
+                conflicts=conflict_n,
+                empty=empty,
+                query=parsed["query"],
+                prior_query=parsed.get("prior_query"),
+            )
+            attempt_id = new_uuid()
+            parent = parsed.get("parent_id")
+            path, reason = "direct", None
+            spawn, doc_tokens = 0, 0
+            if claimed:
+                if claimed != escalate or not parent or not self.attempts.has_direct(parent, claimed):
+                    raise LedgerError(
+                        "INVALID_ARGUMENT",
+                        message="reason does not match this find",
+                    )
+                path, reason = "helper", known_reason(claimed)
+                spawn, doc_tokens = 1, helper_doc_tokens()
+            result: dict[str, Any] = {
+                "matches": matches,
+                "has_more": has_more,
+                "attempt_id": attempt_id,
+                "escalate": escalate,
+                "parent_id": parent if path == "helper" else None,
+            }
             # Byte budget: drop related cases first, then trailing hits. Never truncate a field.
             while len(canonical_json(result).encode("utf-8")) > MAX_FIND_BYTES:
                 with_rel = [m for m in matches if m.get("related")]
@@ -1203,6 +1258,12 @@ class Store:
                 measured=True,
                 path=path,
                 reason=reason,
+                attempt_id=attempt_id,
+                parent_id=parent if path == "helper" else None,
+                escalate=escalate,
+                spawn=spawn,
+                doc_tokens=doc_tokens,
+                eligible=1 if path == "direct" else 0,
             )
             return result
 
@@ -1352,35 +1413,62 @@ class Store:
         measured: bool = True,
         path: str = "direct",
         reason: int | None = None,
+        attempt_id: str | None = None,
+        parent_id: str | None = None,
+        escalate: str | None = None,
+        spawn: int = 0,
+        doc_tokens: int = 0,
+        eligible: int = 0,
+        outcome: str | None = None,
+        skip_file: bool = False,
     ) -> None:
         ms = int((time.monotonic() - started) * 1000)
-        who = caller or "unnamed"
+        who = caller if isinstance(caller, str) and caller else None
         # Tokens are bytes//4 of a body we actually returned. No body is NULL, never a sentinel
         # and never zero standing in for "we did not measure".
         tokens = str(nbytes // 4) if measured and nbytes is not None else None
         stored_bytes = 0 if nbytes is None else nbytes
         if deadline_ms is None:
             deadline_ms = _deadline_ms()
-        conn.execute(
-            "insert into access_log(ts,tool,caller,task_id,query,n,bytes,ids,ms,version,tokens,project,state,deadline_ms,path,reason) "
-            "values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (now_ts(), tool, who, task_id, (query or "")[:240], len(ids), stored_bytes, canonical_json(ids), ms,
-             __version__, tokens, project or self._lookup_project(self.binding.get("scope_id")), state, deadline_ms,
-             path, reason),
-        )
-        if who == "ledger-internal":
-            return
-        line = {
-            "event": "attempt", "tool": tool, "caller": who, "n": len(ids),
-            "bytes": stored_bytes, "ms": ms, "state": state, "deadline_ms": deadline_ms, "tokens": tokens,
-            "path": path, "reason": reason,
+        if self._budget is not None:
+            ms = self._budget.elapsed_ms()
+        record = {
+            "event": "attempt",
+            "attempt_id": attempt_id or new_uuid(),
+            "parent_id": parent_id,
+            "tool": tool,
+            "caller": who,
+            "n": len(ids),
+            "bytes": stored_bytes,
+            "ms": ms,
+            "state": state,
+            "outcome": outcome or state,
+            "deadline_ms": deadline_ms,
+            "tokens": tokens,
+            "path": path,
+            "reason": reason,
+            "escalate": escalate,
+            "spawn": spawn,
+            "doc_tokens": doc_tokens,
+            "eligible": eligible,
         }
         if query:
-            line["query"] = query[:120]
+            record["query"] = query[:120]
         if task_id:
-            line["task_id"] = task_id
-        sys.stderr.write(canonical_json(line) + "\n")
-        sys.stderr.flush()
+            record["task_id"] = task_id
+        # The file is the log. SQLite is a copy. A failed insert does not drop the line.
+        if not skip_file:
+            self.attempts.write(record, echo=who != "ledger-internal")
+        try:
+            conn.execute(
+                "insert into access_log(ts,tool,caller,task_id,query,n,bytes,ids,ms,version,tokens,project,state,deadline_ms,path,reason) "
+                "values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (now_ts(), tool, who or "", task_id, (query or "")[:240], len(ids), stored_bytes, canonical_json(ids), ms,
+                 __version__, tokens, project or self._lookup_project(self.binding.get("scope_id")), state, deadline_ms,
+                 path, reason),
+            )
+        except sqlite3.Error:
+            return
 
     def note_attempt(self, **kwargs: Any) -> None:
         """Commit one attempt row of its own, including when the tool transaction rolled back."""
@@ -1389,22 +1477,43 @@ class Store:
 
     def _log_terminal(
         self, arguments: Any, *, tool: str, state: str, started: float, deadline: int,
+        escalate: str | None = None,
     ) -> None:
         if not isinstance(arguments, dict):
             arguments = {}
         task_id = arguments.get("task_id")
         query = arguments.get("query")
-        path, reason = "direct", None
-        raw = arguments.get("exception")
-        if isinstance(raw, str) and raw:
-            try:
-                path, reason = choose_path(raw)
-            except LedgerError:
-                path, reason = "direct", None
+        caller = arguments.get("actor") if isinstance(arguments.get("actor"), str) else None
+        record_caller = caller
+        record = {
+            "event": "attempt",
+            "attempt_id": new_uuid(),
+            "parent_id": None,
+            "tool": tool,
+            "caller": record_caller,
+            "n": 0,
+            "bytes": 0,
+            "ms": int((time.monotonic() - started) * 1000) if self._budget is None else self._budget.elapsed_ms(),
+            "state": state,
+            "outcome": state,
+            "deadline_ms": deadline,
+            "tokens": None,
+            "path": "direct",
+            "reason": None,
+            "escalate": escalate,
+            "spawn": 0,
+            "doc_tokens": 0,
+            "eligible": 1 if tool == "find" else 0,
+        }
+        if isinstance(query, str):
+            record["query"] = query[:120]
+        if isinstance(task_id, str):
+            record["task_id"] = task_id
+        self.attempts.write(record, echo=record_caller != "ledger-internal")
         try:
             self.note_attempt(
                 tool=tool,
-                caller=arguments.get("actor") if isinstance(arguments.get("actor"), str) else None,
+                caller=caller,
                 task_id=task_id if isinstance(task_id, str) else None,
                 query=query if isinstance(query, str) else None,
                 ids=[],
@@ -1414,8 +1523,13 @@ class Store:
                 deadline_ms=deadline,
                 project=None,
                 measured=False,
-                path=path,
-                reason=reason,
+                path="direct",
+                reason=None,
+                attempt_id=record["attempt_id"],
+                escalate=escalate,
+                eligible=record["eligible"],
+                outcome=state,
+                skip_file=True,
             )
         except Exception:
             return
@@ -1442,7 +1556,12 @@ class Store:
                     arguments, tool="save",
                     state="unavailable" if exc.code == "UNAVAILABLE" else "error",
                     started=started, deadline=deadline,
+                    escalate="no_local_reach" if exc.code == "UNAVAILABLE" else None,
                 )
+            raise
+        except Exception:
+            if mcp:
+                self._log_terminal(arguments, tool="save", state="error", started=started, deadline=deadline)
             raise
 
     def _save_impl(
@@ -2504,6 +2623,7 @@ class Store:
         created_at = None
         imported = False
         last_actor = None
+        created_by = None
         last_channel = None
         last_received = None
         last_ingest = "local"
@@ -2532,6 +2652,7 @@ class Store:
                 body = payload["body"]
                 outcome = payload["outcome"]
                 created_at = event["recorded_at"]
+                created_by = event["provenance"]["actor_id"]
                 kind = body["kind"]
                 evidence_event_ingest = ingest
                 approval_event_ingest = ingest
@@ -2615,6 +2736,7 @@ class Store:
             "updated_at": last_received,
             "imported": imported,
             "last_actor": last_actor,
+            "created_by": created_by,
             "last_channel": last_channel,
             "evidence_ingest": evidence_event_ingest,
             "imported_evidence_ids": imported_evidence_ids,
@@ -2692,6 +2814,7 @@ class Store:
                 "actor_id": state["last_actor"],
                 "channel": state["last_channel"],
             },
+            "created_by": state.get("created_by"),
             "imported": state["imported"],
         }
         encoded = canonical_json(record)

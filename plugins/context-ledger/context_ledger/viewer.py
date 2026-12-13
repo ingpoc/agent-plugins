@@ -6,8 +6,6 @@ cannot skew the activity numbers it shows. Only model_safe records are shown.
 
 from __future__ import annotations
 
-import importlib.util
-import os
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -52,31 +50,6 @@ def _outcome_kind(payload: dict[str, Any]) -> str:
     if payload.get("helpful") is False:
         return payload.get("effect") if payload.get("effect") in ("not_helped", "misled") else "not_helped"
     return "unmarked"
-
-
-def _task_logs() -> list[Path]:
-    """A/B task logs ledger_loop.py writes (DATA/ledger-loop/tasks.jsonl). LEDGER_VIEWER_TASK_LOGS
-    (os.pathsep list) overrides; default is every known DATA dir on this machine."""
-    raw = os.environ.get("LEDGER_VIEWER_TASK_LOGS", "").strip()
-    if raw:
-        return [Path(x).expanduser() for x in raw.split(os.pathsep) if x]
-    home = Path.home()
-    return [home / ".context-ledger/ledger-loop/tasks.jsonl", home / ".agents/plugin-data/context-ledger/ledger-loop/tasks.jsonl"]
-
-
-def _stats_module():
-    """agent-context-efficiency/scripts/ledger_stats.py owns the A/B maths; load it, never copy it."""
-    raw = os.environ.get("LEDGER_STATS_SCRIPT", "").strip()
-    path = Path(raw).expanduser() if raw else Path.home() / ".agents/skills/agent-context-efficiency/scripts/ledger_stats.py"
-    if not path.is_file():
-        return None
-    st = path.stat()
-    if st.st_uid != os.getuid() or st.st_mode & 0o022:
-        raise LedgerError("UNAVAILABLE", message="ledger_stats.py must be owned by this user and not group/world-writable")
-    spec = importlib.util.spec_from_file_location("ledger_stats", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
 
 
 class LedgerView:
@@ -321,13 +294,4 @@ class LedgerView:
             },
             "attempts": states,
         }
-        mod = _stats_module()
-        logs = [p for p in _task_logs() if p.is_file()]
-        if mod is None:
-            out["ab"] = None
-            out["ab_note"] = "ledger_stats.py not installed on this machine"
-            return out
-        rows = mod.load(logs)
-        out["ab"] = {arm: mod.arm_stats([r for r in rows if r.get("arm") == arm]) for arm in ("on", "off")}
-        out["logs"] = len(logs)
         return out

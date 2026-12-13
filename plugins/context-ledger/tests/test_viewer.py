@@ -183,18 +183,6 @@ class ActivityTests(ViewerBase):
         self.assertNotIn("local only kite note", blob)
         self.assertNotIn("zebra unicorn private", blob)
 
-    def test_writable_stats_script_is_refused(self) -> None:
-        script = Path(self._tmp.name) / "ledger_stats.py"
-        script.write_text("def load(p): return []\ndef arm_stats(r): return {}\n")
-        script.chmod(0o666)
-        os.environ["LEDGER_STATS_SCRIPT"] = str(script)
-        try:
-            with self.assertRaises(LedgerError):
-                self.view.stats({})
-        finally:
-            os.environ.pop("LEDGER_STATS_SCRIPT")
-
-
 class StatsTests(ViewerBase):
     def test_stats_without_the_report_script_still_answer(self) -> None:
         os.environ["LEDGER_STATS_SCRIPT"] = str(Path(self._tmp.name) / "missing.py")
@@ -208,7 +196,7 @@ class StatsTests(ViewerBase):
                 os.environ.pop("LEDGER_AB_DATE", None)
             else:
                 os.environ["LEDGER_AB_DATE"] = previous_date
-        self.assertIsNone(s["ab"])
+        self.assertNotIn("ab", s)
         self.assertNotIn("today_arm", s)
         self.assertEqual(s["records"], 31)
 
@@ -232,8 +220,7 @@ class StatsTests(ViewerBase):
         finally:
             os.environ.pop("LEDGER_STATS_SCRIPT")
             os.environ.pop("LEDGER_VIEWER_TASK_LOGS")
-        self.assertEqual(s["ab"]["on"], {"gated": 1, "marker": "from-script"})
-        self.assertEqual(s["ab"]["off"]["gated"], 1)
+        self.assertNotIn("ab", s)
         self.assertNotIn("days", s)
 
 

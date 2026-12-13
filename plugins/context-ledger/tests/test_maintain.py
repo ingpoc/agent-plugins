@@ -74,14 +74,51 @@ class MaintainTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return json.loads(proc.stderr)
 
-    def test_dry_run_is_stable_and_apply_converges(self) -> None:
+    def test_dry_run_is_stable_and_apply_matches_the_plan(self) -> None:
+        actor_only = self.record(
+            summary="Last actor is not provenance",
+            action="Keep this row",
+            rationale="A later actor is not a fixture",
+            applicability="The suite",
+            actor="owner",
+            scope="fleet",
+        )
         fixture = self.record(
             summary="Fixture decision for the suite",
             action="Ignore this row",
-            rationale="It was written by a test actor",
+            rationale="Created by a fixture identity",
             applicability="Nowhere",
             actor="test-agent",
             scope="fleet",
+        )
+        self.store.append_event(
+            {
+                "request_id": _u(),
+                "decision_id": actor_only,
+                "expected_revision": 1,
+                "occurred_at": None,
+                "actor": "test-agent",
+                "event_type": "corrected",
+                "payload": {
+                    "body": {
+                        "kind": "decision",
+                        "summary": "Last actor is not provenance",
+                        "situation": "The suite",
+                        "action": "Keep this row",
+                        "rationale": "A later actor is not a fixture",
+                        "constraints": [],
+                        "applicability": "The suite",
+                        "entities": ["ledger"],
+                        "scope": "fleet",
+                        "evidence": [],
+                        "sensitivity": "model_safe",
+                        "approval": {"state": "none", "authority_ref": None},
+                        "trace": {"type": "agent_conclusion", "criticality": 2, "approver": "owner"},
+                    },
+                    "reason": "a test actor touched it later",
+                },
+            },
+            mcp=False,
         )
         missing = self.record(
             summary="A real choice with no scope",
@@ -89,7 +126,7 @@ class MaintainTests(unittest.TestCase):
             rationale="Scope was never set",
             applicability="Unknown project",
         )
-        timed = self.record(
+        ref = self.record(
             scope="fleet",
             evidence=[{"ref": "fixture:seed", "revision": None, "sha256": None, "state": "unverified"}],
         )
@@ -99,31 +136,25 @@ class MaintainTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertTrue(first["data"]["dry_run"])
         actions = {item["id"]: item["action"] for item in first["data"]["items"]}
+        self.assertNotIn(actor_only, actions)
         self.assertEqual(actions[fixture], "drop_fixture")
         self.assertEqual(actions[missing], "needs_scope")
-        self.assertEqual(actions[timed], "drop_fixture")
+        self.assertEqual(actions[ref], "drop_fixture")
+        self.assertNotIn("replace_when", json.dumps(first))
         self.assertEqual(self.snapshot(), before)
-        applied = self.cli("--apply")
+        stale = subprocess.run(
+            [sys.executable, "-m", "context_ledger", "--data", str(self.data), "maintain", "--apply", "not-the-plan"],
+            cwd=ROOT, capture_output=True, text=True, timeout=30,
+        )
+        self.assertNotEqual(stale.returncode, 0, stale.stderr)
+        self.assertEqual(self.snapshot(), before)
+        applied = self.cli("--apply", first["data"]["plan"])
         self.assertFalse(applied["data"]["dry_run"])
         self.assertEqual({item["id"] for item in applied["data"]["items"]}, {missing})
         self.assertEqual(applied["data"]["items"][0]["action"], "needs_scope")
-        again = self.cli("--apply")
-        self.assertEqual(again["data"]["applied"], [])
-        self.assertEqual(again["data"]["items"], applied["data"]["items"])
         kept = self.store.get({"decision_id": missing}, mcp=False)["record"]
         self.assertNotIn("scope", kept["body"])
-
-    def test_time_bound_text_gains_replace_when_once(self) -> None:
-        did = self.record(scope="project:example-project")
-        plan = self.cli()
-        item = next(row for row in plan["data"]["items"] if row["id"] == did)
-        self.assertEqual(item["action"], "set_lifetime")
-        self.assertIn("replace_when", item)
-        self.cli("--apply")
-        body = self.store.get({"decision_id": did}, mcp=False)["record"]["body"]
-        self.assertEqual(body["trace"]["replace_when"], item["replace_when"])
-        self.assertEqual(self.cli()["data"]["items"], [])
-        self.assertEqual(self.cli("--apply")["data"]["applied"], [])
+        self.assertNotIn("replace_when", json.dumps(kept))
 
 
 if __name__ == "__main__":

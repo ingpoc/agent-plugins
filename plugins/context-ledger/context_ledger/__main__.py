@@ -133,7 +133,7 @@ def _dispatch(plugin_data: Path, command: str, args: list[str]) -> int:
     if command == "maintain":
         from context_ledger.maintain import maintain
 
-        return _print(ok(maintain(store, apply=_flag(args, "--apply"))))
+        return _print(ok(maintain(store, apply=_opt(args, "--apply") is not None, plan=_opt(args, "--apply"))))
     if command == "resume-maintenance":
         return _print(ok(store.resume_maintenance(_req(args, "--confirm-ledger"))))
     raise LedgerError("INVALID_ARGUMENT")

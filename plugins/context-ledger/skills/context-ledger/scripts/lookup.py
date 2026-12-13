@@ -71,7 +71,7 @@ from context_ledger.contracts import (  # noqa: E402
     parse_applicability_scope,
     now_ts,
 )
-from context_ledger.route import EXCEPTIONS, choose_path  # noqa: E402
+from context_ledger.route import claimed_reason  # noqa: E402
 from context_ledger.store import Store  # noqa: E402
 
 # NLEmbedding sentence embedding, cosine distance (1 - cosine similarity).
@@ -106,11 +106,10 @@ def _fail(kind: str, error: str | None = None) -> int:
 
 
 class _TableEmbedding:
-    """Distance table for a caller that cannot load NLEmbedding. Not a lexical stand-in."""
+    """Recorded pair distances. A missing pair is not a distance."""
 
-    def __init__(self, table: dict, default: float) -> None:
+    def __init__(self, table: dict) -> None:
         self._table = table
-        self._default = default
 
     def distanceBetweenString_andString_distanceType_(self, left: str, right: str, _kind: int) -> float:
         if left == right:
@@ -121,7 +120,7 @@ class _TableEmbedding:
             return float(self._table[key])
         if other in self._table:
             return float(self._table[other])
-        return self._default
+        raise RuntimeError("EMBEDDING_UNAVAILABLE")
 
 
 def _sentence_embedding():
@@ -133,10 +132,9 @@ def _sentence_embedding():
     if raw:
         payload = json.loads(raw)
         distances = payload.get("distances") if isinstance(payload, dict) else None
-        if not isinstance(distances, dict):
+        if not isinstance(distances, dict) or "default" in payload:
             raise RuntimeError("EMBEDDING_UNAVAILABLE")
-        default = payload.get("default", 1.6)
-        _EMBEDDING = _TableEmbedding(distances, float(default))
+        _EMBEDDING = _TableEmbedding(distances)
         return _EMBEDDING
     try:
         import objc
@@ -547,7 +545,9 @@ def main() -> int:
     find = sub.add_parser("find")
     find.add_argument("--query", required=True)
     find.add_argument("--task-id", type=_uuid_text)
-    find.add_argument("--exception", choices=[name for name, _number in EXCEPTIONS])
+    find.add_argument("--prior-query")
+    find.add_argument("--reason")
+    find.add_argument("--parent")
     find.add_argument("--caller-scope", help="Task-owner project and tools as JSON; {} means fleet-only")
     get = sub.add_parser("get")
     get.add_argument("--id", required=True)
@@ -581,7 +581,9 @@ def main() -> int:
                         "caller_scope": (_validate_caller_scope(_json_arg(args.caller_scope))
                                          if args.caller_scope is not None
                                          else caller_scope_from_binding(store.binding)),
-                        **({"exception": args.exception} if args.exception else {}),
+                        **({"prior_query": args.prior_query} if args.prior_query else {}),
+                        **({"reason": args.reason} if args.reason else {}),
+                        **({"parent_id": args.parent} if args.parent else {}),
                     },
                     mcp=True,
                 )
@@ -606,7 +608,9 @@ def main() -> int:
                     _validate_caller_scope(body["caller_scope"])
                 if "task_id" in body:
                     _uuid_text(body["task_id"])
-                path, reason = choose_path(body.get("exception") if isinstance(body.get("exception"), str) else None)
+                claimed_reason(body)
+                if body.get("reason"):
+                    raise ValueError("select does not take a reason")
                 started = time.monotonic()
                 try:
                     payload = _select(store, body)
@@ -616,7 +620,7 @@ def main() -> int:
                         task_id=body.get("task_id") if isinstance(body.get("task_id"), str) else None,
                         query=body.get("query") if isinstance(body.get("query"), str) else None,
                         ids=[], nbytes=None, started=started, state="error", measured=False,
-                        path=path, reason=reason,
+                        path="direct", reason=None,
                     )
                     raise
                 state = "success" if payload.get("verdict") == "grounded" and payload.get("decision") else "empty"
@@ -627,7 +631,7 @@ def main() -> int:
                     ids=[payload["decision"]["id"]] if payload.get("decision") else [],
                     nbytes=len(json.dumps(payload).encode("utf-8")),
                     started=started, state=state, measured=True,
-                    path=path, reason=reason,
+                    path="direct", reason=None,
                 )
             elif args.cmd == "feedback":
                 payload = _feedback(store, _json_arg(args.json))

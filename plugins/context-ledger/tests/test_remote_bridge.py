@@ -29,6 +29,9 @@ class Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(length) if length else b""
         self.server.seen.append((dict(self.headers.items()), body))
         spec = self.server.script.pop(0) if self.server.script else {"status": 500, "body": b""}
+        delay = spec.get("delay")
+        if delay:
+            time.sleep(float(delay))
         if spec.get("hang"):
             while not self.server.stop.is_set():
                 time.sleep(0.05)
@@ -196,6 +199,8 @@ class BridgeTests(_ServerCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout, "")
         self._assert_token_hidden(proc)
+        err = json.loads(proc.stderr)
+        self.assertEqual(err["error"]["code"], "ACCEPTED")
         self.assertEqual(len(self.httpd.seen), 1)
 
     def test_401_request_is_jsonrpc_error(self) -> None:
@@ -256,9 +261,10 @@ class BridgeTests(_ServerCase):
         self._assert_token_hidden(proc)
         payload = json.loads(proc.stdout)
         self.assertEqual(payload["id"], "abc")
-        self.assertIn("UNREACHABLE", payload["error"]["message"])
-        self.assertIn("127.0.0.1", payload["error"]["message"])
-        self.assertNotIn(TOKEN, payload["error"]["message"])
+        body = json.loads(payload["result"]["content"][0]["text"])
+        self.assertEqual(body["code"], "LEDGER_UNAVAILABLE")
+        self.assertEqual(body["escalate"], "no_local_reach")
+        self.assertNotIn(TOKEN, proc.stdout)
 
     def test_timeout_names_host(self) -> None:
         url = self._start([{"hang": True}])
@@ -300,9 +306,11 @@ class BridgeTests(_ServerCase):
         self._assert_token_hidden(proc)
         payload = json.loads(proc.stdout)
         self.assertEqual(payload["id"], 11)
-        self.assertIn(url, payload["error"]["message"])
-        self.assertIn("ledger unreachable at", payload["error"]["message"])
-        self.assertEqual(len(self.httpd.seen), 2)
+        body = json.loads(payload["result"]["content"][0]["text"])
+        self.assertEqual(body["state"], "unavailable")
+        self.assertEqual(body["code"], "LEDGER_UNAVAILABLE")
+        self.assertEqual(body["escalate"], "no_local_reach")
+        self.assertEqual(len(self.httpd.seen), 1)
         self.assertNotIn("forwarded", proc.stdout)
 
     def test_find_health_succeeds_once_then_forwards(self) -> None:
@@ -375,9 +383,10 @@ class BridgeTests(_ServerCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         payload = json.loads(proc.stdout)
         self.assertEqual(payload["id"], 12)
-        self.assertIn(url, payload["error"]["message"])
-        self.assertIn("probe failed", payload["error"]["message"])
-        self.assertEqual(len(self.httpd.seen), 2)
+        body = json.loads(payload["result"]["content"][0]["text"])
+        self.assertEqual(body["code"], "LEDGER_UNAVAILABLE")
+        self.assertEqual(body["escalate"], "no_local_reach")
+        self.assertEqual(len(self.httpd.seen), 1)
         self.assertNotIn("forwarded", proc.stdout)
 
     def test_missing_token_fails_at_startup(self) -> None:
@@ -492,7 +501,7 @@ class ServeSwitchTests(_ServerCase):
         self.assertIsNone(attempt["tokens"])
         self.assertGreaterEqual(attempt["ms"], attempt["deadline_ms"] - 50)
 
-    def test_timeout_state_unchanged_when_call_names_an_exception(self) -> None:
+    def test_a_claimed_exception_is_an_error_and_does_not_label_helper(self) -> None:
         url = self._start([{"hang": True}])
         call = json.dumps(
             {"jsonrpc": "2.0", "id": 10, "method": "tools/call",
@@ -503,11 +512,32 @@ class ServeSwitchTests(_ServerCase):
                             CONTEXT_LEDGER_MCP_TIMEOUT="0.4")
             proc = self._bridge(call + "\n", env)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("TIMEOUT", proc.stdout)
+        self.assertIn("exception is not a path", proc.stdout)
+        self.assertEqual(self.httpd.seen, [])
         attempt = json.loads([line for line in proc.stderr.splitlines() if line.startswith("{")][-1])
-        self.assertEqual(attempt["state"], "timeout")
-        self.assertEqual(attempt["path"], "helper")
-        self.assertEqual(attempt["reason"], 1)
+        self.assertEqual(attempt["state"], "error")
+        self.assertEqual(attempt["path"], "direct")
+        self.assertIsNone(attempt["reason"])
+
+    def test_probe_and_request_share_one_deadline(self) -> None:
+        url = self._start([
+            {"status": 200, "delay": 0.3, "body": b'{"jsonrpc":"2.0","id":"health","result":{}}'},
+            {"hang": True},
+        ])
+        call = json.dumps(
+            {"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+             "params": {"name": "find", "arguments": {"query": "kite"}}}
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self._env(Path(tmp), CONTEXT_LEDGER_MCP_TOKEN=TOKEN, CONTEXT_LEDGER_MCP_URL=url,
+                            CONTEXT_LEDGER_MCP_TIMEOUT="0.5")
+            started = time.monotonic()
+            proc = self._bridge(call + "\n", env)
+            elapsed = time.monotonic() - started
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertLess(elapsed, 0.75)
+        self.assertIn("TIMEOUT", proc.stdout)
+        self.assertEqual(len(self.httpd.seen), 2)
 
     def test_serve_http_is_not_the_bridge(self) -> None:
         url = self._start([{"status": 200, "body": b'{"jsonrpc":"2.0","id":1,"result":{}}'}])
