@@ -200,50 +200,59 @@ class SecretSentinelPrivacy(unittest.TestCase):
             import server as mcp_server
             # Point paths via env for backend defaults used inside tool
             import os
+            env_keys = ("BCL_STATE_DIR", "DEVOBS_FINDINGS_JSON", "OBSERVABILITY_CONFIG")
+            previous = {k: os.environ.get(k) for k in env_keys}
             os.environ["BCL_STATE_DIR"] = str(root)
             os.environ["DEVOBS_FINDINGS_JSON"] = str(findings)
             os.environ["OBSERVABILITY_CONFIG"] = str(root / "config.json")
-            result = mcp_server.observability_inbox(limit=8, format="compact")
-            structured = getattr(result, "structured_content", None) or getattr(result, "structuredContent", None) or {}
-            blob = json.dumps(structured) + "".join(
-                getattr(c, "text", "") for c in (result.content or [])
-            )
-            self.assertNotIn(sentinel, blob)
-            # Legacy inspect must not leak either
-            inv = unified_issues.build_inbox(
-                state_dir=root, findings_path=findings,
-                config_path=root / "config.json", now=_clock(),
-            )
-            issue_id = inv["rows"][0]["id"]
-            ev = mcp_server.observability_inspect_issue(
-                "agent-plugins", issue_id, inbox=True, limit=5,
-            )
-            ev_structured = getattr(ev, "structured_content", None) or getattr(ev, "structuredContent", None) or {}
-            ev_blob = json.dumps(ev_structured)
-            self.assertNotIn(sentinel, ev_blob)
-            self.assertNotIn("/Users/nobody", ev_blob)
-            # HTTP /api/inbox
-            from viewer import serve
-            httpd, url = serve("pr3-inbox-test", port=None, state_dir=root / "viewer-state")
-            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-            thread.start()
             try:
-                host, port = httpd.server_address
-                conn = HTTPConnection(host, port, timeout=5)
-                conn.request("GET", f"/api/inbox?format=compact&limit=8&project=agent-plugins")
-                resp = conn.getresponse()
-                body = resp.read().decode("utf-8")
-                self.assertEqual(resp.status, 200, body[:300])
-                self.assertNotIn(sentinel, body)
-                self.assertLess(len(body.encode("utf-8")), 3000)
-                # Legacy issues route still exists and must not leak via error text
-                conn.request("GET", "/api/issues?project=agent-plugins&limit=5")
-                resp2 = conn.getresponse()
-                body2 = resp2.read().decode("utf-8")
-                self.assertNotIn(sentinel, body2)
+                result = mcp_server.observability_inbox(limit=8, format="compact")
+                structured = getattr(result, "structured_content", None) or getattr(result, "structuredContent", None) or {}
+                blob = json.dumps(structured) + "".join(
+                    getattr(c, "text", "") for c in (result.content or [])
+                )
+                self.assertNotIn(sentinel, blob)
+                # Legacy inspect must not leak either
+                inv = unified_issues.build_inbox(
+                    state_dir=root, findings_path=findings,
+                    config_path=root / "config.json", now=_clock(),
+                )
+                issue_id = inv["rows"][0]["id"]
+                ev = mcp_server.observability_inspect_issue(
+                    "agent-plugins", issue_id, inbox=True, limit=5,
+                )
+                ev_structured = getattr(ev, "structured_content", None) or getattr(ev, "structuredContent", None) or {}
+                ev_blob = json.dumps(ev_structured)
+                self.assertNotIn(sentinel, ev_blob)
+                self.assertNotIn("/Users/nobody", ev_blob)
+                # HTTP /api/inbox
+                from viewer import serve
+                httpd, url = serve("pr3-inbox-test", port=None, state_dir=root / "viewer-state")
+                thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    host, port = httpd.server_address
+                    conn = HTTPConnection(host, port, timeout=5)
+                    conn.request("GET", f"/api/inbox?format=compact&limit=8&project=agent-plugins")
+                    resp = conn.getresponse()
+                    body = resp.read().decode("utf-8")
+                    self.assertEqual(resp.status, 200, body[:300])
+                    self.assertNotIn(sentinel, body)
+                    self.assertLess(len(body.encode("utf-8")), 3000)
+                    # Legacy issues route still exists and must not leak via error text
+                    conn.request("GET", "/api/issues?project=agent-plugins&limit=5")
+                    resp2 = conn.getresponse()
+                    body2 = resp2.read().decode("utf-8")
+                    self.assertNotIn(sentinel, body2)
+                finally:
+                    httpd.shutdown()
+                    httpd.server_close()
             finally:
-                httpd.shutdown()
-                httpd.server_close()
+                for key, value in previous.items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
 
 
 class LegacyInspectArgs(unittest.TestCase):
@@ -260,16 +269,25 @@ class LegacyInspectArgs(unittest.TestCase):
             root = Path(td)
             findings = _mid_range_corpus(root, n=3)
             import os
+            env_keys = ("BCL_STATE_DIR", "DEVOBS_FINDINGS_JSON", "OBSERVABILITY_CONFIG")
+            previous = {k: os.environ.get(k) for k in env_keys}
             os.environ["BCL_STATE_DIR"] = str(root)
             os.environ["DEVOBS_FINDINGS_JSON"] = str(findings)
             os.environ["OBSERVABILITY_CONFIG"] = str(root / "config.json")
-            # Should not raise snapshot_changed from inbox path; may error via legacy API.
-            result = mcp_server.observability_inspect_issue(
-                "agent-plugins", "col-000000000000", inbox=False, limit=5,
-            )
-            # Not an inbox_evidence DTO
-            structured = getattr(result, "structured_content", None) or getattr(result, "structuredContent", None) or {}
-            self.assertNotEqual(structured.get("kind"), "inbox_evidence")
+            try:
+                # Should not raise snapshot_changed from inbox path; may error via legacy API.
+                result = mcp_server.observability_inspect_issue(
+                    "agent-plugins", "col-000000000000", inbox=False, limit=5,
+                )
+                # Not an inbox_evidence DTO
+                structured = getattr(result, "structured_content", None) or getattr(result, "structuredContent", None) or {}
+                self.assertNotEqual(structured.get("kind"), "inbox_evidence")
+            finally:
+                for key, value in previous.items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
 
 
 class RedactionAllowlist(unittest.TestCase):

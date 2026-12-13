@@ -395,32 +395,24 @@ def _tracker_id_for(path, data):
 
 
 def _read_tracker(path):
-    """Load a tracker document once per build — reuse inbox_ingest document cache."""
-    try:
-        from . import inbox_ingest as ingest
-    except ImportError:
-        from inbox_ingest import cached_document as _cached  # type: ignore
-        ingest = None
-    else:
-        _cached = ingest.cached_document
-    cached = _cached(path)
+    """Load a tracker document once per build — reuse inbox_ingest document cache.
+
+    Always import the package module (``backend.inbox_ingest``). A bare
+    ``import inbox_ingest`` fallback creates a second module copy with its own
+    ``_DOC_CACHE``, so ``load_inventory``'s reset cannot clear what this path
+    reads — stale docs/bands leak across builds in one process (viewer, tests).
+    """
+    from . import inbox_ingest as ingest
+
+    cached = ingest.cached_document(path)
     if isinstance(cached, tuple):
         return None
     if cached is not None:
         return cached if _is_tracker_document(cached) else None
-    # Populate the shared cache via ingest's single-read path when available.
-    if ingest is not None:
-        data, err = ingest._read_json(Path(path))
-        if err or not isinstance(data, dict):
-            return None
-        return data if _is_tracker_document(data) else None
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    data, err = ingest._read_json(Path(path))
+    if err or not isinstance(data, dict):
         return None
-    if not _is_tracker_document(data):
-        return None
-    return data
+    return data if _is_tracker_document(data) else None
 
 
 def _iter_all_trackers(state_dir=None):

@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal, Mapping
 
 from .finding_text import redact
-from .inbox_ranking import CadencePolicy, RankedIssue
+from .inbox_ranking import CadencePolicy, RankedIssue, band_for_score
 from .inbox_reconcile import ReconciledInventory
 from . import inbox_snapshot as snap
 
@@ -725,17 +725,22 @@ def _fresh_label(row: RankedIssue, now: datetime, cadence: CadencePolicy) -> str
 
 
 def project_full_row(row: RankedIssue, *, now: datetime, cadence: CadencePolicy) -> dict:
-    """Inventory/PR2 audit row (not closed UI wire)."""
+    """Inventory/PR2 audit row (not closed UI wire).
+
+    Band is derived here from the same integer ``score`` the row shows — never a
+    stale ``RankedIssue.band`` that could drift if cutoffs or cached inputs moved.
+    """
     issue = row.issue
     support = None
     if row.latest_support_at is not None:
         support = row.latest_support_at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    score = int(row.score)
     out = {
         "id": issue.identity.key,
         "project": redact(str(issue.identity.project), 64),
         "family": issue.identity.family,
-        "score": int(row.score),
-        "band": row.band,
+        "score": score,
+        "band": band_for_score(score),
         "triage": redact(row.triage, 40),
         "why": redact(row.why, 120),
         "latest_support_at": support,
@@ -767,13 +772,14 @@ def project_contract_row(
             "count": int(cause["count"]),
             "diff": _clip_text(cause["diff"], 12),
         }
+    score = int(row.score)
     return {
         "id": _bound_id(issue.identity.key, 48 if not compact else 24),
         "rank": int(rank),
         "title": _clip_text(_title_for(row), title_limit),
         "project": _clip_text(str(issue.identity.project), 24 if compact else 64),
-        "score": int(row.score),
-        "band": row.band,
+        "score": score,
+        "band": band_for_score(score),
         "state": state,
         "flag": _public_flag(row, now=now),
         "last_seen": _ts(row.latest_support_at, fallback=now),
@@ -792,6 +798,7 @@ def project_hero(row: RankedIssue, *, now: datetime) -> dict:
         impact = _clip_text(row.issue.impact_category.value, 80)
     cause = _clip_text(row.why, 120)
     parts = _cause_parts_for(row)
+    score = int(row.score)
     return {
         "id": _bound_id(row.issue.identity.key, 48),
         "title": _clip_text(_title_for(row), 80),
@@ -799,8 +806,8 @@ def project_hero(row: RankedIssue, *, now: datetime) -> dict:
         "impact": impact,
         "last_seen": _ts(row.latest_support_at, fallback=now),
         "primary_action": _clip_text(action, 80),
-        "score": int(row.score),
-        "band": row.band,
+        "score": score,
+        "band": band_for_score(score),
         "state": state,
         "flag": _public_flag(row, now=now),
         "project": _clip_text(str(row.issue.identity.project), 64),

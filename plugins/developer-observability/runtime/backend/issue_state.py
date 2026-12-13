@@ -852,21 +852,13 @@ def build_issues(project, pr="current", scope="now", from_time=None, to_time=Non
     Trail and hashed-job evidence come from a single `load_inventory` pass (PR 2).
     Independent trail scans and bare-ID joins are removed.
     """
-    try:
-        from .round_view import (_canonical_project, _configured_projects, _fold_jobs,
-                                 _history_for_cycle, _iter_all_trackers, _iter_trackers,
-                                 _list_projects, _plan_groups, _round_from_group_id,
-                                 _latest_tracker_key, _tracker_sort_key, _state_root)
-    except ImportError:
-        from round_view import (_canonical_project, _configured_projects, _fold_jobs,
-                                _history_for_cycle, _iter_all_trackers, _iter_trackers,
-                                _list_projects, _plan_groups, _round_from_group_id,
-                                _latest_tracker_key, _tracker_sort_key, _state_root)
-
-    try:
-        from .inbox_ingest import SourcePaths, load_inventory
-    except ImportError:
-        from inbox_ingest import SourcePaths, load_inventory
+    # Package-relative only — bare imports create a second module copy and a
+    # second ``_DOC_CACHE`` that survives ``load_inventory``'s reset.
+    from .round_view import (_canonical_project, _configured_projects, _fold_jobs,
+                             _history_for_cycle, _iter_all_trackers, _iter_trackers,
+                             _list_projects, _plan_groups, _round_from_group_id,
+                             _latest_tracker_key, _tracker_sort_key, _state_root)
+    from .inbox_ingest import SourcePaths, load_inventory
 
     inventory = load_inventory(SourcePaths(state_dir=_state_root(state_dir)))
 

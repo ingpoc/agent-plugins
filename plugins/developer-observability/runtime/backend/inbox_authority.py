@@ -73,10 +73,18 @@ def _slug_variants(value: str) -> set[str]:
 
 
 def configured_owner_map(config_path: Path | None = None) -> dict[str, str]:
-    """Exact alias registry: folder/repo → canonical project id."""
+    """Exact alias registry: folder/repo → canonical project id.
+
+    Explicit ``config_path`` always wins. ``OBSERVABILITY_CONFIG`` is only the
+    fallback when the caller did not pass a path — otherwise a stale env from a
+    prior request/test steals ownership and bands go wrong for the live build.
+    """
     mapping = dict(_BUILTIN_OWNER_MAP)
-    raw = os.environ.get("OBSERVABILITY_CONFIG")
-    path = Path(raw).expanduser() if raw else (config_path or _DEFAULT_CONFIG)
+    if config_path is not None:
+        path = Path(config_path).expanduser()
+    else:
+        raw = os.environ.get("OBSERVABILITY_CONFIG")
+        path = Path(raw).expanduser() if raw else _DEFAULT_CONFIG
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):

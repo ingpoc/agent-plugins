@@ -69,6 +69,109 @@ class OwnersListIndexing(unittest.TestCase):
             self.assertEqual(by_id["col-ccc33333"]["project"], "unassigned")
 
 
+class BuildIsolation(unittest.TestCase):
+    """Two build_inbox calls in one process must not leak config or band/score."""
+
+    def test_explicit_config_wins_over_stale_observability_config_env(self):
+        import os
+        with tempfile.TemporaryDirectory() as stale_td, tempfile.TemporaryDirectory() as td:
+            stale_cfg = Path(stale_td) / "config.json"
+            # Prior request left env pointing at a config without samantha owners.
+            stale_cfg.write_text(json.dumps({
+                "projects": {"agent-plugins": {"owners": ["owner:agent-plugins"]}},
+            }))
+            previous = os.environ.get("OBSERVABILITY_CONFIG")
+            os.environ["OBSERVABILITY_CONFIG"] = str(stale_cfg)
+            try:
+                root = Path(td)
+                cfg = root / "config.json"
+                cfg.write_text(json.dumps({
+                    "projects": {
+                        "samantha": {"owners": ["owner:samantha"]},
+                        "agent-plugins": {"label": "Agent Plugins"},
+                    }
+                }))
+                findings = write_findings(root, [
+                    {"finding_key": "col-aaa11111", "owner_ref": "owner:samantha",
+                     "status": "active", "kind": "failure",
+                     "event_timeline": [{
+                         "outcome": "failure",
+                         "at": _iso(_fixed_clock() - timedelta(hours=1)),
+                         "run_id": "r1",
+                     }]},
+                ])
+                write_tracker(
+                    root, "agent-plugins", "1",
+                    findings=[{"id": "T-1", "status": "untested"}],
+                    written=_iso(_fixed_clock()),
+                )
+                payload = unified_issues.build_inbox(
+                    state_dir=root, findings_path=findings, config_path=cfg, now=_fixed_clock(),
+                )
+                by_id = {r["id"]: r for r in payload["rows"]}
+                self.assertEqual(by_id["col-aaa11111"]["project"], "samantha", by_id["col-aaa11111"])
+            finally:
+                if previous is None:
+                    os.environ.pop("OBSERVABILITY_CONFIG", None)
+                else:
+                    os.environ["OBSERVABILITY_CONFIG"] = previous
+
+    def test_two_builds_same_key_different_inputs_band_matches_score(self):
+        """Same finding_key in two temp roots: each build's band == band_for_score(score)."""
+        rows = []
+        for impact in ("release_blocker", "functional_failure"):
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                timeline = [{
+                    "outcome": "pass",
+                    "at": _iso(_fixed_clock() - timedelta(days=20)),
+                    "run_id": "pass-1",
+                    "workflow_id": "wf",
+                    "step_id": "s1",
+                }]
+                for i in range(7):
+                    timeline.append({
+                        "outcome": "failure",
+                        "at": _iso(_fixed_clock() - timedelta(hours=1, minutes=i)),
+                        "run_id": f"run-{i}",
+                        "workflow_id": "wf",
+                        "step_id": "s1",
+                    })
+                findings = write_findings(root, [{
+                    "finding_key": "col-golden79",
+                    "owner_ref": "owner:agent-plugins",
+                    "status": "active",
+                    "kind": "failure",
+                    "impact_category": impact,
+                    "first_seen_at": _iso(_fixed_clock() - timedelta(days=10)),
+                    "failure_attempt_times_complete": True,
+                    "affected_scopes": ["h1", "h2", "h3", "h4"],
+                    "event_timeline": timeline,
+                }])
+                cfg = root / "config.json"
+                cfg.write_text(json.dumps({
+                    "projects": {"agent-plugins": {"owners": ["owner:agent-plugins"]}},
+                }))
+                write_tracker(
+                    root, "agent-plugins", "1",
+                    findings=[{"id": "pad", "status": "untested"}],
+                    written=_iso(_fixed_clock()),
+                )
+                payload = unified_issues.build_inbox(
+                    state_dir=root, findings_path=findings, config_path=cfg, now=_fixed_clock(),
+                )
+                row = next(r for r in payload["rows"] if r["id"] == "col-golden79")
+                rows.append(row)
+                self.assertEqual(row["band"], ranking.band_for_score(row["score"]), row)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["score"], 79)
+        self.assertEqual(rows[0]["band"], "Critical")
+        # Second impact must not keep the first build's Critical if score falls below cutoff.
+        self.assertNotEqual(rows[0]["score"], rows[1]["score"])
+        self.assertEqual(rows[1]["band"], ranking.band_for_score(rows[1]["score"]), rows[1])
+        self.assertGreaterEqual(len({r["band"] for r in rows} | {r["score"] for r in rows}), 2)
+
+
 class TrailFromHashedJobs(unittest.TestCase):
     def test_inventory_loads_trail_from_hash_dirs(self):
         with tempfile.TemporaryDirectory() as td:

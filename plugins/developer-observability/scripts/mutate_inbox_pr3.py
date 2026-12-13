@@ -24,6 +24,7 @@ def run_tests(pattern: str) -> tuple[int, str]:
             **dict(**{k: v for k, v in __import__("os").environ.items()}),
             "PYTHONPATH": f"{PLUGIN / 'runtime'}:{TESTS}",
             "DEVOBS_SKIP_LAUNCHCTL": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
         },
         capture_output=True,
         text=True,
@@ -37,6 +38,20 @@ def mutate_file(path: Path, old: str, new: str):
     if old not in text:
         raise SystemExit(f"mutation anchor missing in {path}: {old[:80]!r}")
     path.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+
+def purge_pyc_for(paths: set[Path]) -> None:
+    """Drop bytecode for restored sources so the next import cannot keep a mutant."""
+    for path in paths:
+        cache = path.parent / "__pycache__"
+        if not cache.is_dir():
+            continue
+        stem = path.stem
+        for pyc in cache.glob(f"{stem}.*.pyc"):
+            try:
+                pyc.unlink()
+            except OSError:
+                pass
 
 
 CASES = [
@@ -270,42 +285,24 @@ CASES = [
         "name": "bypass_document_cache",
         "edits": [(
             RUNTIME / "round_view.py",
-            "def _read_tracker(path):\n"
-            "    \"\"\"Load a tracker document once per build — reuse inbox_ingest document cache.\"\"\"\n"
-            "    try:\n"
-            "        from . import inbox_ingest as ingest\n"
-            "    except ImportError:\n"
-            "        from inbox_ingest import cached_document as _cached  # type: ignore\n"
-            "        ingest = None\n"
-            "    else:\n"
-            "        _cached = ingest.cached_document\n"
-            "    cached = _cached(path)\n"
+            "    from . import inbox_ingest as ingest\n\n"
+            "    cached = ingest.cached_document(path)\n"
             "    if isinstance(cached, tuple):\n"
             "        return None\n"
             "    if cached is not None:\n"
             "        return cached if _is_tracker_document(cached) else None\n"
-            "    # Populate the shared cache via ingest's single-read path when available.\n"
-            "    if ingest is not None:\n"
-            "        data, err = ingest._read_json(Path(path))\n"
-            "        if err or not isinstance(data, dict):\n"
-            "            return None\n"
-            "        return data if _is_tracker_document(data) else None\n"
+            "    data, err = ingest._read_json(Path(path))\n"
+            "    if err or not isinstance(data, dict):\n"
+            "        return None\n"
+            "    return data if _is_tracker_document(data) else None\n",
+            "    # MUTATION: re-open every tracker JSON from disk (F4 past bug).\n"
             "    try:\n"
             "        data = json.loads(Path(path).read_text(encoding=\"utf-8\"))\n"
             "    except (OSError, ValueError):\n"
             "        return None\n"
-            "    if not _is_tracker_document(data):\n"
-            "        return None\n"
-            "    return data\n",
-            "def _read_tracker(path):\n"
-            "    \"\"\"MUTATION: re-open every tracker JSON from disk (F4 past bug).\"\"\"\n"
-            "    try:\n"
-            "        data = json.loads(Path(path).read_text(encoding=\"utf-8\"))\n"
-            "    except (OSError, ValueError):\n"
-            "        return None\n"
-            "    if not _is_tracker_document(data):\n"
-            "        return None\n"
-            "    return data\n",
+            "    return data if _is_tracker_document(data) else None\n"
+            "    from . import inbox_ingest as ingest  # unreachable\n"
+            "    cached = ingest.cached_document(path)\n",
         )],
         "test": "test_inbox_astra_pr170.F4SingleTrackerOpen.test_build_issues_opens_each_tracker_json_once",
     },
@@ -346,6 +343,7 @@ def main() -> int:
         finally:
             for path, text in originals.items():
                 path.write_text(text, encoding="utf-8")
+            purge_pyc_for(set(originals))
     if failures:
         print("MUTATION_CHECK_FAILED", failures)
         return 1

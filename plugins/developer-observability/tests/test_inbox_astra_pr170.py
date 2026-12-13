@@ -258,30 +258,39 @@ class F6PrivateTextRedaction(unittest.TestCase):
             blob = json.dumps({k: v for k, v in page.items() if not str(k).startswith("_")})
             self.assertNotIn(marker, blob)
 
+            env_keys = ("BCL_STATE_DIR", "DEVOBS_FINDINGS_JSON", "OBSERVABILITY_CONFIG")
+            previous = {k: os.environ.get(k) for k in env_keys}
             os.environ["BCL_STATE_DIR"] = str(root)
             os.environ["DEVOBS_FINDINGS_JSON"] = str(findings)
             os.environ["OBSERVABILITY_CONFIG"] = str(cfg)
-            result = mcp_server.observability_inbox(limit=8, format="compact")
-            structured = getattr(result, "structured_content", None) or getattr(result, "structuredContent", None) or {}
-            mcp_blob = json.dumps(structured) + "".join(
-                getattr(c, "text", "") for c in (result.content or [])
-            )
-            self.assertNotIn(marker, mcp_blob)
-            self.assertNotIn("private-text", mcp_blob.lower())
-
-            httpd, _url = serve("astra-f6", port=None, state_dir=root / "viewer-state")
-            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-            thread.start()
             try:
-                host, port = httpd.server_address
-                conn = HTTPConnection(host, port, timeout=5)
-                conn.request("GET", "/api/inbox?format=compact&limit=8&project=agent-plugins")
-                body = conn.getresponse().read().decode("utf-8")
-                conn.close()
-                self.assertNotIn(marker, body)
+                result = mcp_server.observability_inbox(limit=8, format="compact")
+                structured = getattr(result, "structured_content", None) or getattr(result, "structuredContent", None) or {}
+                mcp_blob = json.dumps(structured) + "".join(
+                    getattr(c, "text", "") for c in (result.content or [])
+                )
+                self.assertNotIn(marker, mcp_blob)
+                self.assertNotIn("private-text", mcp_blob.lower())
+
+                httpd, _url = serve("astra-f6", port=None, state_dir=root / "viewer-state")
+                thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    host, port = httpd.server_address
+                    conn = HTTPConnection(host, port, timeout=5)
+                    conn.request("GET", "/api/inbox?format=compact&limit=8&project=agent-plugins")
+                    body = conn.getresponse().read().decode("utf-8")
+                    conn.close()
+                    self.assertNotIn(marker, body)
+                finally:
+                    httpd.shutdown()
+                    httpd.server_close()
             finally:
-                httpd.shutdown()
-                httpd.server_close()
+                for key, value in previous.items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
 
     def test_committed_fixtures_have_no_private_text_sentinel(self):
         from inbox_corpus.redact import assert_no_secrets

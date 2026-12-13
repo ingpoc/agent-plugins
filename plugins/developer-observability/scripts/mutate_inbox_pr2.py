@@ -29,6 +29,7 @@ def run_tests(pattern: str) -> tuple[int, str]:
             **dict(**{k: v for k, v in __import__("os").environ.items()}),
             "PYTHONPATH": f"{PLUGIN / 'runtime'}:{TESTS}",
             "DEVOBS_SKIP_LAUNCHCTL": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
         },
         capture_output=True,
         text=True,
@@ -42,6 +43,20 @@ def mutate_file(path: Path, old: str, new: str):
     if old not in text:
         raise SystemExit(f"mutation anchor missing in {path}: {old[:80]!r}")
     path.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+
+def purge_pyc_for(paths: set[Path]) -> None:
+    """Drop bytecode for restored sources so the next import cannot keep a mutant."""
+    for path in paths:
+        cache = path.parent / "__pycache__"
+        if not cache.is_dir():
+            continue
+        stem = path.stem
+        for pyc in cache.glob(f"{stem}.*.pyc"):
+            try:
+                pyc.unlink()
+            except OSError:
+                pass
 
 
 CASES = [
@@ -180,6 +195,21 @@ CASES = [
         )],
         "test": "test_inbox_rebuild_pr1.InventoryConservation.test_ancestor_named_sync_is_not_cache_but_root_sync_is",
     },
+    {
+        "name": "env_steals_explicit_config_path",
+        "edits": [(
+            RUNTIME / "inbox_authority.py",
+            "    if config_path is not None:\n"
+            "        path = Path(config_path).expanduser()\n"
+            "    else:\n"
+            "        raw = os.environ.get(\"OBSERVABILITY_CONFIG\")\n"
+            "        path = Path(raw).expanduser() if raw else _DEFAULT_CONFIG\n",
+            "    # MUTATION: OBSERVABILITY_CONFIG env steals explicit config_path (past bug)\n"
+            "    raw = os.environ.get(\"OBSERVABILITY_CONFIG\")\n"
+            "    path = Path(raw).expanduser() if raw else (Path(config_path).expanduser() if config_path else _DEFAULT_CONFIG)\n",
+        )],
+        "test": "test_inbox_rebuild_pr2.BuildIsolation.test_explicit_config_wins_over_stale_observability_config_env",
+    },
 ]
 
 
@@ -207,6 +237,7 @@ def main() -> int:
         finally:
             for path, text in originals.items():
                 path.write_text(text, encoding="utf-8")
+            purge_pyc_for(set(originals))
     if failures:
         print("MUTATION_CHECK_FAILED", failures)
         return 1
