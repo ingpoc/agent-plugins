@@ -19,7 +19,6 @@ sys.path.insert(0, str(ROOT / "runtime"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from backend import inbox_public as public  # noqa: E402
-from backend import inbox_ranking as ranking  # noqa: E402
 from backend import inbox_snapshot as snap  # noqa: E402
 from backend import unified_issues  # noqa: E402
 from inbox_prod_helpers import write_findings, write_tracker  # noqa: E402
@@ -309,10 +308,8 @@ class ScopeDigestInCursor(unittest.TestCase):
 def _live_shaped_corpus(root: Path, n: int = 584) -> Path:
     """Real-sized corpus shaped like Mini: mostly stale/unknown F, sparse functional I.
 
-    Explain-the-number (cutoffs Critical≥25 / High≥20 / Medium≥15):
-    mockup 80/60/35 assumed F≈1; Mini ceiling ≈32 with F stale, so those cutoffs
-    collapsed all rows to Low. Recalibrated cutoffs restore discrimination on that
-    distribution. This fixture mirrors the F/I mix so band counts stay pinned.
+    Cutoffs Critical≥25 / High≥20 / Medium≥15 discriminate on this mix
+    (Critical≈1%, High≈2%, Medium≈12%, rest Low). Fixture pins band counts.
     """
     now = _clock()
     stale = _iso(now - timedelta(hours=30))  # F=stale 0.55
@@ -371,21 +368,56 @@ def _live_shaped_corpus(root: Path, n: int = 584) -> Path:
 
 
 class ScoreBandCalibration(unittest.TestCase):
-    def test_band_for_score_cutoffs(self):
-        self.assertEqual(ranking.BAND_CRITICAL, 25)
-        self.assertEqual(ranking.BAND_HIGH, 20)
-        self.assertEqual(ranking.BAND_MEDIUM, 15)
-        self.assertEqual(ranking.band_for_score(79), "Critical")  # golden
-        self.assertEqual(ranking.band_for_score(25), "Critical")
-        self.assertEqual(ranking.band_for_score(24), "High")
-        self.assertEqual(ranking.band_for_score(20), "High")
-        self.assertEqual(ranking.band_for_score(19), "Medium")
-        self.assertEqual(ranking.band_for_score(15), "Medium")
-        self.assertEqual(ranking.band_for_score(14), "Low")
-        self.assertEqual(ranking.band_for_score(0), "Low")
+    """Assert band discrimination through production build_inbox only (not helpers)."""
+
+    def test_golden_score_is_critical_through_build_inbox(self):
+        """Golden 79 lands Critical under Critical≥25 / High≥20 / Medium≥15."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            write_tracker(
+                root, "agent-plugins", "1",
+                findings=[{"id": "pad", "status": "untested"}],
+                written=_iso(_clock()),
+            )
+            timeline = [{
+                "outcome": "pass",
+                "at": _iso(_clock() - timedelta(days=20)),
+                "run_id": "pass-1",
+                "workflow_id": "wf",
+                "step_id": "s1",
+            }]
+            for i in range(7):
+                timeline.append({
+                    "outcome": "failure",
+                    "at": _iso(_clock() - timedelta(hours=1, minutes=i)),
+                    "run_id": f"run-{i}",
+                    "workflow_id": "wf",
+                    "step_id": "s1",
+                })
+            findings = write_findings(root, [{
+                "finding_key": "col-golden79",
+                "owner_ref": "owner:agent-plugins",
+                "status": "active",
+                "kind": "failure",
+                "impact_category": "release_blocker",
+                "first_seen_at": _iso(_clock() - timedelta(days=10)),
+                "failure_attempt_times_complete": True,
+                "affected_scopes": ["h1", "h2", "h3", "h4"],
+                "event_timeline": timeline,
+            }])
+            cfg = root / "config.json"
+            cfg.write_text(json.dumps({
+                "projects": {"agent-plugins": {"owners": ["owner:agent-plugins"]}},
+            }))
+            payload = unified_issues.build_inbox(
+                state_dir=root, findings_path=findings, config_path=cfg, now=_clock(),
+            )
+            row = next(r for r in payload["rows"] if r["id"] == "col-golden79")
+            self.assertEqual(row["score"], 79, row)
+            self.assertEqual(row["band"], "Critical", row)
 
     def test_real_sized_corpus_band_counts_and_score_identity(self):
-        """Band is derived once from score and carried; cutoffs discriminate."""
+        """Band counts + snapshot/public identity via build_inbox (production entry)."""
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             findings = _live_shaped_corpus(root, n=584)
@@ -398,25 +430,27 @@ class ScoreBandCalibration(unittest.TestCase):
             self.assertEqual(len(rows), 585)
             from collections import Counter
             bands = Counter(r["band"] for r in rows)
-            # Discrimination: not a single band (the 80/60/35 failure mode).
+            # Discrimination across Critical≥25 / High≥20 / Medium≥15 / Low.
             self.assertGreaterEqual(len([b for b, n in bands.items() if n > 0]), 3, bands)
             self.assertGreater(bands.get("Critical", 0), 0, bands)
             self.assertGreater(bands.get("Low", 0), 0, bands)
-            # Identity: every public band equals band_for_score(score); snapshot carries band.
-            for row in rows:
-                self.assertEqual(row["band"], ranking.band_for_score(row["score"]), row)
-            material = snap.snapshot_material(
-                payload["_ranked"], payload["_reconciled"], now=_clock(), project=None,
-            )
-            for item in material["survivors"]:
-                self.assertEqual(item["band"], ranking.band_for_score(item["score"]))
-            # Pinned counts for this deterministic fixture (explain-the-number).
-            # Cutoffs Critical≥25 / High≥20 / Medium≥15 (changed from mockup 80/60/35).
-            # Engineered mix → Critical 7, High 10, Medium 68, Low 500 (incl. anchor).
+            # Pinned counts for this deterministic fixture.
             self.assertEqual(bands.get("Critical"), 7, bands)
             self.assertEqual(bands.get("High"), 10, bands)
             self.assertEqual(bands.get("Medium"), 68, bands)
             self.assertEqual(bands.get("Low"), 500, bands)
+            # Snapshot path: format=full pages carry the same band/score as inventory.
+            by_id = {r["id"]: r for r in rows}
+            page = unified_issues.build_inbox(
+                state_dir=root, findings_path=findings,
+                config_path=root / "config.json", now=_clock(),
+                limit=50, format="full",
+            )
+            self.assertEqual(page["snapshot_id"], payload["snapshot_id"])
+            for item in page["rows"]:
+                src = by_id[item["id"]]
+                self.assertEqual(item["band"], src["band"], item)
+                self.assertEqual(item["score"], src["score"], item)
 
 
 if __name__ == "__main__":

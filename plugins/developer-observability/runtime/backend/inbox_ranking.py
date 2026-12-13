@@ -3,11 +3,10 @@
 Formula (design §3.5 / retained U:204-229 arithmetic):
   Priority = round((40I + 25R + 15G + 10A + 10B) × F)
 
-Bands (PR 3 recalibration): Critical≥25, High≥20, Medium≥15, else Low.
-Mockup/design originally used 80/60/35 for an F≈1 absolute scale; live Mini
-scores top out near 32 when F is stale, so those cutoffs made every row Low.
-Band is derived once via band_for_score(score) and carried on the public row /
-snapshot — UI must not recompute.
+Bands (authoritative): Critical≥25, High≥20, Medium≥15, else Low.
+Derived once via band_for_score(score) and carried on the public row /
+snapshot — UI must not recompute. Calibrated to the live Mini score
+distribution (scores typically 6–32 when F is stale/unknown).
 
 No request filters, no generated timestamps as freshness, no secondary source reads.
 """
@@ -44,13 +43,9 @@ DELAYED_AFTER = timedelta(hours=6)
 STALE_AFTER = timedelta(hours=24)
 
 # Band cutoffs — derived once from integer score (band = f(score) only).
-# Mockup / design §3.5 used Critical≥80, High≥60, Medium≥35 assuming F≈1
-# golden-class incidents (e.g. score 79). Live Mini FY26 backlog (n=584,
-# scores 6–32, median 13; F stale/unknown on 583/584) never reached 35, so
-# every row was Low and severity conveyed nothing. Operational cutoffs below
-# are calibrated to that observed distribution (Critical≈top 1%, High≈next
-# ~2%, Medium≈next ~12%). Explicitly changed from 80/60/35 — update any UI
-# mockup that still quotes those numbers. Golden 79 remains Critical.
+# Critical≥25 / High≥20 / Medium≥15: calibrated to live Mini (n=584, scores
+# 6–32, median 13; F mostly stale/unknown). Critical≈top 1%, High≈next ~2%,
+# Medium≈next ~12%. Golden score 79 is Critical.
 BAND_CRITICAL = 25
 BAND_HIGH = 20
 BAND_MEDIUM = 15

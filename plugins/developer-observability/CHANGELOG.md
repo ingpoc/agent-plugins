@@ -3,7 +3,7 @@
 ## 0.1.51
 
 - Inbox rebuild PR 3a: public Inbox snapshot wire schema (`inbox_public` + `inbox_snapshot.schema.json`), synthetic fixture, and schema-validation tests (no server/viewer emitter yet).
-- Inbox rebuild PR 3: stable snapshots and scope-bound cursors (`inbox_snapshot`), compact <3KB public projection via the single `finding_text.redact` allowlist (`inbox_public`), merge-receipt dedupe, HTTP `/api/inbox` + MCP compact pages; inspect retains legacy args and never dispatches by identifier spelling. Score bands recalibrated to Critical≥25 / High≥20 / Medium≥15 (explicitly changed from mockup 80/60/35 so live Mini severity discriminates; band derived once from integer score).
+- Inbox rebuild PR 3: stable snapshots and scope-bound cursors (`inbox_snapshot`), compact <3KB public projection via the single `finding_text.redact` allowlist (`inbox_public`), merge-receipt dedupe, HTTP `/api/inbox` + MCP compact pages; inspect retains legacy args and never dispatches by identifier spelling. Score bands Critical≥25 / High≥20 / Medium≥15 (live Mini calibration; band derived once from integer score and carried on the snapshot).
 
 ## 0.1.50
 

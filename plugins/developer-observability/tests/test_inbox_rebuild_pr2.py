@@ -237,7 +237,7 @@ class GoldenAndRanking(unittest.TestCase):
             )
             row = next(r for r in payload["rows"] if r["id"] == "col-golden79")
             self.assertEqual(row["score"], 79, row)
-            # PR 3 cutoffs: Critical≥25 (was High under mockup ≥60/<80)
+            # Critical≥25 / High≥20 / Medium≥15 → golden 79 is Critical
             self.assertEqual(row["band"], "Critical")
 
 
