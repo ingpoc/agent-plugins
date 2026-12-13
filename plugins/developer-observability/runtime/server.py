@@ -315,8 +315,25 @@ def observability_storage(dry_run: bool = True) -> CallToolResult:
 @track
 def observability_inspect_issue(project_id: str, issue_id: str, cursor: str | None = None, limit: int = 10,
                                 include_diagnostics: bool = False, version: str | None = None,
-                                attribution: str | None = None, include_coverage: bool = False) -> CallToolResult:
-    """Inspect one evidence page for a listed issue (limit 1–10; only that page's timeline is returned). Diagnostics are credential-redacted and off by default; never reads arbitrary logs."""
+                                attribution: str | None = None, include_coverage: bool = False,
+                                inbox: bool = False) -> CallToolResult:
+    """Inspect one evidence page for a listed issue (limit 1–10; only that page's timeline is returned). Diagnostics are credential-redacted and off by default; never reads arbitrary logs. Namespaced Inbox ids (project:ID / col-… / sto-…) route to the Inbox evidence panel when inbox=true or the id is namespaced."""
+    token = str(issue_id or "")
+    use_inbox = bool(inbox) or (":" in token) or token.startswith(("col-", "sto-", "id-"))
+    if use_inbox:
+        from backend import unified_issues
+        try:
+            payload = unified_issues.inbox_evidence(token, project=project_id or "all")
+        except Exception as error:
+            from backend.unified_issues import ERROR_ALLOWLIST
+            code = str(error).split(":", 1)[0]
+            if code not in ERROR_ALLOWLIST:
+                code = "inbox_unavailable"
+            err = {"error": code, "kind": "inbox_evidence"}
+            return CallToolResult(isError=True, content=[TextContent(type="text", text=json.dumps(err))],
+                                  structuredContent=err)
+        return CallToolResult(content=[TextContent(type="text", text=json.dumps(payload, separators=(",", ":")))],
+                              structuredContent=payload)
     return invoke('inspect', project_id, issue_id, cursor, limit, include_diagnostics, version, attribution, include_coverage)
 
 

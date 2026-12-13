@@ -596,18 +596,32 @@ def _pr_key(value):
 
 
 def _issue_authority_key(issue):
-    """Latest authoritative rollover wins: unresolved live list beats older resolved numeric PR."""
+    """Latest authoritative rollover wins by write chronology and tracker PR authority.
+
+    Unresolved state must NOT outrank a newer resolution (or vice versa). Both
+    directions: newer verified_fixed beats older in_progress; newer live bcl-r1
+    beats older resolved numeric; newer resolved numeric beats older live list.
+    """
     state = str(issue.get("state") or "").lower()
     resolved = state in {"resolved", "parked", "verified_fixed"}
-    # Prefer unresolved; then freshest observation; then non-zero (numeric) PR only as tie-break among equals
-    last = instant(issue.get("last_seen_at") or (issue.get("last_evidence") or {}).get("at")
-                   or (issue.get("first_seen") or {}).get("at"))
+    written = instant(
+        issue.get("tracker_written_at")
+        or issue.get("last_written_at")
+        or issue.get("written_at")
+    )
+    last = instant(
+        issue.get("last_seen_at")
+        or (issue.get("last_evidence") or {}).get("at")
+        or (issue.get("first_seen") or {}).get("at")
+    )
     stamp = last.timestamp() if last else 0.0
+    written_ts = written.timestamp() if written else stamp
     pr = str(issue.get("pr") or "")
-    live_list = 0 if pr.isdigit() and resolved else 1
-    # Non-numeric live lists (bcl-r1) outrank older resolved numeric PRs
-    non_numeric_live = 1 if (not pr.isdigit() and not resolved) else 0
-    return (0 if resolved else 1, non_numeric_live, live_list, stamp, _pr_key(pr))
+    pr_num = _pr_key(pr)
+    # Non-numeric live lists carry high list authority only when chronology ties
+    live_boost = 1 if (not pr.isdigit()) else 0
+    # Primary: write chronology, then numeric PR, then live-list boost, then observation
+    return (written_ts, pr_num, live_boost, stamp, 0 if resolved else 1)
 
 
 def _dedupe_latest_pr(issues):
@@ -959,24 +973,26 @@ def build_issues(project, pr="current", scope="now", from_time=None, to_time=Non
     current_project = _canon_proj(latest_path, latest, _cfg) if latest_path else project
 
     def _job_matches_tracker(job, tracker_pr, tracker_path=None):
+        """Exact canonical ownership only — no substring project names, no contradictory ownership."""
         owning = job.get("_owning_project") or job.get("project") or job.get("project_id")
         wanted = tracker_projects.get(str(tracker_pr)) or current_project
-        if owning and wanted and str(owning) != str(wanted):
-            # Also accept folder/repo suffix match
-            repo = str(job.get("repo") or "")
-            if wanted not in repo and not repo.endswith(f"--{wanted}") and Path(repo).name != wanted:
-                return False
-        elif owning and wanted and str(owning) == str(wanted):
-            return True
-        elif owning and wanted:
+        if owning and wanted:
+            return str(owning) == str(wanted)
+        if owning and not wanted:
             return False
-        # No owning annotation: fall back to repo path heuristics only within this project's trackers
-        repo = str(job.get("repo") or "")
-        if wanted and repo and wanted not in repo and Path(repo).name != wanted and not repo.endswith(f"--{wanted}"):
-            # If another known project owns this repo, reject
-            for other in set(tracker_projects.values()):
-                if other != wanted and (other in repo or Path(repo).name == other):
-                    return False
+        if wanted and not owning:
+            # No owning annotation: accept only exact repo folder / exact stem match
+            repo = str(job.get("repo") or "")
+            if not repo:
+                return False
+            name = Path(repo.rstrip("/")).name
+            if name == wanted or repo.endswith(f"--{wanted}"):
+                # Reject if another known project owns this name exactly
+                for other in set(tracker_projects.values()):
+                    if other and other != wanted and name == other:
+                        return False
+                return True
+            return False
         return True
 
     prior_findings = {}

@@ -219,15 +219,30 @@ def _tracker_id(value):
     return _pr_number(text)
 
 
+def _is_sync_cache_path(path):
+    """BCL auxiliary sync cache under state/sync/ — not a project tracker."""
+    parts = {p.lower() for p in path.parts}
+    if "sync" in parts:
+        return True
+    if path.parent.name.lower() == "sync":
+        return True
+    return False
+
+
 def _is_tracker_path(path):
     if path.name in {"archive.json", "parked.json"} or path.name.startswith("."):
         return False
     if path.parent.name == "viewers" or path.name.endswith(".viewer.json"):
         return False
+    if _is_sync_cache_path(path):
+        return False
     return True
 
 
 def _is_tracker_document(data):
+    # BCL sync cache shape: {main_sha, pull_requests} — never a tracker
+    if isinstance(data, dict) and "main_sha" in data and "pull_requests" in data and "tracking" not in data:
+        return False
     return isinstance(data, dict) and (
         isinstance(data.get("tracking"), dict) or isinstance(data.get("findings"), list)
     )
@@ -249,7 +264,7 @@ def _slug_variants(value):
 
 
 def _tracker_aliases(path, data):
-    """Ownership aliases only — free-form titles must not cross-match other projects."""
+    """Ownership aliases only — free-form titles and list_id must not cross-match other projects."""
     tracking = data.get("tracking") if isinstance(data.get("tracking"), dict) else {}
     aliases = {path.parent.name, path.stem}
     if "--" in path.parent.name:
@@ -267,8 +282,7 @@ def _tracker_aliases(path, data):
         aliases.add(str(tracking["project_id"]))
     if tracking.get("project"):
         aliases.add(str(tracking["project"]))
-    if tracking.get("list_id"):
-        aliases.add(str(tracking["list_id"]))
+    # list_id is a list identifier (may collide with another project's name) — never an ownership alias
     return {alias for alias in aliases if alias}
 
 
@@ -302,13 +316,15 @@ def _configured_projects():
 
 
 def _project_matches(project, path, data, configured=None):
+    """Canonical ownership via exact aliases. list_id is not an ownership alias;
+    slug-variant equality is set intersection of full aliases — never substring
+    containment of one project name inside another (plugins vs agent-plugins)."""
     if not project or not isinstance(project, str):
         return False
-    wanted = _slug_variants(project)
     configured = _configured_projects() if configured is None else configured
+    wanted = _slug_variants(project)
     if project in configured:
         wanted |= _slug_variants(configured[project])
-    # A request for a repo slug should also match a configured alias, and vice versa.
     have = _alias_variants(path, data)
     for key, label in configured.items():
         config_variants = _slug_variants(key) | _slug_variants(label)

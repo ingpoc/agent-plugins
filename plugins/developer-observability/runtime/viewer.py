@@ -316,9 +316,27 @@ class ViewerHandler(BaseHTTPRequestHandler):
             except (ValueError, OSError) as error:
                 code = str(error).split(':', 1)[0]
                 from backend.unified_issues import ERROR_ALLOWLIST
-                if code not in ERROR_ALLOWLIST and not str(code).startswith('invalid_'):
+                # Exact membership only — never leak opaque/token prefixes via invalid_<token>
+                if code not in ERROR_ALLOWLIST:
                     code = 'inbox_unavailable'
-                status = 400 if str(code).startswith('invalid_') else 500
+                status = 400 if code in {'invalid_cursor', 'invalid_project'} else 500
+                self._send(json.dumps({"error": code}), "application/json; charset=utf-8", status)
+            return
+        if path == "/api/inbox/evidence" or (path.startswith("/api/issues/") and (parse_qs(request.query, keep_blank_values=False).get("inbox") or [""])[0] in {"1", "true"}):
+            query = parse_qs(request.query, keep_blank_values=False)
+            issue_id = unquote(path[len("/api/issues/"):]) if path.startswith("/api/issues/") else (query.get("issue") or [""])[0]
+            try:
+                if str(ROOT / "runtime") not in __import__("sys").path:
+                    __import__("sys").path.insert(0, str(ROOT / "runtime"))
+                from backend import unified_issues
+                payload = unified_issues.inbox_evidence(issue_id, project=(query.get("project") or ["all"])[0])
+                self._send(json.dumps(payload), "application/json; charset=utf-8")
+            except (ValueError, OSError) as error:
+                from backend.unified_issues import ERROR_ALLOWLIST
+                code = str(error).split(':', 1)[0]
+                if code not in ERROR_ALLOWLIST:
+                    code = 'inbox_unavailable'
+                status = 404 if code in {'issue_not_found', 'invalid_issue'} else 400
                 self._send(json.dumps({"error": code}), "application/json; charset=utf-8", status)
             return
         if path == "/api/issues" or path.startswith("/api/issues/"):
@@ -327,11 +345,31 @@ class ViewerHandler(BaseHTTPRequestHandler):
                 # One issue with its full trail and per-job usage, same scope rules as the list.
                 query["issue"] = [unquote(path[len("/api/issues/"):])]
             try:
+                # Namespaced Inbox ids (project:ID or col-/sto-) route to inbox evidence
+                issue_token = (query.get("issue") or [""])[0]
+                if issue_token and (":" in issue_token or issue_token.startswith(("col-", "sto-", "id-"))):
+                    if str(ROOT / "runtime") not in __import__("sys").path:
+                        __import__("sys").path.insert(0, str(ROOT / "runtime"))
+                    from backend import unified_issues
+                    payload = unified_issues.inbox_evidence(
+                        issue_token, project=(query.get("project") or ["all"])[0],
+                    )
+                    self._send(json.dumps(payload), "application/json; charset=utf-8")
+                    return
                 payload = issues_payload(query)
                 self._send(json.dumps(payload), "application/json; charset=utf-8")
             except (ValueError, OSError) as error:
+                from backend.unified_issues import ERROR_ALLOWLIST
                 code = str(error).split(':', 1)[0]
-                status = 400 if code.startswith('invalid_') else 404
+                if code not in ERROR_ALLOWLIST and code not in {
+                    'invalid_scope', 'invalid_state', 'invalid_time_window', 'invalid_run',
+                    'invalid_issue', 'invalid_include', 'tracker_unavailable', 'unknown_project',
+                }:
+                    code = 'backend_unavailable'
+                status = 400 if code.startswith('invalid_') and code in {
+                    'invalid_scope', 'invalid_state', 'invalid_time_window', 'invalid_run',
+                    'invalid_issue', 'invalid_include',
+                } else 404
                 self._send(json.dumps({"error": code}), "application/json; charset=utf-8", status)
             return
         if path in ("/", "/dashboard"):

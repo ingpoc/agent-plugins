@@ -21,13 +21,16 @@ STALE_AFTER = timedelta(hours=24)
 DELAYED_AFTER = timedelta(hours=6)
 COMPACT_BUDGET = 2999  # strictly < 3000 UTF-8 bytes on final serialization
 FAIL_KINDS = frozenset({"fail", "review_failed", "owner_rejected", "blocked"})
+_FAIL_OUTCOMES = frozenset({"fail", "error", "failed", "tool_error", "failure"})
+_PASS_OUTCOMES = frozenset({"recovered", "ok", "pass", "success"})
 # Explicit policy: e2e scratch trackers are not production Inbox inventory.
 SCRATCH_PROJECTS = frozenset({"bcl-e2e-scratch"})
 SCRATCH_REASON = "scratch_project_excluded_by_policy"
 ERROR_ALLOWLIST = frozenset({
     "tracker_unavailable", "findings_missing", "findings_unreadable",
     "invalid_project", "inbox_unavailable", "backend_unavailable",
-    "snapshot_changed", "invalid_cursor",
+    "snapshot_changed", "invalid_cursor", "compact_overflow",
+    "missing_state", "findings_invalid", "issue_not_found", "invalid_issue",
 })
 
 I_CRITICAL_WORKFLOW = 1.0
@@ -45,6 +48,8 @@ F_UNKNOWN = 0.4
 # Production collector keys are hex; storage keys use sto-…; both are mergeable.
 COLLECTOR_KEY_RE = re.compile(r"\b((?:col|sto)-[a-f0-9]{8,})\b", re.I)
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$")
+# Standalone secret-shaped tokens must never survive as public ids
+UNSAFE_ID_RE = re.compile(r"(?i)(?:^|[^A-Za-z0-9])(sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})")
 
 
 def _now():
@@ -106,28 +111,56 @@ def derive_project(finding: dict) -> str:
 
 
 def impact_I(record: dict) -> tuple[float, str]:
-    """Declared impact / verified operational evidence. No blocked→0.6 override."""
+    """Map explicit categories first; free-text alone does not justify high impact."""
     kind = str(record.get("kind") or "").lower()
     severity = str(record.get("severity") or record.get("status_raw") or "").lower()
     title = str(record.get("title") or record.get("headline") or "").lower()
-    impact_text = str(record.get("impact") or "").lower()
-    declared = str(record.get("declared_impact") or "").lower()
-    blob = f"{severity} {title} {impact_text} {declared}"
-    if "critical" in blob and ("workflow" in blob or "outage" in blob or "cannot" in blob):
-        return I_CRITICAL_WORKFLOW, "critical_workflow_failure"
-    if any(tok in blob for tok in ("release", "blocker", "merge gate", "ci red")):
-        return I_RELEASE_BLOCKER, "release_blocker"
-    if kind in {"storage"} or ("gib" in title and "warn" in title) or ("over" in title and "gib" in title):
+    impact_text = str(record.get("impact") or "").strip()
+    declared = str(record.get("declared_impact") or "").strip()
+    category = str(
+        record.get("impact_category")
+        or record.get("declared_impact_category")
+        or ""
+    ).strip().lower()
+    # Explicit category / enum first (BCL declared impact category, collector kind)
+    explicit = category or declared.lower() or impact_text.lower()
+    explicit_map = {
+        "critical_workflow_failure": (I_CRITICAL_WORKFLOW, "critical_workflow_failure"),
+        "critical_workflow": (I_CRITICAL_WORKFLOW, "critical_workflow_failure"),
+        "release_blocker": (I_RELEASE_BLOCKER, "release_blocker"),
+        "functional_failure": (I_FUNCTIONAL, "functional_failure"),
+        "measurable_degradation": (I_DEGRADATION, "measurable_degradation"),
+        "inconvenience": (I_INCONVENIENCE, "inconvenience"),
+        "unknown_impact": (I_UNKNOWN, "unknown_impact"),
+        "unknown": (I_UNKNOWN, "unknown_impact"),
+    }
+    if explicit in explicit_map:
+        return explicit_map[explicit]
+    if kind in {"storage"}:
         return I_DEGRADATION, "measurable_degradation"
-    if kind in {"failure"} or severity in {"failing", "failed", "regressed"}:
+    if kind in {"failure"}:
         return I_FUNCTIONAL, "functional_failure"
     if kind in {"latency_hotspot", "turn_latency", "redundancy"}:
         return I_DEGRADATION, "measurable_degradation"
     if kind in {"island_layout"}:
         return I_INCONVENIENCE, "inconvenience"
-    if severity in {"blocked", "untested", "in_progress"}:
-        # Unknown impact unless other evidence; unknown = 0.4 with label
+    # Corroborated operational failure only — not free-text "release notes contain a typo"
+    error_class = str(record.get("error_class") or "").lower()
+    evidence = record.get("latest_evidence") if isinstance(record.get("latest_evidence"), dict) else {}
+    corroborated = bool(evidence.get("outcome") in _FAIL_OUTCOMES or error_class in _FAIL_OUTCOMES)
+    blob = f"{severity} {title}".lower()
+    if corroborated and "critical" in blob and ("workflow" in blob or "outage" in blob):
+        return I_CRITICAL_WORKFLOW, "critical_workflow_failure"
+    if corroborated and any(tok in blob for tok in ("release blocker", "merge gate", "ci red")):
+        return I_RELEASE_BLOCKER, "release_blocker"
+    if severity in {"failing", "failed", "regressed"} and (corroborated or kind == "tracker"):
+        # Tracker severity alone is not impact; need declared category or evidence
+        if impact_text.lower() in explicit_map:
+            return explicit_map[impact_text.lower()]
         return I_UNKNOWN, "unknown_impact"
+    if severity in {"blocked", "untested", "in_progress"}:
+        return I_UNKNOWN, "unknown_impact"
+    # Free text alone → uncertain
     return I_UNKNOWN, "unknown_impact"
 
 
@@ -221,10 +254,6 @@ def golden_score_example() -> dict:
     )
 
 
-_FAIL_OUTCOMES = frozenset({"fail", "error", "failed", "tool_error", "failure"})
-_PASS_OUTCOMES = frozenset({"recovered", "ok", "pass", "success"})
-
-
 def _execution_ref(row: dict) -> str | None:
     """Stable identity for one failed execution; prefer run_id / event_id / job|check ref."""
     for key in ("run_id", "event_id", "execution_id"):
@@ -238,26 +267,8 @@ def _execution_ref(row: dict) -> str | None:
 
 
 def _collector_failed_30d(finding: dict, now) -> tuple[int | None, str]:
-    """Distinct failed executions in 30 days from attempt times / timeline; else unknown."""
+    """Distinct failed executions in 30 days; prefer execution identity over timestamp."""
     window = now - timedelta(days=30)
-    times = finding.get("failure_attempt_times")
-    complete = finding.get("failure_attempt_times_complete")
-    if isinstance(times, list) and times:
-        # Deduplicate identical timestamps that mirror one execution
-        seen = set()
-        in_window = []
-        for t in times:
-            at = _parse(t)
-            if at is None or at < window:
-                continue
-            key = at.isoformat()
-            if key in seen:
-                continue
-            seen.add(key)
-            in_window.append(at)
-        if complete is False and not in_window:
-            return None, "unknown"
-        return len(in_window), "observed"
     timeline = finding.get("event_timeline")
     if isinstance(timeline, list) and timeline:
         ids = set()
@@ -266,18 +277,53 @@ def _collector_failed_30d(finding: dict, now) -> tuple[int | None, str]:
                 continue
             if str(row.get("outcome") or "").lower() not in _FAIL_OUTCOMES:
                 continue
-            at = _parse(row.get("event_at") or row.get("at"))
-            if at is None or at < window:
+            # Storage threshold observations are not failed executions
+            if str(row.get("kind") or row.get("source") or "").lower() in {"storage_threshold", "threshold"}:
                 continue
-            ref = _execution_ref(row) or f"at:{at.isoformat()}"
-            ids.add(ref)
+            at = _parse(row.get("event_at") or row.get("at"))
+            if at is not None and at < window:
+                continue
+            ref = _execution_ref(row)
+            if ref is None:
+                safe = row.get("safe_evidence") if isinstance(row.get("safe_evidence"), dict) else {}
+                run_ref = safe.get("run_ref") or row.get("run_ref")
+                if run_ref:
+                    ref = f"run_ref:{run_ref}"
+            if ref is None and at is not None:
+                # Same timestamp alone can mirror one execution — collapse
+                ref = f"at:{at.isoformat()}"
+            if ref:
+                ids.add(ref)
         if ids:
             return len(ids), "observed"
+        return None, "unknown"
+    times = finding.get("failure_attempt_times")
+    complete = finding.get("failure_attempt_times_complete")
+    refs = finding.get("failure_attempt_refs")
+    if isinstance(refs, list) and refs:
+        ids = {str(r) for r in refs if r}
+        if ids:
+            return len(ids), "observed"
+    if isinstance(times, list) and times:
+        # Prefer paired execution refs when present; else collapse mirrored timestamps
+        seen = set()
+        for i, t in enumerate(times):
+            at = _parse(t)
+            if at is None or at < window:
+                continue
+            if isinstance(refs, list) and i < len(refs) and refs[i]:
+                seen.add(str(refs[i]))
+            else:
+                seen.add(at.isoformat())
+        if complete is False and not seen:
+            return None, "unknown"
+        return len(seen), "observed"
+    # attempts alone without dated distinct executions → unknown
     return None, "unknown"
 
 
 def _bcl_failed_30d(issue: dict, now) -> tuple[int | None, str]:
-    """Distinct failed job:/check: executions in 30 days; owner_rejected alone is not a fail run."""
+    """Distinct failed job:/check: executions in 30 days; prefer run_id / check_id identity."""
     window = now - timedelta(days=30)
     ids = set()
     for event in issue.get("events") or []:
@@ -291,16 +337,23 @@ def _bcl_failed_30d(issue: dict, now) -> tuple[int | None, str]:
             continue
         ref = _execution_ref(event)
         if ref is None:
+            for key in ("run_id", "check_id", "id"):
+                if event.get(key):
+                    ref = f"{key}:{event[key]}"
+                    break
+        if ref is None:
             # owner_rejected / blocked without an execution ref does not count as a run
             if kind in {"owner_rejected", "blocked"}:
                 continue
-            ref = f"{kind}:{at.isoformat()}"
+            # first-seen-only history without execution identity stays unknown contributor
+            continue
+        # Normalize check:current:OBS-02 collapse: keep check_id + run when both present
+        if ref.startswith("check:") and event.get("run_id"):
+            ref = f"run_id:{event['run_id']}|{ref}"
         ids.add(ref)
     if ids:
         return len(ids), "observed"
-    dated = any(_parse(e.get("at")) for e in (issue.get("events") or []) if isinstance(e, dict))
-    if dated:
-        return 0, "observed"
+    # First-seen / admin dates alone must not become observed-zero recurrence
     return None, "unknown"
 
 
@@ -364,10 +417,9 @@ def _comparable_regression(finding: dict) -> bool | None:
         return False
     if status == "stale":
         return False
-    if not isinstance(recoveries, int) or recoveries <= 0:
-        return None
     timeline = finding.get("event_timeline")
     if not isinstance(timeline, list) or not timeline:
+        # Declared regressed / recovery count without ordered evidence stays unknown
         return None
     ordered = sorted(
         (row for row in timeline if isinstance(row, dict)),
@@ -382,28 +434,68 @@ def _comparable_regression(finding: dict) -> bool | None:
             saw_recovery = True
             recovery_scope = scope
         elif saw_recovery and outcome in _FAIL_OUTCOMES:
-            if recovery_scope is None or scope is None or scope == recovery_scope:
+            # Require affirmative comparable scope — missing scope is not comparable
+            if recovery_scope is not None and scope is not None and scope == recovery_scope:
                 return True
+            if recovery_scope is not None and scope is not None and scope != recovery_scope:
+                continue
+            # Both scopes missing → not comparable
+            continue
+    if status == "regressed" and isinstance(recoveries, int) and recoveries > 0 and not saw_recovery:
+        return None
+    return None
+
+
+def _breadth_pairs(record: dict) -> set[tuple[str, str]] | None:
+    """Distinct evidenced (project, harness) pairs. Never invent a project-only pair."""
+    pairs: set[tuple[str, str]] = set()
+    scopes = record.get("affected_scopes") or record.get("breadth_scopes")
+    if isinstance(scopes, list):
+        for item in scopes:
+            if isinstance(item, dict):
+                project = str(item.get("project") or item.get("project_id") or "").strip()
+                harness = str(item.get("harness") or item.get("runtime") or "").strip()
+                if project and harness:
+                    pairs.add((project, harness))
+            elif isinstance(item, (list, tuple)) and len(item) >= 2:
+                project, harness = str(item[0]).strip(), str(item[1]).strip()
+                if project and harness:
+                    pairs.add((project, harness))
+            # bare string scopes are not (project, harness) pairs
+    matrix = record.get("harness_matrix")
+    if isinstance(matrix, list):
+        for item in matrix:
+            if isinstance(item, dict):
+                project = str(item.get("project") or record.get("project_id") or "").strip()
+                harness = str(item.get("harness") or item.get("name") or item.get("id") or "").strip()
+                if project and harness:
+                    pairs.add((project, harness))
+            elif isinstance(item, str) and item.strip() and record.get("project_id"):
+                pairs.add((str(record["project_id"]), item.strip()))
+    if isinstance(matrix, dict):
+        for harness, meta in matrix.items():
+            if harness in {"combos", "count"}:
+                continue
+            project = str(record.get("project_id") or "").strip()
+            if isinstance(meta, dict):
+                project = str(meta.get("project") or project).strip()
+            if project and harness:
+                pairs.add((project, str(harness)))
+    if pairs:
+        return pairs
+    # Explicit validated combo count only when pairs themselves are absent
+    combos = record.get("breadth_combos") or record.get("affected_combo_count")
+    if isinstance(combos, int) and combos > 0:
+        return {("__explicit__", str(i)) for i in range(combos)}
     return None
 
 
 def _breadth_combos(record: dict) -> int | None:
-    """Derive breadth from supported evidence only; otherwise unknown."""
-    scopes = record.get("affected_scopes") or record.get("breadth_scopes")
-    if isinstance(scopes, list) and scopes:
-        return len({str(s) for s in scopes if s})
-    combos = record.get("breadth_combos") or record.get("affected_combo_count")
-    if isinstance(combos, int) and combos >= 0:
-        return combos
-    harness = record.get("harness_matrix")
-    if isinstance(harness, list) and harness:
-        return len(harness)
-    if isinstance(harness, dict) and harness.get("combos") is not None:
-        try:
-            return int(harness["combos"])
-        except (TypeError, ValueError):
-            pass
-    return None
+    """Derive breadth from evidenced (project, harness) pairs only; otherwise unknown."""
+    pairs = _breadth_pairs(record)
+    if pairs is None:
+        return None
+    return len(pairs)
 
 
 def _confirmed_critical(*, i_label: str, freshness: str, triage: str, status: str) -> bool:
@@ -419,9 +511,30 @@ def _confirmed_critical(*, i_label: str, freshness: str, triage: str, status: st
 
 def _safe_issue_id(value: str, *, fallback_parts) -> str:
     text = str(value or "").strip()
-    if text and SAFE_ID_RE.match(text) and not text.startswith(("/", "~")):
+    if not text or text.startswith(("/", "~")) or UNSAFE_ID_RE.search(text):
+        return "id-" + _sha(fallback_parts)
+    if text.startswith("sk-") or "sk-" in text.split(":")[-1]:
+        return "id-" + _sha(fallback_parts)
+    if SAFE_ID_RE.match(text):
         return text
     return "id-" + _sha(fallback_parts)
+
+
+def _normalize_verification_evidence(rows) -> list:
+    """Retain only allowlisted verification fields — never observed blobs or paths."""
+    out = []
+    if not isinstance(rows, list):
+        return out
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        item = {}
+        for key in ("timestamp", "at", "check_id", "id", "run_id", "outcome", "verdict", "status"):
+            if row.get(key) is not None and key != "observed":
+                item[key] = row[key]
+        if item.get("timestamp") or item.get("at"):
+            out.append(item)
+    return out
 
 
 def _latest_support_ts(row: dict):
@@ -456,10 +569,11 @@ def finding_to_record(finding: dict, *, generated_at=None, now=None) -> dict:
     is_regression = _comparable_regression(finding)
     first_dt = _first_seen_at(finding) or _parse(first)
     unresolved_days = None
-    if status == "active" and first_dt is not None:
+    # Score unresolved stale findings for age too — only resolved/recovered drop age
+    if status not in {"recovered", "resolved"} and first_dt is not None:
         unresolved_days = _age_days(first_dt, now)
     source_age = None
-    last_dt = _parse(last)
+    last_dt = _parse(last) or _observation_at(finding)
     if last_dt is not None:
         source_age = now - last_dt
     I, i_label = impact_I({**finding, "title": finding.get("headline"), "kind": finding.get("kind")})
@@ -468,14 +582,12 @@ def finding_to_record(finding: dict, *, generated_at=None, now=None) -> dict:
         r_lab = "unknown"
     G, g_lab = regression_G(is_regression)
     A, a_lab = age_A(unresolved_days)
-    scopes = [project]
-    for key in ("affected_scopes", "breadth_scopes"):
-        extra = finding.get(key)
-        if isinstance(extra, list):
-            scopes.extend(str(s) for s in extra if s)
     breadth_record = {
         **finding,
-        "affected_scopes": list(dict.fromkeys(scopes)) if len(scopes) > 1 else None,
+        "project_id": project,
+        "affected_scopes": finding.get("affected_scopes") or finding.get("breadth_scopes"),
+        "harness_matrix": finding.get("harness_matrix"),
+        "breadth_combos": finding.get("breadth_combos"),
     }
     B, b_lab = breadth_B(_breadth_combos(breadth_record))
     F, f_lab = freshness_F([source_age], now=now)
@@ -515,7 +627,7 @@ def finding_to_record(finding: dict, *, generated_at=None, now=None) -> dict:
         "first_seen": first,
         "last_seen": last,
         "failed_runs_30d": failed,
-        "affected_scopes": list(dict.fromkeys(scopes)),
+        "affected_scopes": breadth_record.get("affected_scopes") or [project_id],
         "regression_of": None,
         "score": ranking["score"],
         "score_components": {
@@ -535,30 +647,44 @@ def finding_to_record(finding: dict, *, generated_at=None, now=None) -> dict:
         "source_family": "collector",
         "default_view": triage == "triage",
         "latest_observation": last or generated_at,
+        "events": [
+            {"kind": str(row.get("outcome") or row.get("kind") or ""),
+             "at": row.get("event_at") or row.get("at"),
+             "ref": _execution_ref(row)}
+            for row in (finding.get("event_timeline") or [])
+            if isinstance(row, dict)
+        ],
         "confirmed_critical": confirmed_critical,
         "next_action": "inspect" if triage == "triage" else ("recheck" if triage == "needs_recheck" else "none"),
     }
 
 
 def _bcl_regression(issue: dict, state: str) -> bool | None:
-    """Regression only with comparable-scope recovery proof, not owner_rejected alone."""
+    """Regression only with comparable-scope recovery then failure; ordered affirmative proof."""
     if state == "resolved":
         return False
-    if state == "regressed":
-        events = [e for e in (issue.get("events") or []) if isinstance(e, dict)]
-        ordered = sorted(
-            events,
-            key=lambda e: _parse(e.get("at")) or datetime.min.replace(tzinfo=timezone.utc),
-        )
-        saw_pass = False
-        for event in ordered:
-            kind = str(event.get("kind") or "")
-            if kind in {"pass", "resolved", "verified", "ok"}:
-                saw_pass = True
-            elif saw_pass and kind in FAIL_KINDS and _execution_ref(event):
+    events = [e for e in (issue.get("events") or []) if isinstance(e, dict)]
+    ordered = sorted(
+        events,
+        key=lambda e: _parse(e.get("at")) or datetime.min.replace(tzinfo=timezone.utc),
+    )
+    saw_pass = False
+    recovery_scope = None
+    for event in ordered:
+        kind = str(event.get("kind") or "")
+        scope = event.get("scope") or event.get("workflow_id") or event.get("step_id")
+        if kind in {"pass", "resolved", "verified", "ok"}:
+            saw_pass = True
+            recovery_scope = scope
+        elif saw_pass and kind in FAIL_KINDS and _execution_ref(event):
+            if recovery_scope is not None and scope is not None and scope == recovery_scope:
                 return True
-        # Declared regressed without comparable recovery proof stays unknown
-        return None if not saw_pass else True
+            if recovery_scope is None or scope is None:
+                continue
+    if state == "regressed":
+        # Declared regressed without comparable recovery→failure proof stays unknown
+        return None
+    # A pass alone (or failure-before-pass) is not regression
     return None
 
 
@@ -573,15 +699,11 @@ def bcl_to_record(issue: dict, *, now=None, project_id: str, collector_refs: lis
         first_at = first.get("at")
     else:
         first_at = first
-    # Preserve normalized verification evidence dates for freshness
-    verification_evidence = []
-    for key in ("verification_evidence",):
-        raw_list = issue.get(key)
-        if isinstance(raw_list, list):
-            verification_evidence.extend(row for row in raw_list if isinstance(row, dict))
+    # Preserve normalized verification evidence dates for freshness (no observed blobs)
+    verification_evidence = _normalize_verification_evidence(issue.get("verification_evidence"))
     raw = issue.get("raw") if isinstance(issue.get("raw"), dict) else {}
-    for row in raw.get("verification_evidence") or []:
-        if isinstance(row, dict) and row not in verification_evidence:
+    for row in _normalize_verification_evidence(raw.get("verification_evidence")):
+        if row not in verification_evidence:
             verification_evidence.append(row)
     issue_for_obs = {**issue, "verification_evidence": verification_evidence}
     obs_at = _observation_at(issue_for_obs)
@@ -605,8 +727,13 @@ def bcl_to_record(issue: dict, *, now=None, project_id: str, collector_refs: lis
     R, r_lab = recurrence_R(failed)
     G, g_lab = regression_G(is_regression)
     A, a_lab = age_A(unresolved_days)
-    B, b_lab = breadth_B(_breadth_combos({**issue, "affected_scopes": issue.get("affected_scopes") or [project_id]
-                                          if issue.get("breadth_combos") or issue.get("harness_matrix") else None}))
+    B, b_lab = breadth_B(_breadth_combos({
+        **issue,
+        "project_id": project_id,
+        "affected_scopes": issue.get("affected_scopes") or issue.get("breadth_scopes"),
+        "harness_matrix": issue.get("harness_matrix"),
+        "breadth_combos": issue.get("breadth_combos"),
+    }))
     F, f_lab = freshness_F([source_age], now=now)
     ranking = score_priority(I=I, R=R, G=G, A=A, B=B, F=F, i_label=i_label)
     if state == "parked":
@@ -676,24 +803,51 @@ def bcl_to_record(issue: dict, *, now=None, project_id: str, collector_refs: lis
 
 
 def load_findings_document(path: Path | None) -> tuple[dict, dict]:
-    """Return (doc, source_meta). Missing file is an explicit unavailable source."""
+    """Return (doc, source_meta). Missing/invalid shapes are explicit rejected sources."""
     meta = {"source": "findings.json", "path": str(path) if path else None}
     if path is None or not Path(path).is_file():
-        meta.update({"status": "missing", "input_count": 0, "error": "findings_missing"})
-        return {"findings": [], "generated_at": None, "coverage_gaps": [], "snapshot_id": None}, meta
+        meta.update({"status": "missing", "input_count": 0, "error": "findings_missing",
+                     "rejected_count": 0})
+        return {"findings": [], "generated_at": None, "coverage_gaps": [], "snapshot_id": None,
+                "_missing": True, "_status": "missing"}, meta
     try:
         data = json.loads(Path(path).read_text())
     except (OSError, json.JSONDecodeError) as err:
         meta.update({"status": "unavailable", "input_count": 0, "error": "findings_unreadable",
-                     "detail": type(err).__name__})
-        return {"findings": [], "generated_at": None, "coverage_gaps": [], "snapshot_id": None}, meta
+                     "detail": type(err).__name__, "rejected_count": 0})
+        return {"findings": [], "generated_at": None, "coverage_gaps": [], "snapshot_id": None,
+                "_status": "unavailable"}, meta
     if not isinstance(data, dict):
-        meta.update({"status": "unavailable", "input_count": 0, "error": "findings_unreadable"})
-        return {"findings": [], "generated_at": None, "coverage_gaps": [], "snapshot_id": None}, meta
-    findings = data.get("findings") if isinstance(data.get("findings"), list) else []
+        meta.update({"status": "unavailable", "input_count": 0, "error": "findings_invalid",
+                     "rejected_count": 1, "detail": "non_object_document"})
+        return {"findings": [], "generated_at": None, "coverage_gaps": [], "snapshot_id": None,
+                "_status": "unavailable"}, meta
+    raw_findings = data.get("findings")
+    if raw_findings is None:
+        # Missing findings key on an otherwise object document → invalid shape
+        meta.update({"status": "unavailable", "input_count": 0, "error": "findings_invalid",
+                     "rejected_count": 1, "detail": "missing_findings_key"})
+        return {**data, "findings": [], "_status": "unavailable"}, meta
+    if not isinstance(raw_findings, list):
+        meta.update({"status": "unavailable", "input_count": 0, "error": "findings_invalid",
+                     "rejected_count": 1, "detail": "findings_not_list"})
+        return {**data, "findings": [], "_status": "unavailable"}, meta
+    accepted = []
+    rejected = 0
+    for row in raw_findings:
+        if not isinstance(row, dict):
+            rejected += 1
+            continue
+        if not (row.get("finding_key") or row.get("id") or row.get("headline")):
+            rejected += 1
+            continue
+        accepted.append(row)
+    data = {**data, "findings": accepted, "_rejected_count": rejected}
     meta.update({
         "status": "ok",
-        "input_count": len(findings),
+        "input_count": len(accepted) + rejected,
+        "accepted_count": len(accepted),
+        "rejected_count": rejected,
         "revision": data.get("snapshot_id") or data.get("generated_at"),
         "as_of": data.get("generated_at"),
     })
@@ -763,13 +917,48 @@ def source_freshness(findings_doc: dict, bcl_sources: list, now=None) -> dict:
         "status": findings_status,
         "stale": findings_status == "stale",
     })
+    def _public_coverage_error(detail: dict, declared: str) -> str:
+        # Allowlisted short codes only — never raw paths or exception text
+        raw = str(detail.get("error") or declared or "unavailable")
+        code = raw.split(":", 1)[0].strip().lower()
+        allowed = {
+            "missing", "skipped", "unavailable", "error", "failed", "read_failed",
+            "io_error", "permission", "file_missing", "timeout", "stale",
+        }
+        return code if code in allowed else declared or "unavailable"
+
     seen_gap_sources = set()
+    coverage_map = findings_doc.get("coverage") if isinstance(findings_doc.get("coverage"), dict) else {}
     for gap in gaps:
         if not isinstance(gap, dict):
             continue
         name = gap.get("source")
         seen_gap_sources.add(name)
         detail = _coverage_detail_row(details, str(name or "")) or {}
+        declared = str(detail.get("status") or gap.get("status") or coverage_map.get(name) or "").lower()
+        # Explicit collection failures win over age classification
+        if declared in {"missing", "skipped"}:
+            sources.append({
+                "source": name,
+                "as_of": detail.get("last_event_at"),
+                "age_seconds": None,
+                "status": "missing",
+                "stale": True,
+                "error": _public_coverage_error(detail, declared),
+                "dropped_rows": detail.get("dropped_rows") or detail.get("skipped") or gap.get("dropped_rows"),
+            })
+            continue
+        if declared in {"unavailable", "error", "failed", "read_failed"} or detail.get("io_errors"):
+            sources.append({
+                "source": name,
+                "as_of": detail.get("last_event_at"),
+                "age_seconds": None,
+                "status": "unavailable",
+                "stale": True,
+                "error": _public_coverage_error(detail, declared or "io_error"),
+                "dropped_rows": detail.get("dropped_rows") or detail.get("skipped"),
+            })
+            continue
         age = _coverage_detail_age(details, str(name or ""), now)
         # Frozen gap.age_seconds is collection-time only — ignore when last_event_at exists
         if age is None and isinstance(gap.get("age_seconds"), (int, float)) and not detail.get("last_event_at"):
@@ -793,13 +982,13 @@ def source_freshness(findings_doc: dict, bcl_sources: list, now=None) -> dict:
             "stale": status == "stale",
             "stale_after_s": int(stale_after) if isinstance(stale_after, (int, float)) else int(STALE_AFTER.total_seconds()),
         })
-    # Details present without a gap row — preserve explicit collection failures
+    # Details / coverage map present without a gap row — normalize both branches together
     if isinstance(details, dict):
         for name, detail in details.items():
             if name in seen_gap_sources or not isinstance(detail, dict):
                 continue
-            declared = str(detail.get("status") or "").lower()
-            if declared in {"missing", "unavailable", "error", "failed", "read_failed", "skipped"}:
+            declared = str(detail.get("status") or coverage_map.get(name) or "").lower()
+            if declared in {"missing", "unavailable", "error", "failed", "read_failed", "skipped"} or detail.get("io_errors"):
                 status = "missing" if declared in {"missing", "skipped"} else "unavailable"
                 sources.append({
                     "source": name,
@@ -807,9 +996,35 @@ def source_freshness(findings_doc: dict, bcl_sources: list, now=None) -> dict:
                     "age_seconds": None,
                     "status": status,
                     "stale": True,
-                    "error": detail.get("error") or declared,
-                    "detail": detail.get("detail") or detail.get("reason"),
+                    "error": _public_coverage_error(detail, declared),
+                    "dropped_rows": detail.get("dropped_rows") or detail.get("skipped"),
                 })
+                seen_gap_sources.add(name)
+                continue
+    if isinstance(coverage_map, dict):
+        for name, declared in coverage_map.items():
+            if name in seen_gap_sources:
+                continue
+            declared = str(declared or "").lower()
+            if declared in {"missing", "skipped", "unavailable", "error", "failed", "stale"}:
+                status = "missing" if declared in {"missing", "skipped"} else (
+                    "unavailable" if declared in {"unavailable", "error", "failed"} else "stale"
+                )
+                sources.append({
+                    "source": name,
+                    "as_of": None,
+                    "age_seconds": None,
+                    "status": status,
+                    "stale": True,
+                    "error": declared,
+                })
+                seen_gap_sources.add(name)
+    if isinstance(details, dict):
+        for name, detail in details.items():
+            if name in seen_gap_sources or not isinstance(detail, dict):
+                continue
+            declared = str(detail.get("status") or "").lower()
+            if declared in {"missing", "unavailable", "error", "failed", "read_failed", "skipped"}:
                 continue
             age = _coverage_detail_age(details, str(name), now)
             stale_after = detail.get("stale_after_s")
@@ -937,16 +1152,26 @@ def discover_inbox_projects(state_dir=None) -> list[dict]:
 
 
 def _scan_unreadable_trackers(state_dir=None) -> list[dict]:
-    """Report tracker paths that exist but cannot be read as accounting gaps."""
+    """Report tracker paths that exist but cannot be read as accounting gaps.
+
+    Known BCL sync-cache directories are excluded (not reported as tracker_invalid).
+    Genuine malformed trackers under project folders are still reported.
+    """
     try:
-        from backend.round_view import _state_root, _is_tracker_path, _is_tracker_document
+        from backend.round_view import (
+            _state_root, _is_tracker_path, _is_tracker_document, _is_sync_cache_path,
+        )
     except ImportError:
-        from round_view import _state_root, _is_tracker_path, _is_tracker_document  # type: ignore
+        from round_view import (  # type: ignore
+            _state_root, _is_tracker_path, _is_tracker_document, _is_sync_cache_path,
+        )
     root = _state_root(state_dir)
     gaps = []
     if not root.exists():
         return gaps
     for path in sorted(root.glob("*/*.json")):
+        if _is_sync_cache_path(path):
+            continue
         if not _is_tracker_path(path):
             continue
         try:
@@ -1030,8 +1255,14 @@ def load_bcl_issues_safe(state_dir=None, projects=None):
                 if isinstance(raw.get("verification_evidence"), list):
                     row["verification_evidence"] = list(raw["verification_evidence"])
         as_of = max(mtimes).isoformat() if mtimes else None
-        # Revision includes issue id set so resolving an issue changes the snapshot
-        issue_sig = ",".join(sorted(f"{r.get('id')}:{r.get('state')}" for r in rows))
+        # Revision includes ranking-relevant fields so score-only edits change the snapshot
+        issue_sig = ",".join(
+            sorted(
+                f"{r.get('id')}:{r.get('state')}:{r.get('impact') or ''}:"
+                f"{(r.get('last_seen_at') or '')}:{(r.get('title') or '')[:40]}"
+                for r in rows
+            )
+        )
         revision = f"{project}:{_sha([issue_sig, as_of or 'none'])}"
         sources.append({
             "source": source_name,
@@ -1043,12 +1274,29 @@ def load_bcl_issues_safe(state_dir=None, projects=None):
         revisions.append(revision)
         for row in rows:
             bare = str(row.get("id") or "")
+            if not bare:
+                sources[-1]["rejected_count"] = int(sources[-1].get("rejected_count") or 0) + 1
+                # Counted in input; will be rejected at merge
             row = {
                 **row,
                 "_inbox_project": project,
                 "_collector_refs": collector_refs.get((project, bare), []),
             }
             issues.append(row)
+    # Explicit missing-state when no BCL root exists
+    try:
+        from backend.round_view import _state_root
+    except ImportError:
+        from round_view import _state_root  # type: ignore
+    root = _state_root(state_dir)
+    if not root.exists():
+        sources.append({
+            "source": "bcl:state",
+            "status": "missing",
+            "input_count": 0,
+            "error": "missing_state",
+            "detail": "bcl_state_directory_absent",
+        })
     return issues, sources, revisions
 
 
@@ -1092,19 +1340,22 @@ def merge_inbox(*, findings_doc: dict, bcl_issues: list, now=None,
 
     input_count = sum(input_by_source.values())
 
-    # Index collector records by finding_key for explicit merges
+    # Account for rejected findings from the loader before normalization
+    rejected_pre = int(findings_meta.get("rejected_count") or findings_doc.get("_rejected_count") or 0)
+    for _ in range(rejected_pre):
+        exclusions.append({"id": None, "reason": "rejected_finding", "detail": "invalid_or_idless"})
+
+    # Index collector records by finding_key for explicit merges.
+    # Facets are derived from SURVIVORS after reconciliation (not from pre-merge inputs).
     finding_records = {}
-    # Facet inventory is counted before project filtering so a single-project view
-    # still lists every project with its unfiltered counts.
-    facet_counts: dict[str, int] = {}
     for finding in findings:
         if not isinstance(finding, dict):
             exclusions.append({"id": None, "reason": "invalid_finding", "detail": "non-object"})
             continue
+        if not (finding.get("finding_key") or finding.get("id") or finding.get("headline")):
+            exclusions.append({"id": None, "reason": "rejected_finding", "detail": "idless_finding"})
+            continue
         record = finding_to_record(finding, generated_at=findings_doc.get("generated_at"), now=now)
-        if record.get("triage_state") != "hidden_resolved":
-            pid = str(record.get("project_id") or "unassigned")
-            facet_counts[pid] = facet_counts.get(pid, 0) + 1
         if project_filter and project_filter not in {"all", "*"} and record["project_id"] != project_filter:
             exclusions.append({
                 "id": record["issue_id"], "reason": "filtered_project",
@@ -1112,10 +1363,25 @@ def merge_inbox(*, findings_doc: dict, bcl_issues: list, now=None,
             })
             continue
         if record["issue_id"] in finding_records:
-            exclusions.append({
-                "id": record["issue_id"], "reason": "merged_into",
-                "detail": record["issue_id"],
-            })
+            # Recovered duplicate before active: keep the active one
+            existing = finding_records[record["issue_id"]]
+            existing_active = existing.get("triage_state") not in {"hidden_resolved"} and str(
+                existing.get("observed_condition") or ""
+            ).lower() not in {"recovered", "resolved"}
+            new_active = record.get("triage_state") not in {"hidden_resolved"} and str(
+                record.get("observed_condition") or ""
+            ).lower() not in {"recovered", "resolved"}
+            if new_active and not existing_active:
+                exclusions.append({
+                    "id": existing["issue_id"], "reason": "merged_into",
+                    "detail": "recovered_duplicate_before_active",
+                })
+                finding_records[record["issue_id"]] = record
+            else:
+                exclusions.append({
+                    "id": record["issue_id"], "reason": "merged_into",
+                    "detail": record["issue_id"],
+                })
             continue
         finding_records[record["issue_id"]] = record
 
@@ -1126,11 +1392,15 @@ def merge_inbox(*, findings_doc: dict, bcl_issues: list, now=None,
         if not isinstance(issue, dict):
             exclusions.append({"id": None, "reason": "invalid_bcl", "detail": "non-object"})
             continue
+        if not (issue.get("id") or issue.get("issue_id")):
+            exclusions.append({
+                "id": None, "reason": "rejected_finding",
+                "detail": f"idless_tracker:{issue.get('_inbox_project') or 'unknown'}",
+            })
+            continue
         project_id = str(issue.get("_inbox_project") or "unassigned")
         refs = list(issue.get("_collector_refs") or [])
         record = bcl_to_record(issue, now=now, project_id=project_id, collector_refs=refs)
-        if record.get("triage_state") not in {"hidden_resolved", "parked"}:
-            facet_counts[project_id] = facet_counts.get(project_id, 0) + 1
         if project_filter and project_filter not in {"all", "*"} and record["project_id"] != project_filter:
             exclusions.append({
                 "id": record["issue_id"], "reason": "filtered_project",
@@ -1181,7 +1451,7 @@ def merge_inbox(*, findings_doc: dict, bcl_issues: list, now=None,
             })
             continue
 
-        # Explicit collector merge — each collector identity consumed once
+        # Explicit collector merge — each collector identity consumed once; recompute ALL components
         for ref in dict.fromkeys(refs):
             if ref in merged_collector_ids:
                 continue
@@ -1192,62 +1462,86 @@ def merge_inbox(*, findings_doc: dict, bcl_issues: list, now=None,
             if ref not in record["aliases"]:
                 record["aliases"].append(ref)
             record["source_refs"] = list(record.get("source_refs") or []) + list(other.get("source_refs") or [])
-            # Fold supporting evidence then recompute freshness / regression / priority
-            if other.get("failed_runs_30d") and (
-                record.get("failed_runs_30d") is None
-                or other["failed_runs_30d"] > (record.get("failed_runs_30d") or 0)
-            ):
-                record["failed_runs_30d"] = other["failed_runs_30d"]
+            # Union distinct evidence
+            record["events"] = list(record.get("events") or []) + [
+                e for e in (other.get("events") or []) if e not in (record.get("events") or [])
+            ]
+            record["verification_evidence"] = _normalize_verification_evidence(
+                list(record.get("verification_evidence") or []) + list(other.get("verification_evidence") or [])
+            )
+            if other.get("failed_runs_30d") is not None:
+                if record.get("failed_runs_30d") is None:
+                    record["failed_runs_30d"] = other["failed_runs_30d"]
+                else:
+                    record["failed_runs_30d"] = max(int(record["failed_runs_30d"]), int(other["failed_runs_30d"]))
             other_obs = _parse(other.get("latest_observation") or other.get("last_seen"))
             self_obs = _parse(record.get("latest_observation") or record.get("last_seen"))
             if other_obs and (self_obs is None or other_obs > self_obs):
                 record["latest_observation"] = other.get("latest_observation") or other.get("last_seen")
                 record["last_seen"] = record["latest_observation"]
-                source_age = (now - other_obs)
-                F, f_lab = freshness_F([source_age], now=now)
-                c = record["score_components"]
-                labels = dict(c.get("labels") or {})
-                labels["F"] = f_lab
-                ranking = score_priority(
-                    I=c["I"], R=c["R"], G=c["G"], A=c["A"], B=c["B"], F=F,
-                    i_label=labels.get("I"),
-                )
-                record["score"] = ranking["score"]
-                record["band"] = ranking["band"]
-                record["freshness"] = f_lab
-                record["why"] = ranking["why"]
-                record["consequence"] = ranking["consequence"]
-                record["score_components"] = {
-                    **ranking["components"],
-                    "labels": labels,
-                    "why": ranking["why"],
-                    "consequence": ranking["consequence"],
-                }
-                record["confirmed_critical"] = _confirmed_critical(
-                    i_label=labels.get("I") or "",
-                    freshness=f_lab,
-                    triage=record.get("triage_state") or "workflow",
-                    status=str(record.get("severity") or ""),
-                )
-            elif record.get("failed_runs_30d") is not None:
-                R, r_lab = recurrence_R(record["failed_runs_30d"])
-                c = record["score_components"]
-                labels = dict(c.get("labels") or {})
-                labels["R"] = r_lab
-                ranking = score_priority(
-                    I=c["I"], R=R, G=c["G"], A=c["A"], B=c["B"], F=c["F"],
-                    i_label=labels.get("I"),
-                )
-                record["score"] = ranking["score"]
-                record["band"] = ranking["band"]
-                record["why"] = ranking["why"]
-                record["consequence"] = ranking["consequence"]
-                record["score_components"] = {
-                    **ranking["components"],
-                    "labels": labels,
-                    "why": ranking["why"],
-                    "consequence": ranking["consequence"],
-                }
+            # Prefer higher operational impact from collector when corroborated
+            other_I = (other.get("score_components") or {}).get("I")
+            self_I = (record.get("score_components") or {}).get("I")
+            other_label = ((other.get("score_components") or {}).get("labels") or {}).get("I")
+            if other_I is not None and (self_I is None or float(other_I) > float(self_I or 0)):
+                i_val, i_lab = float(other_I), other_label or record.get("impact")
+            else:
+                i_val = float(self_I or I_UNKNOWN)
+                i_lab = ((record.get("score_components") or {}).get("labels") or {}).get("I") or record.get("impact")
+            other_G = (other.get("score_components") or {}).get("G")
+            self_G = (record.get("score_components") or {}).get("G")
+            g_val = max(float(other_G or 0), float(self_G or 0))
+            g_lab = "observed" if (other_G is not None or self_G is not None) else "unknown"
+            if other_G is None and self_G is None:
+                g_val, g_lab = 0.0, "unknown"
+            other_A = (other.get("score_components") or {}).get("A")
+            self_A = (record.get("score_components") or {}).get("A")
+            a_val = max(float(x) for x in (other_A, self_A) if x is not None) if (other_A is not None or self_A is not None) else 0.0
+            a_lab = "observed" if (other_A is not None or self_A is not None) else "unknown"
+            other_B = (other.get("score_components") or {}).get("B")
+            self_B = (record.get("score_components") or {}).get("B")
+            if other_B is not None or self_B is not None:
+                b_val = max(float(x) for x in (other_B, self_B) if x is not None)
+                b_lab = "observed"
+            else:
+                b_val, b_lab = 0.0, "unknown"
+            R, r_lab = recurrence_R(record.get("failed_runs_30d"))
+            obs = _parse(record.get("latest_observation") or record.get("last_seen"))
+            source_age = (now - obs) if obs is not None else None
+            F, f_lab = freshness_F([source_age], now=now)
+            # Active collector evidence must not be marked needs_recheck solely from BCL age
+            if other.get("triage_state") == "triage" and f_lab == "stale" and other.get("freshness") == "current":
+                F, f_lab = freshness_F([(now - (_parse(other.get("last_seen")) or now))], now=now)
+            ranking = score_priority(I=i_val, R=R, G=g_val, A=a_val, B=b_val, F=F, i_label=i_lab)
+            labels = {"I": i_lab, "R": r_lab, "G": g_lab, "A": a_lab, "B": b_lab, "F": f_lab}
+            record["score"] = ranking["score"]
+            record["band"] = ranking["band"]
+            record["freshness"] = f_lab
+            record["impact"] = i_lab
+            record["why"] = ranking["why"]
+            record["consequence"] = ranking["consequence"]
+            record["score_components"] = {
+                **ranking["components"],
+                "labels": labels,
+                "why": ranking["why"],
+                "consequence": ranking["consequence"],
+            }
+            # Triage / confirmation / next_action together from recomputed freshness
+            if record.get("triage_state") not in {"hidden_resolved", "parked"}:
+                if f_lab == "stale":
+                    record["triage_state"] = "needs_recheck"
+                elif other.get("triage_state") == "triage" and f_lab in {"current", "delayed"}:
+                    record["triage_state"] = "workflow"
+            record["confirmed_critical"] = _confirmed_critical(
+                i_label=i_lab or "",
+                freshness=f_lab,
+                triage=record.get("triage_state") or "workflow",
+                status=str(record.get("severity") or ""),
+            )
+            record["next_action"] = (
+                "inspect" if record.get("triage_state") in {"workflow", "triage"}
+                else ("recheck" if record.get("triage_state") == "needs_recheck" else "none")
+            )
             exclusions.append({
                 "id": ref, "reason": "merged_into",
                 "detail": record["issue_id"],
@@ -1286,6 +1580,12 @@ def merge_inbox(*, findings_doc: dict, bcl_issues: list, now=None,
 
     rows.sort(key=sort_key)
 
+    # Facets from survivors only — must sum to row count
+    facet_counts: dict[str, int] = {}
+    for row in rows:
+        pid = str(row.get("project_id") or "unassigned")
+        facet_counts[pid] = facet_counts.get(pid, 0) + 1
+
     accounting = {
         "input": input_count,
         "input_by_source": input_by_source,
@@ -1297,15 +1597,6 @@ def merge_inbox(*, findings_doc: dict, bcl_issues: list, now=None,
     for row in exclusions:
         reason = row.get("reason") or "unknown"
         accounting["excluded_by_reason"][reason] = accounting["excluded_by_reason"].get(reason, 0) + 1
-    # Accounting identity: every ingested input appears as a row or exclusion.
-    # Scratch exclusions without an input_count don't add to input; source_unavailable
-    # rows are extra bookkeeping when input_count was 0.
-    accounted = accounting["rows"] + sum(
-        1 for e in exclusions
-        if e.get("reason") not in {SCRATCH_REASON, "source_unavailable"}
-        or e.get("id") is not None
-    )
-    # Prefer: input == rows + exclusions that correspond to ingested records
     ingested_exclusions = [
         e for e in exclusions
         if e.get("reason") not in {SCRATCH_REASON, "source_unavailable"} or e.get("id") is not None
@@ -1314,13 +1605,22 @@ def merge_inbox(*, findings_doc: dict, bcl_issues: list, now=None,
     accounting["balanced"] = accounting["input"] == accounting["rows"] + accounting["excluded_ingested"]
 
     freshness = source_freshness(findings_doc, source_metas, now=now)
-    # Snapshot must change when any row identity/state changes — even if timestamps do not.
+    # Snapshot must change when ranking inputs / ordering change (score-only reorder invalidates cursors)
     row_sig = ",".join(
         sorted(
-            f"{r.get('issue_id')}:{r.get('workflow_state') or r.get('observed_condition') or r.get('severity')}:{r.get('triage_state')}"
+            f"{r.get('issue_id')}:{r.get('workflow_state') or r.get('observed_condition') or r.get('severity')}:"
+            f"{r.get('triage_state')}:{r.get('score')}:{r.get('freshness')}:"
+            f"{(r.get('score_components') or {}).get('I')}:"
+            f"{(r.get('score_components') or {}).get('R')}:"
+            f"{(r.get('score_components') or {}).get('G')}:"
+            f"{(r.get('score_components') or {}).get('A')}:"
+            f"{(r.get('score_components') or {}).get('B')}:"
+            f"{(r.get('score_components') or {}).get('F')}:"
+            f"{r.get('latest_observation') or r.get('last_seen') or ''}"
             for r in rows
         )
     )
+    order_sig = "|".join(str(r.get("issue_id") or "") for r in rows)
     excl_sig = ",".join(
         sorted(f"{e.get('id')}:{e.get('reason')}" for e in exclusions if e.get("id") is not None)
     )
@@ -1330,6 +1630,7 @@ def merge_inbox(*, findings_doc: dict, bcl_issues: list, now=None,
         if meta.get("revision"):
             rev_parts.append(str(meta["revision"]))
     rev_parts.append(row_sig)
+    rev_parts.append(order_sig)
     rev_parts.append(excl_sig)
     snapshot_id = "inbox-" + _sha(rev_parts)
 
@@ -1383,9 +1684,14 @@ def _bound_id(value, limit=48) -> str:
     return f"{text[:head_budget]}-{tail}"
 
 
+def _scope_digest(scope: str) -> str:
+    """Bounded opaque scope token for cursors — safe with '|' and multi-kilobyte names."""
+    return "s" + _sha([str(scope or "all")])[:12]
+
+
 def encode_inbox_cursor(*, snapshot_id: str, scope: str, offset: int) -> str:
-    """Bind pagination cursors to snapshot + scope so a changed snapshot cannot append."""
-    return f"{snapshot_id}|{scope}|{int(offset)}"
+    """Bind pagination cursors to snapshot + scope digest (never raw scope with '|')."""
+    return f"{_bound_id(snapshot_id, 48)}|{_scope_digest(scope)}|{int(offset)}"
 
 
 def decode_inbox_cursor(cursor: str | None, *, snapshot_id: str, scope: str) -> int:
@@ -1393,37 +1699,55 @@ def decode_inbox_cursor(cursor: str | None, *, snapshot_id: str, scope: str) -> 
     if not cursor:
         return 0
     text = str(cursor)
-    if "|" in text:
-        parts = text.split("|", 2)
-        if len(parts) != 3:
-            raise ValueError("invalid_cursor: malformed inbox cursor")
-        snap, curscope, off = parts
-        if snap != str(snapshot_id) or curscope != str(scope or "all"):
-            raise ValueError("snapshot_changed: inbox snapshot or scope changed; restart from the first page")
-        try:
-            return max(0, int(off))
-        except (TypeError, ValueError):
-            raise ValueError("invalid_cursor: malformed inbox cursor") from None
-    # Bare integer cursors are unbound — reject so a changed snapshot cannot append
-    raise ValueError("snapshot_changed: inbox cursor missing snapshot binding; restart from the first page")
+    parts = text.split("|")
+    if len(parts) != 3:
+        raise ValueError("invalid_cursor: malformed inbox cursor")
+    snap, curscope, off = parts
+    expected_snap = _bound_id(snapshot_id, 48)
+    expected_scope = _scope_digest(scope)
+    if snap not in {str(snapshot_id), expected_snap} or curscope not in {str(scope or "all"), expected_scope}:
+        raise ValueError("snapshot_changed: inbox snapshot or scope changed; restart from the first page")
+    try:
+        return max(0, int(off))
+    except (TypeError, ValueError):
+        raise ValueError("invalid_cursor: malformed inbox cursor") from None
 
 
-def _minimal_compact_fallback(payload: dict, *, start: int, more: bool) -> dict:
+def _minimal_compact_fallback(payload: dict, *, start: int, more: bool, advance: int = 1) -> dict:
+    """Bounded fallback that always advances the cursor when more rows remain, or errors under budget."""
     snapshot_id = str(payload.get("snapshot_id") or "inbox")
     scope = str(payload.get("scope") or "all")
+    total = int((payload.get("counts") or {}).get("rows") or len(payload.get("issues") or []))
+    next_offset = start + max(1, int(advance))
+    still_more = next_offset < total if more else False
     body = {
         "snapshot_id": _bound_id(snapshot_id, 24),
-        "scope": _bound_id(scope, 32),
+        "scope": _scope_digest(scope),
         "kind": "inbox",
-        "counts": {"rows": (payload.get("counts") or {}).get("rows", 0)},
+        "counts": {"rows": total},
         "issues": [],
-        "more": more or bool(payload.get("issues")),
+        "more": still_more or (more and next_offset < max(total, start + 1)),
         "ranking_version": RANKING_VERSION,
     }
-    if body["more"]:
+    if body["more"] or (more and start < total):
+        body["more"] = True
         body["next_cursor"] = encode_inbox_cursor(
-            snapshot_id=snapshot_id, scope=scope, offset=start,
+            snapshot_id=snapshot_id, scope=scope, offset=next_offset,
         )
+    raw = _compact_serialize(body)
+    if len(raw) > COMPACT_BUDGET:
+        # Explicit bounded error — still under budget, never repeating non-advancing cursor
+        err = {
+            "error": "compact_overflow",
+            "kind": "inbox",
+            "snapshot_id": _bound_id(snapshot_id, 16),
+            "scope": _scope_digest(scope),
+            "counts": {"rows": total},
+            "next_cursor": encode_inbox_cursor(
+                snapshot_id=snapshot_id, scope=scope, offset=next_offset,
+            ) if start < total else None,
+        }
+        return err
     return body
 
 
@@ -1440,7 +1764,7 @@ def compact_inbox(payload: dict, *, limit: int = 8, cursor: str | None = None) -
     def pack(rows, more_flag):
         body = {
             "snapshot_id": _bound_id(snapshot_id, 64),
-            "scope": _bound_id(scope, 32),
+            "scope": _scope_digest(scope) if len(str(scope)) > 48 or "|" in str(scope) else _bound_id(scope, 32),
             "kind": "inbox",
             "coverage": {"stale": (payload.get("coverage") or {}).get("stale_count", 0)},
             "counts": {
@@ -1456,7 +1780,7 @@ def compact_inbox(payload: dict, *, limit: int = 8, cursor: str | None = None) -
             body["stale_warning"] = True
         if more_flag:
             body["next_cursor"] = encode_inbox_cursor(
-                snapshot_id=snapshot_id, scope=scope, offset=start + len(rows),
+                snapshot_id=snapshot_id, scope=scope, offset=start + max(len(rows), 1),
             )
         return body
 
@@ -1505,9 +1829,11 @@ def compact_inbox(payload: dict, *, limit: int = 8, cursor: str | None = None) -
                     if len(_compact_serialize(pack([slim], True))) <= COMPACT_BUDGET:
                         chosen = [slim]
                         break
-                    body = _minimal_compact_fallback(payload, start=start, more=True)
+                    body = _minimal_compact_fallback(payload, start=start, more=True, advance=1)
                     raw = _compact_serialize(body)
-                    text = f"Inbox {body['counts']['rows']} rows; compact fallback."
+                    if len(raw) > COMPACT_BUDGET:
+                        raise ValueError("compact_overflow: inbox compact payload exceeds budget")
+                    text = f"Inbox {body.get('counts', {}).get('rows', 0)} rows; compact fallback."
                     return {"structured": body, "text": text, "bytes": len(raw), "json": raw.decode("utf-8")}
             break
         chosen = trial
@@ -1516,7 +1842,7 @@ def compact_inbox(payload: dict, *, limit: int = 8, cursor: str | None = None) -
     body = pack(chosen, more)
     raw = _compact_serialize(body)
 
-    # Validated fallback before any failure — never raise on packing
+    # Validated fallback before any failure — never raise on packing unless explicit overflow
     if len(raw) > COMPACT_BUDGET:
         while chosen and len(raw) > COMPACT_BUDGET:
             chosen.pop()
@@ -1524,8 +1850,22 @@ def compact_inbox(payload: dict, *, limit: int = 8, cursor: str | None = None) -
             body = pack(chosen, more)
             raw = _compact_serialize(body)
         if len(raw) > COMPACT_BUDGET:
-            body = _minimal_compact_fallback(payload, start=start, more=True)
+            body = _minimal_compact_fallback(payload, start=start, more=True, advance=1)
             raw = _compact_serialize(body)
+            if len(raw) > COMPACT_BUDGET:
+                raise ValueError("compact_overflow: inbox compact payload exceeds budget")
+
+    # Guarantee advancing pagination when more=true
+    if body.get("more") and body.get("next_cursor"):
+        try:
+            nxt = decode_inbox_cursor(body["next_cursor"], snapshot_id=snapshot_id, scope=scope)
+            if nxt <= start:
+                body["next_cursor"] = encode_inbox_cursor(
+                    snapshot_id=snapshot_id, scope=scope, offset=start + 1,
+                )
+                raw = _compact_serialize(body)
+        except ValueError:
+            pass
 
     text = (
         f"Inbox {body['counts']['rows']} rows "
@@ -1533,8 +1873,8 @@ def compact_inbox(payload: dict, *, limit: int = 8, cursor: str | None = None) -
         f"{body.get('counts', {}).get('recheck', 0)} recheck); "
         f"top {len(chosen)} shown."
     )
-    if "active" not in (body.get("counts") or {}):
-        text = f"Inbox {body['counts']['rows']} rows; compact fallback."
+    if body.get("error") or "active" not in (body.get("counts") or {}):
+        text = f"Inbox {body.get('counts', {}).get('rows', 0)} rows; compact fallback."
     return {"structured": body, "text": text, "bytes": len(raw), "json": raw.decode("utf-8")}
 
 
@@ -1573,12 +1913,29 @@ def paginate_inbox(payload: dict, *, limit: int = 40, cursor: str | None = None)
             },
             "aliases": r.get("aliases") or [],
             "next_action": r.get("next_action"),
+            # verification_evidence is evidence-panel only — never list/compact
         })
+    # Public coverage: drop raw paths / opaque detail blobs
+    coverage = payload.get("coverage") or {}
+    public_sources = []
+    for s in (coverage.get("sources") or []):
+        if not isinstance(s, dict):
+            continue
+        public_sources.append({
+            k: s.get(k) for k in ("source", "status", "age_seconds", "stale", "error", "dropped_rows", "as_of")
+            if s.get(k) is not None
+        })
+    public_coverage = {
+        "stale_count": coverage.get("stale_count"),
+        "warning": coverage.get("warning"),
+        "sources": public_sources,
+    }
     out = {
         "kind": "inbox",
         "snapshot_id": snapshot_id,
-        "scope": scope,
-        "coverage": payload.get("coverage"),
+        "scope": scope if len(str(scope)) <= 64 and "|" not in str(scope) else _scope_digest(scope),
+        "scope_digest": _scope_digest(scope),
+        "coverage": public_coverage,
         "accounting": payload.get("accounting"),
         "counts": payload.get("counts"),
         "ranking_version": payload.get("ranking_version"),
@@ -1611,6 +1968,8 @@ def build_inbox(*, findings_path: Path | None = None, project: str | None = "all
                 state_dir=None, now=None, bcl_issues=None, source_metas=None,
                 findings_meta=None, revisions=None, collected_dir=None) -> dict:
     findings_path = findings_path or default_findings_path(collected_dir)
+    if state_dir is None:
+        state_dir = os.environ.get("DEVOBS_STATE_DIR") or os.environ.get("BCL_STATE_DIR")
     findings_doc, fmeta = load_findings_document(findings_path)
     if findings_meta is None:
         findings_meta = fmeta
@@ -1625,3 +1984,53 @@ def build_inbox(*, findings_path: Path | None = None, project: str | None = "all
         findings_meta=findings_meta,
         revisions=revisions or [],
     )
+
+
+def inbox_evidence(issue_id: str, *, project: str | None = "all", state_dir=None,
+                   collected_dir=None, now=None) -> dict:
+    """Source-specific evidence panel payload for a namespaced Inbox id (BCL or collector)."""
+    token = str(issue_id or "").strip()
+    if not token:
+        raise ValueError("invalid_issue: issue_id required")
+    if state_dir is None:
+        state_dir = os.environ.get("DEVOBS_STATE_DIR") or os.environ.get("BCL_STATE_DIR")
+    payload = build_inbox(project=project or "all", state_dir=state_dir,
+                          collected_dir=collected_dir, now=now)
+    row = None
+    for item in payload.get("issues") or []:
+        if not isinstance(item, dict):
+            continue
+        if item.get("issue_id") == token or token in (item.get("aliases") or []):
+            row = item
+            break
+        bare = token.split(":", 1)[-1] if ":" in token else token
+        if item.get("bare_id") == bare and (
+            project in {None, "all", "*", item.get("project_id")}
+        ):
+            row = item
+            break
+    if row is None:
+        raise ValueError("issue_not_found: no inbox row for that id")
+    family = str(row.get("source_family") or "bcl")
+    evidence = {
+        "issue_id": row.get("issue_id"),
+        "project_id": row.get("project_id"),
+        "source_family": family,
+        "title": row.get("title"),
+        "summary": row.get("summary"),
+        "triage_state": row.get("triage_state"),
+        "workflow_state": row.get("workflow_state"),
+        "freshness": row.get("freshness"),
+        "score": row.get("score"),
+        "band": row.get("band"),
+        "why": row.get("why"),
+        "consequence": row.get("consequence"),
+        "events": list(row.get("events") or [])[:40],
+        "verification_evidence": _normalize_verification_evidence(row.get("verification_evidence")),
+        "source_refs": list(row.get("source_refs") or []),
+        "aliases": list(row.get("aliases") or []),
+        "first_seen": row.get("first_seen"),
+        "last_seen": row.get("last_seen") or row.get("latest_observation"),
+        "routing": "bcl_tracker" if family == "bcl" else "collector_finding",
+    }
+    return {"kind": "inbox_evidence", "issue": evidence, "error": None}

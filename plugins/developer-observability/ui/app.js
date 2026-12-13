@@ -19,6 +19,8 @@ const PRESET_FROM = {'1 h': 'now-1h', '6 h': 'now-6h', '24 h': 'now-24h', '7 d':
 let data = {issues: [], rounds: [], runs: [], lists: {projects: [], prs: []}};
 let inboxData = {issues: [], coverage: {}, counts: {}, accounting: {}};
 let inboxEvidenceId = null;
+let inboxEvidenceData = null;
+let inboxEvidenceError = null;
 let project = 'agent-plugins', pr = 'current', round = null, scope = 'now';
 let from = null, to = null, run = null, openGroup = null, showAll = false, drawer = null;
 let keyOn = false, jobsOn = false, cycAll = false, statsOn = false;
@@ -234,25 +236,41 @@ function issuesQuery() {
 let inboxCursor = null;
 
 function isInboxFullRow(row) {
-  return Boolean(row && typeof row === 'object' && row.issue_id);
+  return Boolean(row && typeof row === 'object' && row.issue_id && typeof row.issue_id === 'string');
 }
 
-function isInboxPayload(payload) {
+function isInboxPayload(payload, {expectScope = null, expectSnapshot = null, allowEmpty = false} = {}) {
   if (!payload || payload.error) return false;
   if (!(payload.kind === 'inbox' || payload.ranking_version === 'inbox-priority-v1')) return false;
   const rows = payload.issues;
   if (!Array.isArray(rows)) return false;
   // Compact projections use `id` and lack `issue_id` — reject them as full Inbox pages
   if (rows.length && rows.every(r => r && r.id && !r.issue_id)) return false;
-  if (rows.some(r => r && !isInboxFullRow(r))) return false;
+  // Null / invalid rows are not a full page ([null] must fail)
+  if (rows.some(r => r == null || (r && !isInboxFullRow(r)))) return false;
+  if (expectScope != null && payload.scope && payload.scope !== expectScope
+      && payload.scope_digest !== expectScope) return false;
+  if (expectSnapshot != null && payload.snapshot_id && payload.snapshot_id !== expectSnapshot) return false;
   return true;
 }
 
-function applyInboxPayload(result, {append = false} = {}) {
-  if (!isInboxPayload(result)) throw Error('inbox_unavailable');
+function applyInboxPayload(result, {append = false, requestScope = null, requestGeneration = null} = {}) {
+  if (!isInboxPayload(result, {
+    expectScope: requestScope,
+    allowEmpty: Boolean(result?.counts),
+  })) throw Error('inbox_unavailable');
+  if (requestGeneration != null && requestGeneration !== generation) {
+    throw Error('stale_generation');
+  }
   if (append && inboxData.snapshot_id && result.snapshot_id
       && result.snapshot_id !== inboxData.snapshot_id) {
     throw Error('snapshot_changed');
+  }
+  // Empty compact / [null] must never replace a loaded full page
+  if (!append && inboxData.issues?.length) {
+    const incoming = result.issues || [];
+    if (!incoming.length && result.more) throw Error('inbox_unavailable');
+    if (incoming.some(r => r && r.id && !r.issue_id)) throw Error('inbox_unavailable');
   }
   if (append && inboxData.issues) {
     const seen = new Set((inboxData.issues || []).map(r => r.issue_id));
@@ -542,26 +560,101 @@ function renderInbox() {
   return h;
 }
 
+function inboxEvidenceHTML() {
+  const id = inboxEvidenceId || drawer;
+  if (!id) return '';
+  const row = (inboxData.issues || []).find(x => x.issue_id === id) || {};
+  const ev = inboxEvidenceData && inboxEvidenceData.issue_id === id ? inboxEvidenceData : null;
+  const title = esc(ev?.title || row.title || id);
+  const family = esc(ev?.source_family || row.source_family || 'unknown');
+  const events = (ev?.events || []).slice().sort((a, b) => new Date(a.at || 0) - new Date(b.at || 0));
+  const err = inboxEvidenceError ? `<p class="inbox-ev-error" role="alert">${esc(inboxEvidenceError)}</p>` : '';
+  const body = ev
+    ? `<dl class="facts"><dt>Status</dt><dd>${esc(ev.workflow_state || ev.triage_state || '')}</dd>
+        <dt>Family</dt><dd>${family}</dd>
+        <dt>Freshness</dt><dd>${esc(ev.freshness || '')}</dd>
+        <dt>Score</dt><dd>${esc(ev.score ?? '')} · ${esc(ev.band || '')}</dd>
+        <dt>Last seen</dt><dd>${esc(ev.last_seen || 'Not recorded')}</dd></dl>
+        <p>${esc(ev.summary || ev.consequence || '')}</p>
+        <details open class="wk"><summary>Evidence · ${events.length}</summary>
+          <ul class="tl">${events.map(e => `<li><time>${esc(e.at || '')}</time><span>${esc(e.summary || e.kind || '')}</span></li>`).join('') || '<li><span class="muted">No events</span></li>'}</ul>
+        </details>
+        <pre class="mono muted">${esc(JSON.stringify({source_refs: ev.source_refs || [], aliases: ev.aliases || [], routing: ev.routing}, null, 2))}</pre>`
+    : `<p class="muted">${inboxEvidenceError ? '' : 'Loading evidence…'}</p>`;
+  return `<div class="scrim" data-close></div><aside class="drawer" id="issue-drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+    <button class="x" data-close aria-label="Close">×</button>
+    <div class="mono muted">${esc(id)}</div>
+    <h2 id="drawer-title" tabindex="-1">${title}</h2>
+    ${err}${body}
+  </aside>`;
+}
+
+async function loadInboxEvidence(id) {
+  inboxEvidenceError = null;
+  inboxEvidenceData = null;
+  const row = (inboxData.issues || []).find(x => x.issue_id === id) || {};
+  const projectId = row.project_id || inboxProject || 'all';
+  try {
+    let result;
+    if (http) {
+      const q = new URLSearchParams({project: projectId, inbox: '1'});
+      const res = await fetch(`/api/issues/${encodeURIComponent(id)}?${q}`);
+      result = await res.json();
+      if (!res.ok || result.error) throw Error(result.error || `http_${res.status}`);
+    } else if (app?.callServerTool) {
+      result = await app.callServerTool({
+        name: 'observability_inspect_issue',
+        arguments: {project_id: projectId, issue_id: id, inbox: true},
+      });
+      result = result?.structuredContent || result;
+      if (result?.error) throw Error(result.error);
+    } else {
+      throw Error('evidence_transport_unavailable');
+    }
+    const issue = result.issue || result;
+    inboxEvidenceData = {
+      issue_id: issue.issue_id || id,
+      title: issue.title,
+      summary: issue.summary,
+      source_family: issue.source_family || row.source_family,
+      triage_state: issue.triage_state,
+      workflow_state: issue.workflow_state,
+      freshness: issue.freshness,
+      score: issue.score,
+      band: issue.band,
+      events: issue.events || [],
+      source_refs: issue.source_refs || [],
+      aliases: issue.aliases || [],
+      routing: issue.routing,
+      last_seen: issue.last_seen,
+      consequence: issue.consequence,
+    };
+  } catch (e) {
+    inboxEvidenceError = String(e?.message || e || 'evidence_unavailable');
+  }
+  render();
+  const title = document.getElementById('drawer-title');
+  if (title) title.focus();
+}
+
 function openInboxEvidence(id) {
   if (!id) return;
+  // Ignore disclosure toggles — activation is the row button only
   inboxEvidenceId = id;
-  // Prefer the shared drawer when issue rows exist; otherwise request evidence via tool/HTTP.
-  if (typeof openDrawer === 'function') {
-    try { openDrawer(id); } catch {}
-  }
-  if (http) {
-    fetch(`/api/issues/${encodeURIComponent(id)}`).catch(() => {});
-  } else if (app?.callServerTool) {
-    app.callServerTool({name: 'observability_inspect_issue', arguments: {issue_id: id}}).catch(() => {});
-  }
+  drawer = id;
+  openerSelector = `.inbox-row[data-inbox-open="${CSS?.escape ? CSS.escape(id) : id}"]`;
+  render();
+  loadInboxEvidence(id);
 }
 
 function handleInboxActivation(event) {
   // Shared click / Enter / Space path for native data-inbox-open controls.
+  // Disclosure <details>/<summary> must not activate the evidence panel.
   const key = event?.key;
   if (key && key !== 'Enter' && key !== ' ') return false;
   const target = event?.target;
   if (!target || typeof target.closest !== 'function') return false;
+  if (target.closest('details.why-details, summary, a, input, textarea')) return false;
   const control = target.closest('[data-inbox-open]');
   if (!control) return false;
   if (key) event.preventDefault?.();
@@ -1044,7 +1137,11 @@ function closeDrawer() {
 function render() {
   scopeBar();
   $('content').innerHTML = viewMode === 'inbox' ? renderInbox() : renderNow();
-  $('layer').innerHTML = viewMode === 'issues' && drawer ? drawerHTML() : '';
+  if (viewMode === 'inbox' && (drawer || inboxEvidenceId)) {
+    $('layer').innerHTML = inboxEvidenceHTML();
+  } else {
+    $('layer').innerHTML = viewMode === 'issues' && drawer ? drawerHTML() : '';
+  }
   setupPopovers();
   if (viewMode === 'issues') bindHist();
 }
@@ -1210,10 +1307,31 @@ function init() {
     app.ontoolresult = result => {
       const payload = result.structuredContent ?? JSON.parse(result.content?.find(x => x.type === 'text')?.text ?? '{}');
       if (viewMode === 'inbox') {
-        // Late compact/tool results must not replace a loaded full Inbox page
-        if (!isInboxPayload(payload)) return;
-        if (inboxData.issues?.length && payload.issues?.some(r => r && r.id && !r.issue_id)) return;
-        try { applyInboxPayload(payload, {append: false}); render(); } catch {}
+        // Evidence panel responses are not list pages
+        if (payload?.kind === 'inbox_evidence') {
+          if (payload.issue && (payload.issue.issue_id === inboxEvidenceId || payload.issue.issue_id === drawer)) {
+            inboxEvidenceData = payload.issue;
+            inboxEvidenceError = null;
+            render();
+          }
+          return;
+        }
+        // Late compact/tool/stale/empty results must not replace a loaded full Inbox page
+        if (!isInboxPayload(payload, {expectScope: inboxProject || 'all', allowEmpty: Boolean(payload?.counts)})) return;
+        if (inboxData.issues?.length && (
+          !payload.issues?.length
+          || payload.issues.some(r => r == null || (r && r.id && !r.issue_id))
+        )) return;
+        if (inboxData.snapshot_id && payload.snapshot_id && payload.snapshot_id !== inboxData.snapshot_id
+            && inboxData.issues?.length) return;
+        try {
+          applyInboxPayload(payload, {
+            append: false,
+            requestScope: inboxProject || 'all',
+            requestGeneration: generation,
+          });
+          render();
+        } catch {}
         return;
       }
       data = payload;
