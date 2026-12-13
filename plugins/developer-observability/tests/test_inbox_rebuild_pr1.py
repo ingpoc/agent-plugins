@@ -20,7 +20,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from backend import inbox_authority as authority  # noqa: E402
 from backend import inbox_domain as domain  # noqa: E402
 from backend import inbox_ingest as ingest  # noqa: E402
-from backend import round_view  # noqa: E402
 from inbox_prod_helpers import production_state, write_tracker  # noqa: E402
 
 CORPUS = Path(__file__).resolve().parent / "inbox_corpus" / "fixtures"
@@ -107,15 +106,16 @@ class InventoryConservation(unittest.TestCase):
                 "tracking": {"project": "other-sync-app", "last_written_at": "2026-12-01T00:00:00Z"},
                 "findings": [{"id": "DEC-1", "status": "untested"}],
             }))
-            self.assertFalse(ingest.is_sync_cache_path(decoy, root))
             nested = root / "sync" / "cache.json"
             nested.parent.mkdir(parents=True)
             nested.write_text(json.dumps({"main_sha": "abc", "pull_requests": []}))
-            self.assertTrue(ingest.is_sync_cache_path(nested, root))
             inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root))
             sync_only = [d for d in inv.documents if d.disposition == "sync_cache"]
             self.assertTrue(any("/sync/" in d.path.replace("\\", "/") or d.path.replace("\\", "/").endswith("sync/cache.json") for d in sync_only))
             self.assertFalse(any("other-sync-app" in d.path for d in sync_only))
+            # Decoy under other-sync-app is accepted as a real tracker, not sync_cache
+            projects = {str(n.revision.project) for n in inv.tracker_nodes}
+            self.assertIn("other-sync-app", projects)
 
 
 class OwnershipAndJobs(unittest.TestCase):
@@ -123,16 +123,19 @@ class OwnershipAndJobs(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             _copy_corpus_group("ownership", root)
-            ap = root / "agent-plugins" / "100.json"
-            plugins = root / "plugins" / "100.json"
-            data_ap = json.loads(ap.read_text())
-            data_pl = json.loads(plugins.read_text())
-            aliases_ap = authority.tracker_aliases(ap, data_ap)
-            aliases_pl = authority.tracker_aliases(plugins, data_pl)
-            self.assertNotIn("100", aliases_ap)  # filename stem
-            self.assertNotIn("agent-plugins", aliases_pl)  # list_id / title decoy
-            self.assertTrue(round_view._project_matches("agent-plugins", ap, data_ap))
-            self.assertFalse(round_view._project_matches("agent-plugins", plugins, data_pl))
+            inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root))
+            # Same filename stem / list_id decoys must not collapse projects
+            by_project = {}
+            for issue in inv.issues:
+                if issue.identity.key != "SHARED":
+                    continue
+                by_project.setdefault(str(issue.identity.project), []).append(issue)
+            self.assertIn("agent-plugins", by_project)
+            self.assertIn("plugins", by_project)
+            self.assertEqual(len(by_project["agent-plugins"]), 1)
+            self.assertEqual(len(by_project["plugins"]), 1)
+            self.assertEqual(str(by_project["agent-plugins"][0].authority.tracker_id), "100")
+            self.assertEqual(str(by_project["plugins"][0].authority.tracker_id), "100")
 
     def test_hashed_job_paths_join(self):
         with tempfile.TemporaryDirectory() as td:
@@ -197,24 +200,48 @@ class RolloverAuthority(unittest.TestCase):
             root = Path(td)
             _copy_corpus_group("rollover", root)
             inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root))
-            nodes = [n for n in inv.tracker_nodes if str(n.revision.project) == "agent-plugins"]
-            sel_a = authority.select_authoritative(nodes, issue_id="ACU-07", project=domain.ProjectId("agent-plugins"))
-            self.assertIsNotNone(sel_a.chosen)
+            by_key = {
+                i.identity.key: i
+                for i in inv.issues
+                if str(i.identity.project) == "agent-plugins"
+            }
             # Winner is 99 (later write), not the higher number 117.
-            self.assertEqual(str(sel_a.chosen.revision.tracker_id), "99")
-            sel_b = authority.select_authoritative(nodes, issue_id="OBS-R", project=domain.ProjectId("agent-plugins"))
+            self.assertEqual(str(by_key["ACU-07"].authority.tracker_id), "99")
             # Winner is 50 (later write), not the higher number 100.
-            self.assertEqual(str(sel_b.chosen.revision.tracker_id), "50")
+            self.assertEqual(str(by_key["OBS-R"].authority.tracker_id), "50")
 
     def test_write_extraction_ignores_workflow_mtime(self):
         """Behavior: only last_written_at/written_at count (production mutation in mutate script)."""
-        tracking = {"last_written_at": "2026-12-10T00:00:00Z"}
-        written = authority.extract_written_at(tracking)
-        self.assertIsInstance(written, domain.Known)
-        broken = authority.extract_written_at({"workflow": {"updated_at": "2026-12-10T00:00:00Z"}})
-        self.assertIsInstance(broken, domain.Unknown)
-        broken2 = authority.extract_written_at({"mtime": "2026-12-10T00:00:00Z"})
-        self.assertIsInstance(broken2, domain.Unknown)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            write_tracker(
+                root, "agent-plugins", "1",
+                findings=[{"id": "W-OK", "status": "untested"}],
+                written="2026-12-10T00:00:00Z",
+            )
+            (root / "agent-plugins" / "2.json").write_text(json.dumps({
+                "tracking": {
+                    "project": "agent-plugins",
+                    "list_id": "2",
+                    "workflow": {"updated_at": "2026-12-10T00:00:00Z"},
+                    "plan": {"groups": [{"id": "g1", "status": "open", "finding_ids": ["W-WF"]}]},
+                },
+                "findings": [{"id": "W-WF", "status": "untested"}],
+            }))
+            (root / "agent-plugins" / "3.json").write_text(json.dumps({
+                "tracking": {
+                    "project": "agent-plugins",
+                    "list_id": "3",
+                    "mtime": "2026-12-10T00:00:00Z",
+                    "plan": {"groups": [{"id": "g1", "status": "open", "finding_ids": ["W-MT"]}]},
+                },
+                "findings": [{"id": "W-MT", "status": "untested"}],
+            }))
+            inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root))
+            by_id = {str(n.revision.tracker_id): n for n in inv.tracker_nodes}
+            self.assertIsInstance(by_id["1"].revision.written_at, domain.Known)
+            self.assertIsInstance(by_id["2"].revision.written_at, domain.Unknown)
+            self.assertIsInstance(by_id["3"].revision.written_at, domain.Unknown)
 
 
 class ClosureIngest(unittest.TestCase):
@@ -254,23 +281,19 @@ class CoverageProducer(unittest.TestCase):
             self.assertEqual(by_source["bcl_events"].status, domain.CoverageStatus.IO_ERROR)
 
     def test_analyze_emits_distinct_classes(self):
-        from collector import analyze
-        # Minimal stats mirroring producer contract
-        stats = {
-            "a": {"missing": 1, "read": False, "skipped": 0, "io_errors": 0},
-            "b": {"missing": 0, "read": True, "skipped": 2, "io_errors": 0, "last_event_at": "2026-12-12T17:00:00Z"},
-            "c": {"missing": 0, "read": False, "skipped": 0, "io_errors": 1},
-        }
-        # Re-use classify via load path
-        now = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
-        statuses = []
-        for source, item in stats.items():
-            health = ingest._classify_coverage({source: item}, source, now)
-            statuses.append(health.status)
-        self.assertEqual(
-            set(statuses),
-            {domain.CoverageStatus.MISSING, domain.CoverageStatus.SKIPPED, domain.CoverageStatus.IO_ERROR},
-        )
+        """Coverage classes surface through load_inventory (not private classifiers)."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            findings = CORPUS / "coverage" / "findings.json"
+            shutil.copy2(findings, root / "findings.json")
+            inv = ingest.load_inventory(ingest.SourcePaths(
+                state_dir=root, findings_path=root / "findings.json",
+            ))
+            statuses = {c.status for c in inv.coverage}
+            self.assertEqual(
+                statuses,
+                {domain.CoverageStatus.MISSING, domain.CoverageStatus.SKIPPED, domain.CoverageStatus.IO_ERROR},
+            )
 
 
 class SingleReadAndBoundary(unittest.TestCase):

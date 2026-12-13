@@ -138,8 +138,8 @@ class MCPTests(unittest.TestCase):
                     resource = await client.read_resource('ui://developer-observability/dashboard')
                     html = resource.contents[0]
                     self.assertEqual(html.mime_type, 'text/html;profile=mcp-app')
-                    self.assertIn('Needs you', html.text)
-                    self.assertIn('What we know', html.text)
+                    self.assertIn('Developer Observability', html.text)
+                    self.assertIn('data-scale', html.text)
                     self.assertNotIn('cdn.', html.text)
                     self.assertIn('connectDomains', json.dumps(html.meta))
 
@@ -163,12 +163,17 @@ class MCPTests(unittest.TestCase):
         self.assertEqual(before, (ROOT/'ui/dashboard.html').read_bytes())
 
     def test_shipped_bundle_includes_calm_issue_view(self):
-        """The shipped dashboard contains the approved progressive issue view."""
+        """The shipped dashboard contains the redesign Inbox shell."""
         source = (ROOT/'ui/template.html').read_text() + (ROOT/'ui/app.js').read_text()
         bundle = (ROOT/'ui/dashboard.html').read_text()
-        for marker in ('Needs you', 'What we know', 'Timeframe', 'Raw data', 'Show all', 'A−', 'A+'):
+        for marker in ('Developer Observability', 'data-scale', 'A+', '/api/inbox', 'hero-title'):
             self.assertIn(marker, source)
             self.assertIn(marker, bundle)
+        # A− may be literal or `\u2212` after minify
+        self.assertTrue('A−' in source or 'A\u2212' in source)
+        self.assertTrue('A−' in bundle or r'A\u2212' in bundle or 'A\u2212' in bundle)
+        self.assertNotIn('Round lens', source)
+        self.assertNotIn('/api/issues', source)
 
     def test_hidden_elements_and_minimum_text_scale(self):
         """The viewer keeps hidden elements hidden and text at 16px or larger."""

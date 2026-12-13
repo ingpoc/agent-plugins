@@ -37,18 +37,16 @@ class IslandTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         app = (root / 'ui/app.js').read_text()
         server = (root / 'runtime/server.py').read_text()
-        backend = (root / 'runtime/backend/observability_api.py').read_text()
-        self.assertIn("function load()", app)
-        # load() must call the same observability_issues path as the agent.
-        # Compact no-space form is not required; pr defaults to current and is passed through.
         compact = "".join(app.split())
-        self.assertIn("pr='current'", compact)
-        self.assertIn("tool('observability_issues',{project_id:project,pr,scope,from_time:from,to_time:", compact)
+        # Inbox redesign: same public snapshot path for HTTP viewer and MCP tool.
+        self.assertIn("fetch(`/api/inbox?${q}`)", app)
+        self.assertIn("tool('observability_inbox',{", compact)
+        self.assertIn("def observability_inbox(", server)
+        self.assertIn("public_inbox_page", server)
+        # Legacy BCL list tool remains for non-Inbox callers.
         self.assertIn("def observability_issues(", server)
-        self.assertIn("from backend.issue_state import build_issues", server)
-        self.assertIn("return invoke('issues'", server)  # compatibility for projects without a BCL tracker
-        self.assertIn("def issues(self, project_id", backend)
-        self.assertNotIn('_matches_issue_filters', app, 'filter semantics belong to the shared issues API')
+        self.assertNotIn("tool('observability_issues'", compact)
+        self.assertNotIn("/api/issues", app)
 
     def setUp(self):
         island.FAILURES['count'] = 0

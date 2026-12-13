@@ -1,1028 +1,835 @@
 import {App} from '@modelcontextprotocol/ext-apps';
 
-const $ = id => document.getElementById(id);
 const http = Boolean(globalThis.DEVOBS_VIEWER);
-const app = http ? null : new App({name: 'Developer observability', version: '0.1.2'});
-const colors = {
-  regressed: '#b3261e', blocked: '#d4583f', in_progress: '#2457a6', untested: '#cfd2ce',
-  parked: '#d9a441', resolved: '#25684c', new: '#2457a6', reoccurred: '#9a5b00',
-  fixed: '#25684c', worked: '#cfd2ce', inconclusive: '#8d9397'
-};
-const labels = {
-  regressed: 'Regressed', blocked: 'Blocked', in_progress: 'In progress', untested: 'Untested',
-  parked: 'Parked', resolved: 'Resolved', new: 'New', reoccurred: 'Failed again',
-  fixed: 'Fixed', worked: 'Worked on', inconclusive: 'Inconclusive'
-};
-const PRESETS = ['Now', 'Last test run', '1 h', '6 h', '24 h', '7 d', 'This PR'];
-const PRESET_FROM = {'1 h': 'now-1h', '6 h': 'now-6h', '24 h': 'now-24h', '7 d': 'now-7d'};
+const app = http ? null : new App({name: 'Developer observability', version: '0.1.55'});
+const root = () => document.getElementById('app');
+const errEl = () => document.getElementById('error');
 
-let data = {issues: [], rounds: [], runs: [], lists: {projects: [], prs: []}};
-let project = 'agent-plugins', pr = 'current', round = null, scope = 'now';
-let from = null, to = null, run = null, openGroup = null, showAll = false, drawer = null;
-let keyOn = false, jobsOn = false, cycAll = false, statsOn = false;
-let timeLabel = 'Now', generation = 0, lastFocus = null, openerSelector = null, dragging = null;
+const STATES = new Set(['Active', 'Needs recheck', 'Needs decision', 'Verifying', 'Resolved']);
+const FLAGS = new Set(['New', 'Regressed']);
+const SEV_N = {Critical: 4, High: 3, Medium: 2, Low: 1};
+const GLYPH = {Active: '●', 'Needs recheck': '▲', 'Needs decision': '◆', Verifying: '◐', Resolved: '✓'};
+const TABS = ['inbox', 'changes', 'activity', 'coverage', 'usage', 'issue'];
+const FILTS = new Set(['all', 'new', 'regressed', 'Needs decision', 'Needs recheck', 'Verifying', 'Active', 'Resolved']);
 
-function prUnset(value) {
-  return !value || value === 'current';
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+}[c]));
+
+const initialShared = () => ({
+  sel: null, filt: 'all', proj: null, day: null, bcl: false, tab: 'inbox',
+  y: 0, since: false, sort: 'priority', q: '', snapshot: null, card: false,
+});
+
+/** Host / List / Drawer machines with shared scope generation (design §3.8). */
+function createStore() {
+  return {
+    host: 'Booting', // Booting | Bound | Disconnected
+    list: 'Idle', // Idle | Loading | Ready | Appending | Error
+    drawer: 'Closed', // Closed | Loading | Loaded | Error
+    generation: 0,
+    requestId: 0,
+    drawerReq: 0,
+    discarded: 0,
+    scale: 1,
+    urlOpen: false,
+    more: false,
+    foc: 0,
+    timelineOpen: false,
+    shared: initialShared(),
+    page: null, // validated inbox_page
+    evidence: null,
+    error: null,
+  };
 }
 
-function prNumber() {
-  const chosen = prUnset(pr) ? (data.pr || pr) : pr;
-  return String(chosen || '').replace(/^#/, '');
+let S = createStore();
+const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+function tool(name, args) {
+  return app.callServerTool({name, arguments: args}).then((r) => {
+    const d = r.structuredContent ?? JSON.parse(r.content?.find((x) => x.type === 'text')?.text ?? '{}');
+    if (r.isError || d.error) throw Error(d.error || 'tool_error');
+    return d;
+  });
 }
 
-function publicRef(ref) {
-  if (!ref) return '';
-  const raw = String(ref);
-  const check = raw.match(/^check:([^:]+)/);
-  if (check) return ` · run ${esc(check[1].split('-')[0])}`;
-  return ` · ${esc(raw)}`;
-}
-
-function openerFor(id, node) {
-  const value = CSS.escape(String(id));
-  if (node && node.classList && node.classList.contains('act') && node.dataset.open === String(id)) {
-    return `.need .act[data-open="${value}"]`;
+async function fetchInbox(params) {
+  const q = new URLSearchParams();
+  q.set('format', 'full');
+  q.set('limit', '20');
+  if (params.project) q.set('project', params.project);
+  if (params.cursor) q.set('cursor', params.cursor);
+  if (http) {
+    const res = await fetch(`/api/inbox?${q}`);
+    const data = await res.json();
+    if (data.error) throw Error(data.error);
+    return data;
   }
-  return `.rows .row[data-open="${value}"]`;
+  return tool('observability_inbox', {
+    project_id: params.project || undefined,
+    limit: 20,
+    format: 'full',
+  });
 }
 
-const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
-const tool = async (name, args) => {
-  const r = await app.callServerTool({name, arguments: args});
-  const d = r.structuredContent ?? JSON.parse(r.content?.find(x => x.type === 'text')?.text ?? '{}');
-  if (r.isError || d.error) throw Error(d.error);
-  return d;
-};
-
-function pad(n) { return String(n).padStart(2, '0'); }
-
-function istParts(value) {
-  if (!value) return null;
-  const d = new Date(value);
-  if (Number.isNaN(+d)) return null;
-  const parts = Object.fromEntries(new Intl.DateTimeFormat('en', {
-    timeZone: 'Asia/Kolkata', year: 'numeric', month: 'short', day: 'numeric',
-    hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
-  }).formatToParts(d).map(x => [x.type, x.value]));
-  return parts;
-}
-
-function formatTime(value, withDate = false) {
-  const p = istParts(value);
-  if (!p) return '';
-  const clock = `${p.hour}:${p.minute}`;
-  if (!withDate && isToday(value)) return clock;
-  return `${Number(p.day)} ${p.month} ${clock}`;
-}
-
-function isToday(value) {
-  return new Date(value).toLocaleDateString('en-CA', {timeZone: 'Asia/Kolkata'})
-    === new Date().toLocaleDateString('en-CA', {timeZone: 'Asia/Kolkata'});
-}
-
-function textInput(value) {
-  const p = istParts(value);
-  if (!p) return '';
-  const month = String(['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'].indexOf(p.month) + 1).padStart(2, '0');
-  return `${p.year}-${month}-${pad(p.day)} ${p.hour}:${p.minute}`;
-}
-
-function parseIstInput(value) {
-  const text = String(value || '').trim();
-  if (!text) return null;
-  const match = text.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/);
-  if (!match) return null;
-  return `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:00+05:30`;
-}
-
-function relativeName(fromValue, toValue) {
-  if (fromValue === 'now-1h' && toValue === 'now') return '1 h';
-  if (fromValue === 'now-6h' && toValue === 'now') return '6 h';
-  if (fromValue === 'now-24h' && toValue === 'now') return '24 h';
-  if (fromValue === 'now-7d' && toValue === 'now') return '7 d';
-  return null;
-}
-
-function windowRangeLabel(fromValue, toValue) {
-  const named = relativeName(fromValue, toValue);
-  if (named) return named;
-  if (fromValue && toValue) {
-    const start = formatTime(fromValue, !isToday(fromValue));
-    const end = toValue === 'now' ? 'now' : formatTime(toValue, !isToday(toValue));
-    if (start && end) return `${start}–${end}`;
+async function fetchEvidence(issueId, snapshotId) {
+  if (http) {
+    const q = new URLSearchParams({issue: issueId});
+    if (snapshotId) q.set('snapshot_id', snapshotId);
+    if (S.shared.proj) q.set('project', S.shared.proj);
+    const res = await fetch(`/api/inbox/evidence?${q}`);
+    const data = await res.json();
+    if (data.error) throw Error(data.error);
+    return data;
   }
-  return null;
+  return tool('observability_inspect_issue', {
+    project_id: S.shared.proj || 'agent-plugins',
+    issue_id: issueId,
+    inbox: true,
+    snapshot_id: snapshotId,
+  });
 }
 
-function currentPrs() {
-  const rows = data.lists?.prs || [];
-  const forProject = rows.filter(row => !row.project || row.project === project);
-  return forProject.length ? forProject : rows;
-}
-
-function currentPrRow() {
-  const wanted = String(pr || '').replace(/^#/, '');
-  return currentPrs().find(row => String(row.pr) === wanted) || currentPrs()[0];
-}
-
-function latestPr() {
-  return currentPrs()[0] || null;
-}
-
-function applyCascade(change) {
-  const lists = data.lists || {projects: [], prs: []};
-  if ('project' in change) {
-    project = change.project;
-    const prs = (lists.prs || []).filter(row => row.project === project);
-    const chosen = prs[0] || (lists.prs || [])[0];
-    pr = String(chosen?.pr || 'current');
-    round = chosen?.latest_round ?? null;
-    return;
-  }
-  if ('pr' in change) {
-    pr = String(change.pr).replace(/^#/, '');
-    const match = (lists.prs || []).find(row => String(row.pr) === pr);
-    if (match?.project) project = match.project;
-    round = match?.latest_round ?? null;
-    return;
-  }
-  if ('round' in change) {
-    round = change.round === 'current' ? (currentPrRow()?.latest_round ?? null) : Number(change.round);
-  }
-}
-
-function urlState() {
+function parseUrl() {
   const q = new URL(location.href).searchParams;
-  if (q.has('project')) project = q.get('project');
-  if (q.has('pr')) pr = q.get('pr').replace(/^#/, '');
-  if (q.has('round')) {
-    round = q.get('round') === 'current' ? 'current' : Number(q.get('round'));
-    scope = `round:${round}`;
+  const sh = initialShared();
+  if (q.get('view') && TABS.includes(q.get('view'))) sh.tab = q.get('view');
+  if (q.has('issue')) sh.sel = q.get('issue');
+  if (q.has('f')) {
+    const raw = q.get('f').replace(/-/g, ' ');
+    const mapped = [...FILTS].find((f) => f.toLowerCase() === raw.toLowerCase()) || raw;
+    if (FILTS.has(mapped)) sh.filt = mapped;
   }
-  if (q.has('run')) {
-    run = q.get('run');
-    scope = 'window';
-    timeLabel = run === 'last' ? 'Last test run' : 'Test run';
-  } else if (q.has('from') && q.has('to')) {
-    from = q.get('from');
-    to = q.get('to');
-    scope = 'window';
-    timeLabel = relativeName(from, to) || (from === 'pr' ? 'This PR' : 'Custom');
-  } else if (q.has('scope')) {
-    scope = q.get('scope');
+  if (q.has('p')) sh.proj = q.get('p');
+  if (q.has('d') && q.get('d') !== '') sh.day = Number(q.get('d'));
+  if (q.get('since') === '1') sh.since = true;
+  if (q.get('sort') === 'latest' || q.get('sort') === 'priority') sh.sort = q.get('sort');
+  if (q.get('bcl') === '1') sh.bcl = true;
+  if (q.has('y')) sh.y = Math.max(0, Number(q.get('y')) || 0);
+  if (q.has('snapshot')) sh.snapshot = q.get('snapshot');
+  if (q.get('card') === '1') sh.card = true;
+  return sh;
+}
+
+function urlOf(sh) {
+  const p = [`view=${sh.tab}`];
+  if (sh.sel) p.push(`issue=${encodeURIComponent(sh.sel)}`);
+  if (sh.filt !== 'all') p.push(`f=${encodeURIComponent(String(sh.filt).split(' ').join('-').toLowerCase())}`);
+  if (sh.proj) p.push(`p=${encodeURIComponent(sh.proj)}`);
+  if (sh.day !== null && sh.day !== undefined) p.push(`d=${sh.day}`);
+  if (sh.since) p.push('since=1');
+  if (sh.sort !== 'priority') p.push(`sort=${sh.sort}`);
+  if (sh.bcl) p.push('bcl=1');
+  if (sh.y > 0) p.push(`y=${Math.round(sh.y)}`);
+  if (sh.snapshot || S.page?.snapshot_id) p.push(`snapshot=${encodeURIComponent(sh.snapshot || S.page.snapshot_id)}`);
+  if (sh.card) p.push('card=1');
+  return `/?${p.join('&')}`;
+}
+
+function syncUrl() {
+  const next = urlOf(S.shared);
+  if (`${location.pathname}${location.search}` !== next) history.replaceState(null, '', next);
+}
+
+function patchShared(p) {
+  S.shared = {...S.shared, ...p};
+  syncUrl();
+}
+
+function causeText(parts) {
+  if (!parts) return '-';
+  const sig = parts.signature || '-';
+  const check = parts.check || '-';
+  const n = parts.count ?? 0;
+  const diff = parts.diff || '-';
+  return `${sig} · ${check} · ×${n} · ${diff}`;
+}
+
+function sevMark(band) {
+  const n = SEV_N[band] || 1;
+  const crit = band === 'Critical' ? ' critical' : '';
+  return `<span class="sev${crit}" aria-label="Severity ${esc(band)}"><span aria-hidden>${'■'.repeat(n)}${'□'.repeat(4 - n)}</span> ${esc(band)}</span>`;
+}
+
+function stateTag(state) {
+  const c = (state === 'Needs recheck' || state === 'Needs decision') ? 'var(--amber)'
+    : state === 'Resolved' ? 'var(--green)' : 'var(--sub)';
+  return `<span class="state-tag${reducedMotion() ? '' : ' do-fade'}" style="color:${c}"><span aria-hidden>${GLYPH[state] || '●'}</span> ${esc(state)}</span>`;
+}
+
+function bclOn() {
+  return Boolean(S.shared.bcl && S.page?.bcl_available);
+}
+
+function allIssues() {
+  const page = S.page;
+  if (!page) return [];
+  const rows = [...(page.rows || [])];
+  if (page.hero) {
+    const heroAsRow = {
+      id: page.hero.id,
+      rank: 1,
+      title: page.hero.title,
+      project: page.hero.project,
+      score: page.hero.score,
+      band: page.hero.band,
+      state: page.hero.state,
+      flag: page.hero.flag,
+      last_seen: page.hero.last_seen,
+      next_action: page.hero.next_action || page.hero.primary_action,
+      cause_parts: page.hero.cause_parts,
+      bcl: page.hero.bcl,
+      cause: page.hero.cause,
+      impact: page.hero.impact,
+      primary_action: page.hero.primary_action,
+      _hero: true,
+    };
+    if (!rows.some((r) => r.id === heroAsRow.id)) rows.unshift(heroAsRow);
   }
-  if (q.has('group')) openGroup = q.get('group');
-  if (q.has('drawer')) drawer = q.get('drawer');
-  keyOn = q.get('key') === '1';
-  jobsOn = q.get('jobs') === 'open';
-  cycAll = q.get('cycles') === 'all';
-  statsOn = q.get('stats') === 'open';
+  return rows;
 }
 
-function updateUrl() {
-  const u = new URL(location.href);
-  for (const key of ['project', 'pr', 'round', 'scope', 'from', 'to', 'run', 'group', 'drawer', 'key', 'jobs', 'cycles', 'stats']) {
-    u.searchParams.delete(key);
+function pass(r, sh) {
+  if (sh.filt === 'new' && r.flag !== 'New') return false;
+  if (sh.filt === 'regressed' && r.flag !== 'Regressed') return false;
+  if (sh.filt !== 'all' && sh.filt !== 'new' && sh.filt !== 'regressed' && r.state !== sh.filt) return false;
+  if (sh.proj && r.project !== sh.proj && r.project?.toLowerCase() !== String(sh.proj).toLowerCase()) return false;
+  if (sh.q) {
+    const hay = `${r.title} ${r.id}`.toLowerCase();
+    if (!hay.includes(sh.q.toLowerCase())) return false;
   }
-  if (project) u.searchParams.set('project', project);
-  if (pr) u.searchParams.set('pr', pr);
-  if (run) {
-    u.searchParams.set('run', run);
-  } else if (from && to) {
-    u.searchParams.set('from', from);
-    u.searchParams.set('to', to);
-  } else if (round != null && !Number.isNaN(Number(round))) {
-    u.searchParams.set('round', String(round));
+  return true;
+}
+
+function ranked(rows, sort) {
+  const a = [...rows];
+  if (sort === 'latest') {
+    return a.sort((x, y) => String(y.last_seen).localeCompare(String(x.last_seen)) || (y.score - x.score));
   }
-  if (openGroup) u.searchParams.set('group', openGroup);
-  if (drawer) u.searchParams.set('drawer', drawer);
-  if (drawer && keyOn) u.searchParams.set('key', '1');
-  if (drawer && jobsOn) u.searchParams.set('jobs', 'open');
-  if (drawer && cycAll) u.searchParams.set('cycles', 'all');
-  if (statsOn) u.searchParams.set('stats', 'open');
-  history.replaceState(null, '', u);
+  return a.sort((x, y) => (x.rank - y.rank) || (y.score - x.score) || (x.id < y.id ? -1 : 1));
 }
 
-function issuesQuery() {
-  const q = new URLSearchParams({project, include: 'trail,jobs,rollup'});
-  if (pr && pr !== 'current') q.set('pr', pr);
-  if (run) q.set('run', run);
-  else {
-    if (round != null && !Number.isNaN(Number(round))) q.set('round', String(round));
-    else q.set('scope', scope);
-    if (from && to) {
-      q.set('from', from);
-      q.set('to', to);
-    }
-  }
-  return q;
+function heroOf(rows, sh) {
+  const top = ranked(rows, 'priority');
+  const flagged = top.filter((r) => r.flag === 'New' || r.flag === 'Regressed');
+  return sh.since && flagged.length ? flagged[0] : top[0];
 }
 
-async function load() {
-  const request=++generation;
-  try {
-    $('error').hidden = true;
-    const q = issuesQuery();
-    const result = http
-      ? await (await fetch(`/api/issues?${q}`)).json()
-      : await tool('observability_issues', {
-          project_id: project, pr, scope, from_time: from, to_time: to,
-          round: round != null ? String(round) : undefined,
-          run: run || undefined, include: ['trail', 'jobs', 'rollup']
-        });
-    if(request!==generation)return;
-    if (result.error) throw Error(result.error);
-    data = result;
-    if (result.pr && prUnset(pr)) pr = String(result.pr).replace(/^#/, '');
-    if (result.round != null && run == null && !(from && to)) round = result.round;
-    if (result.run_note && !result.run) timeLabel = result.run_note;
-    else if (from && to && !run) timeLabel = windowRangeLabel(from, to) || timeLabel;
-    else if (result.run && result.run.recorded) timeLabel = runLabel(result.run);
-    render();
-  } catch (e) {
-    if(request!==generation)return;
-    $('error').hidden = false;
-    $('error').textContent = `Unable to load issues · ${e.message}`;
-  }
+function fontCtl() {
+  return `<span style="display:inline-flex;gap:4px">
+    <button class="pill" type="button" data-scale="-0.1" title="Smaller text">A−</button>
+    <button class="pill" type="button" data-scale="0.1" title="Larger text">A+</button>
+  </span>`;
 }
 
-function runLabel(row, fallback = 'run time not recorded') {
-  if (!row) return fallback;
-  const start = row.started_at || row.start || row.installed_at;
-  const end = row.ended_at || row.end;
-  const prLabel = row.pr ? `#${String(row.pr).replace(/^#/, '')}` : (pr ? `#${pr}` : '');
-  const roundLabel = row.round != null ? ` R${row.round}` : '';
-  if (!start || !end) return `${prLabel}${roundLabel} run · ${fallback}`.trim();
-  return `${prLabel}${roundLabel} run · ${formatTime(start)}–${formatTime(end)}`.replace(/^\s+/, '');
+function bclSwitch() {
+  const enabled = Boolean(S.page?.bcl_available);
+  const on = bclOn();
+  return `<button type="button" class="switch" role="switch" aria-checked="${on}" aria-disabled="${!enabled}"
+    title="${enabled ? 'BCL layer' : 'No BCL data'}" data-bcl-toggle ${enabled ? '' : 'disabled'}>
+    <span class="track${on ? ' on' : ''}"><span class="knob"></span></span>
+    BCL${!enabled ? '<span style="color:var(--sub)"> · No BCL data</span>' : ''}
+  </button>`;
 }
 
-function lastRecordedRun() {
-  const wanted = String(pr || data.pr || '').replace(/^#/, '');
-  const runs = [...(data.runs || [])].filter(row => {
-    const recorded = (row.started_at || row.installed_at) && (row.ended_at || row.end);
-    if (!recorded) return false;
-    if (!wanted || wanted === 'current') return true;
-    return String(row.pr || '').replace(/^#/, '') === wanted;
-  });
-  if (!runs.length) return null;
-  return runs.sort((a, b) => {
-    const ta = new Date(a.started_at || a.installed_at).getTime();
-    const tb = new Date(b.started_at || b.installed_at).getTime();
-    return ta - tb;
-  }).at(-1);
+function topBar() {
+  const sh = S.shared;
+  const stale = S.page?.coverage?.stale;
+  const staleN = (S.page?.coverage?.sources || []).filter((s) => s.status === 'stale').length;
+  const actN = allIssues().filter((r) => r.flag === 'New' || r.flag === 'Regressed').length;
+  const cur = sh.tab === 'issue' ? 'inbox' : sh.tab;
+  const nav = [
+    ['inbox', 'Inbox', ''],
+    ['changes', 'Changes', ''],
+    ['activity', 'Activity', actN ? String(actN) : ''],
+    ['coverage', 'Coverage', stale ? `▲ ${staleN}` : ''],
+    ['usage', 'Usage', ''],
+  ];
+  return `<div class="top">
+    <div class="top-row">
+      <span class="brand">Developer Observability</span>
+      ${stale ? `<button type="button" class="pill" data-tab="coverage"><span class="badge stale">▲ ${staleN} stale</span></button>` : ''}
+      ${fontCtl()}
+      <button type="button" class="pill${S.urlOpen ? ' active' : ''}" data-url-toggle title="Same state in the browser viewer">↗ Viewer</button>
+    </div>
+    <div class="tabs" role="tablist">
+      ${nav.map(([k, label, badge]) => `<button type="button" class="tab" role="tab" data-tab="${k}" aria-current="${k === cur ? 'page' : 'false'}">${label}${badge ? ` <span class="badge${k === 'coverage' && stale ? ' stale' : ''}">${esc(badge)}</span>` : ''}</button>`).join('')}
+    </div>
+    ${S.urlOpen ? `<div class="url-bar do-fade"><span class="mono" style="color:var(--ink)">${esc(`127.0.0.1:8780${urlOf(sh)}`)}</span></div>` : ''}
+  </div>`;
 }
 
-function setPreset(name) {
-  closePops();
-  run = null;
-  from = null;
-  to = null;
-  timeLabel = name;
-  if (name === 'Now') {
-    scope = round != null ? `round:${round}` : 'now';
-    updateUrl();
-    load();
-    return;
-  }
-  if (name === 'Last test run') {
-    const last = lastRecordedRun();
-    run = 'last';
-    scope = 'window';
-    from = null;
-    to = null;
-    if (!last || !((last.started_at || last.installed_at) && (last.ended_at || last.end))) {
-      const prLabel = `#${prNumber()}`;
-      timeLabel = `no ${prLabel} run yet`;
-      $('time-label').textContent = timeLabel;
-      updateUrl();
-      load();
-      return;
-    }
-    timeLabel = runLabel(last);
-    updateUrl();
-    load();
-    return;
-  }
-  scope = 'window';
-  if (name === 'This PR') {
-    const opened = data.pull_request?.opened_at;
-    if (!opened) {
-      timeLabel = 'PR opened time not recorded';
-      $('time-label').textContent = timeLabel;
-      updateUrl();
-      render();
-      return;
-    }
-    from = opened;
-    to = 'now';
-  } else if (PRESET_FROM[name]) {
-    from = PRESET_FROM[name];
-    to = 'now';
-  }
-  updateUrl();
-  load();
+function renderHero(hero) {
+  if (!hero) return '';
+  const page = S.page;
+  const band = hero.band || page.band;
+  const bcl = bclOn() && hero.bcl;
+  const since = S.shared.since;
+  return `<div class="hero" data-hero>
+    <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:6px">
+      <div class="label">${since ? 'Top new or regressed' : 'Top issue'}</div>
+      <span style="margin-left:auto">${sevMark(band)} <span style="color:var(--sub)">· ${esc(hero.score)}</span></span>
+      ${stateTag(hero.state)}
+    </div>
+    <div class="hero-title" data-hero-title>${esc(hero.title)}</div>
+    <div class="hero-cause">${esc(hero.cause || '')}</div>
+    <div class="cause" style="margin-top:4px">${esc(causeText(hero.cause_parts))}</div>
+    <div style="display:flex;flex-wrap:wrap;gap:16px;margin-top:10px;color:var(--sub);font-size:1rem">
+      <span style="color:var(--ink);font-weight:600">${esc(hero.impact || '')}</span>
+      <span>Last ${esc(hero.last_seen || '')}</span>
+      <span>${esc(hero.project)}${bcl ? ` · PR ${hero.bcl.pr != null ? '#' + hero.bcl.pr : '—'} · ${esc(hero.bcl.round)}` : ''}</span>
+    </div>
+    <div style="margin-top:14px"><button type="button" class="btn primary" data-open="${esc(hero.id)}">${esc(hero.primary_action || hero.next_action || 'Open')} →</button></div>
+  </div>`;
 }
 
-function setWindow() {
-  from = parseIstInput($('from').value);
-  to = parseIstInput($('to').value);
-  if (!from || !to) return;
-  run = null;
-  scope = 'window';
-  timeLabel = windowRangeLabel(from, to) || [textInput(from), textInput(to)].filter(Boolean).join('–') || 'Custom';
-  updateUrl();
-  load();
+function renderGlance() {
+  const c = S.page?.counts || {new: {value: 0, delta: 0}, regressions: {value: 0, delta: 0}, needs_decision: {value: 0, delta: 0}};
+  const items = [
+    ['new', 'New since last look', c.new],
+    ['regressed', 'Regressions', c.regressions],
+    ['Needs decision', 'Need a decision', c.needs_decision],
+  ];
+  return `<div class="glance" data-glance>${items.map(([f, label, cd]) => {
+    const active = S.shared.filt === f;
+    const delta = f !== 'Needs decision' && cd.delta > 0 ? `<span style="margin-left:auto;color:var(--sub)">+${cd.delta}</span>` : '';
+    return `<button type="button" class="glance-item" data-filt="${esc(f)}" aria-pressed="${active}">
+      <span class="glance-n">${cd.value}</span><span>${esc(label)}</span>${delta}
+    </button>`;
+  }).join('')}</div>`;
 }
 
-function setRun(id) {
-  const row = (data.runs || []).find(item => String(item.id || item.run_id) === String(id));
-  closePops();
-  if (!row || !((row.started_at || row.installed_at) && (row.ended_at || row.end))) {
-    timeLabel = 'run time not recorded';
-    $('time-label').textContent = timeLabel;
-    run = null;
-    from = null;
-    to = null;
-    updateUrl();
-    render();
-    return;
-  }
-  run = String(id);
-  from = null;
-  to = null;
-  scope = 'window';
-  timeLabel = runLabel(row);
-  updateUrl();
-  load();
+function renderTimeline() {
+  const t = S.page?.timeline || [];
+  const total = t.reduce((a, d) => a + d.count, 0);
+  const today = t[6]?.count ?? 0;
+  const m = Math.max(1, ...t.map((d) => d.count));
+  const spark = `<svg width="70" height="20" viewBox="0 0 70 20" aria-hidden style="display:block">${t.map((d, i) => {
+    const h = Math.max(2, (d.count / m) * 18);
+    return `<rect x="${i * 10 + 1}" y="${20 - h}" width="7" height="${h}" rx="1" fill="var(--sub)"/>`;
+  }).join('')}</svg>`;
+  const open = S.timelineOpen;
+  const day = S.shared.day;
+  return `<div class="timeline">
+    <button type="button" class="timeline-head" data-timeline-toggle>
+      <span style="color:var(--sub)">${open ? '▾' : '▸'}</span>
+      <span style="font-weight:600">Timeline</span>
+      ${spark}
+      <span style="color:var(--sub)">${today} failures today · ${total} in 7 d</span>
+      ${day !== null && day !== undefined ? `<span style="margin-left:auto"><span class="pill active">${esc(t[day]?.day || day)} ✕</span></span>` : ''}
+    </button>
+    ${open ? `<div class="timeline-grid do-open">${t.map((d, i) => `<button type="button" class="day" data-day="${i}" aria-pressed="${day === i}">
+      <div style="font-size:1rem;color:var(--sub)">${esc(d.day.slice(5))}</div>
+      <div style="font-size:calc(16px*var(--scale));font-weight:650">${d.count}</div>
+      <div style="height:4px;border-radius:2px;background:var(--line);margin-top:4px"><div style="width:${(d.count / m) * 100}%;height:4px;border-radius:2px;background:var(--sub)"></div></div>
+    </button>`).join('')}</div>` : ''}
+  </div>`;
 }
 
-function closePops() {
-  for (const id of ['project-pop', 'pr-pop', 'round-pop', 'time-pop']) {
-    const node = $(id);
-    if (node) node.hidden = true;
-    const button = $(id.replace('-pop', ''));
-    if (button) button.setAttribute('aria-expanded', 'false');
-  }
-}
-
-function toggle(id) {
-  const pop = $(id);
-  const wasHidden = pop.hidden;
-  closePops();
-  pop.hidden = !wasHidden ? true : false;
-  const button = $(id.replace('-pop', ''));
-  if (button) button.setAttribute('aria-expanded', String(!pop.hidden));
-}
-
-function breadcrumbRound(selectedRound, selectedRun, runRecord, windowView) {
-  // A selected run takes its own round; other window views show a dash.
-  if (selectedRun) {
-    const value = runRecord && runRecord.round != null ? Number(runRecord.round) : null;
-    return value != null && !Number.isNaN(value) ? value : null;
-  }
-  if (windowView) return null;
-  const value = selectedRound != null ? Number(selectedRound) : null;
-  return value != null && !Number.isNaN(value) ? value : null;
-}
-
-function scopeBar() {
-  $('project-label').textContent = (data.lists?.projects || []).find(row => row.id === project)?.label || 'Agent Plugins';
-  const row = currentPrRow();
-  $('pr-label').textContent = row ? `#${row.pr}` : (pr && pr !== 'current' ? `#${pr}` : '');
-  const shown = breadcrumbRound(round, run, data.run, Boolean((from && to) || scope === 'window'));
-  $('round-label').textContent = shown != null ? `R${shown}` : 'R—';
-  $('time-label').textContent = timeLabel;
-}
-
-function isWindow() {
-  return Boolean(run || (from && to) || scope === 'window' || data.scope === 'window');
-}
-
-function groupByState() {
-  // Render the server-computed state / window_reason; never recompute it here.
-  const states = isWindow()
-    ? ['regressed', 'new', 'reoccurred', 'fixed', 'worked', 'inconclusive']
-    : ['regressed', 'blocked', 'in_progress', 'untested', 'parked', 'resolved'];
-  return states.map(s => [s, data.issues.filter(i => isWindow() ? i.window_reason === s : i.state === s)])
-    .filter(([, list]) => list.length);
-}
-
-function needWhat(i) {
-  if (i.state === 'regressed') return 'Failed after resolution';
-  const n = i.attempts || 0;
-  // Blocked with no failed attempt is a hold set on the list or lane, not a broken fix.
-  return n ? `Blocked · ${n} failure${n === 1 ? '' : 's'}` : 'Blocked on the list · no failed runs';
-}
-
-function needRows() {
-  const failures = data.issues
-    .filter(i => ['regressed', 'blocked'].includes(i.state))
-    .sort((a, b) => (b.state === 'regressed') - (a.state === 'regressed'))
-    .slice(0, 2);
-  const fresh = data.issues.filter(i => i.state === 'untested').length;
-  const rows = failures.map(i => `<div class="need" title="${esc(i.last_evidence?.summary || i.summary)}"><span class="id mono"><span class="dot" style="background:${colors[i.state]}"></span>${esc(i.id)}</span><span class="what">${esc(needWhat(i))}</span><button class="act" data-open="${esc(i.id)}">Review</button></div>`);
-  if (fresh && rows.length < 3) {
-    rows.push(`<div class="need"><span class="id mono"><span class="dot" style="background:${colors.untested}"></span>${fresh} untested</span><span class="what">No attempts</span><button class="act" data-group="untested">Show</button></div>`);
-  }
-  return rows.length ? rows.join('') : '<div class="empty">Nothing needs your attention</div>';
-}
-
-function lastEvidence(i) {
-  const runScoped = i.check_outcome != null || i.check_at;
-  const e = runScoped
-    ? {at: i.check_at, kind: i.check_outcome, summary: i.check_reason}
-    : (i.last_evidence || {});
-  if (!e.at) return ['', 'muted', 'No check on record'];
-  const kind = ['pass', 'fixed', 'resolved', 'passed'].includes(e.kind) ? 'pass'
-    : ['fail', 'review_failed', 'owner_rejected', 'not_fixed', 'failed'].includes(e.kind) ? 'fail'
-    : (e.kind === 'inconclusive' || e.kind === 'blocked' || e.kind === 'stopped') ? 'inconclusive' : 'run';
-  const mark = kind === 'pass' ? '✓ ' : kind === 'fail' ? '× ' : kind === 'inconclusive' ? '○ ' : '● ';
-  return [`${mark}${formatTime(e.at, !isToday(e.at))}`, kind, `${i.check_reason || e.summary || e.kind} · ${formatTime(e.at, true)}`];
-}
-
-function rows(list, key) {
-  const ordered = [...list].sort((a, b) => (b.state === 'regressed') - (a.state === 'regressed') || String(b.last_seen_at || '').localeCompare(String(a.last_seen_at || '')));
-  const shown = showAll ? ordered : ordered.slice(0, 8);
-  return `<div class="rows">${shown.map(i => {
-    const [t, c, tip] = lastEvidence(i);
-    const carried = i.origin_label && String(i.origin_label).includes('carried')
-      ? `<span class="muted origin"> · ${esc(i.origin_label)}</span>` : '';
-    return `<button class="row" data-open="${esc(i.id)}" title="${esc(tip)}"><span class="mono">${esc(i.id)}</span><span class="title" title="${esc(i.title)}">${esc(i.title)}${carried}</span>${cue(i)}<span class="e ${c}">${esc(t)}</span></button>`;
-  }).join('')}${ordered.length > 8 && !showAll ? `<button class="more" data-more="${esc(key)}">Show all ${ordered.length}</button>` : ''}</div>`;
-}
-
-function headline() {
-  const counts = data.counts || {};
-  const byState = counts.by_state || {};
-  const byReason = counts.by_reason || {};
-  const total = data.issues.length;
-  const prLabel = `#${prNumber()}`;
-  const rLabel = data.round != null ? `R${data.round}` : (round != null ? `R${round}` : '');
-  if (data.run_note && !data.run) {
-    const other = data.last_other_run ? `last: ${runLabel(data.last_other_run)}` : '';
-    return `${esc(data.run_note)}${other ? `<div class="d" style="margin-top:8px;font-size:1rem">${esc(other)}</div>` : ''}`;
-  }
-  if (isWindow()) {
-    if (data.run && (counts.tested != null || byReason.inconclusive || byReason.fixed)) {
-      const tested = counts.tested ?? total;
-      const fixed = counts.fixed ?? byReason.fixed ?? 0;
-      const inconclusive = counts.inconclusive ?? byReason.inconclusive ?? 0;
-      const bits = [`${tested} tested`, `${fixed} fixed`, `${inconclusive} inconclusive`];
-      if (byReason.regressed) bits.splice(1, 0, `<span class="bad">Regressed ${byReason.regressed}</span>`);
-      return `${bits.join('<span class="d">·</span>')}<div class="d" style="margin-top:8px;font-size:1rem">${esc(runLabel(data.run) || timeLabel)}</div>`;
-    }
-    const bits = [`${total} <span class="d">in window</span>`];
-    if (byReason.new) bits.push(`New ${byReason.new}`);
-    if (byReason.regressed) bits.push(`<span class="bad">Regressed ${byReason.regressed}</span>`);
-    if (byReason.reoccurred) bits.push(`Failed again ${byReason.reoccurred}`);
-    if (byReason.fixed) bits.push(`Fixed ${byReason.fixed}`);
-    if (byReason.inconclusive) bits.push(`Inconclusive ${byReason.inconclusive}`);
-    const quiet = data.quiet_excluded;
-    const runBit = data.run ? runLabel(data.run) : timeLabel;
-    return `${bits.join('<span class="d">·</span>')}${quiet ? `<span class="d">·</span>${quiet} quiet` : ''}<div class="d" style="margin-top:8px;font-size:1rem">${esc(runBit)}</div>`;
-  }
-  const blocked = byState.blocked || 0;
-  const regressed = byState.regressed || 0;
-  const gate = data.gate || {};
-  const verified = gate.verified;
-  const threshold = gate.threshold;
-  const gateText = typeof threshold === 'number' ? ((verified ?? 0) >= threshold ? `${verified} verified · gate ${threshold} ✓` : `${verified ?? 0}/${threshold} verified`) : (typeof verified === 'number' ? `${verified} verified` : '');
-  const last = data.last_fail?.at ? `last fail ${formatTime(data.last_fail.at)}` : '';
-  // gate.threshold is the list's stored merge bar (BCL gate.merge_previous_pr_threshold), not its issue count.
-  const gateHTML = gateText && typeof threshold === 'number' ? `<span title="Merge gate: ${threshold} verified fixes on this list before the previous PR can merge">${gateText}</span>` : gateText;
-  const parts = [prLabel, rLabel, regressed ? `<span class="bad">${regressed} regressed</span>` : null, blocked ? `<span class="bad">${blocked} blocked</span>` : null, gateHTML, last].filter(Boolean);
-  return parts.join('<span class="d">·</span>');
-}
-
-const hotfixLabels = {
-  planned: 'Planned', verified: 'Candidate verified', authorized: 'Authorized to merge',
-  merged: 'Merged, rollover pending', rollover_registered: 'Successor registered',
-  complete: 'Complete'
-};
-
-function hotfixCard(row) {
+function renderPane(row) {
   if (!row) return '';
-  const link = (url, label) => url
-    ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${label}</a>` : '';
-  const counts = [row.carried_count != null ? `${row.carried_count} carried` : '',
-                  row.parked_count != null ? `${row.parked_count} parked` : ''].filter(Boolean);
-  return `<section class="hotfix-card" aria-labelledby="hotfix-title">
-    <h2 id="hotfix-title">Hotfix</h2>
-    <p><strong>${esc(row.title)}</strong> · ${esc(hotfixLabels[row.phase] || 'Unknown stage')}</p>
-    <p>${[link(row.source_pr, 'Source PR'), link(row.successor_pr, 'Successor PR'),
-          row.head ? `<code>${esc(row.head.slice(0, 12))}</code>` : '', ...counts.map(esc)].filter(Boolean).join(' · ')}</p>
-    ${row.next_action ? `<p>${esc(row.next_action)}</p>` : ''}
-    ${[['verification', 'Verification'], ['authority', 'Owner decision'], ['rollover', 'Rollover']].map(([facet, label]) =>
-      `<details data-hotfix-facet="${facet}"><summary>${label}</summary><div aria-live="polite"></div></details>`).join('')}
-  </section>`;
+  const bcl = bclOn() && row.bcl;
+  const ev = S.evidence;
+  return `<aside class="do-detail do-pane" data-selected-issue="${esc(row.id)}">
+    <div style="display:flex;align-items:center;gap:8px">
+      <div class="label">Issue</div>
+      <button type="button" aria-label="Close" data-close style="margin-left:auto;color:var(--sub);margin-bottom:6px">✕</button>
+    </div>
+    <div class="pane-title">${esc(row.title)}</div>
+    <div style="margin:4px 0 8px"><span class="mono">${esc(row.id)}${bcl ? ` · ${esc(row.bcl.round)}` : ''}</span></div>
+    <div style="display:flex;flex-wrap:wrap;gap:12px;margin-bottom:6px">${sevMark(row.band)} ${stateTag(row.state)}</div>
+    ${bcl ? `<div style="font-size:1rem;color:var(--sub);margin-bottom:6px">PR ${row.bcl.pr != null ? '#' + row.bcl.pr : '—'} · ${esc(row.bcl.round)} · ${esc(row.bcl.phase)}</div>` : ''}
+    <div class="cause">${esc(causeText(row.cause_parts))}</div>
+    <div class="factors">
+      <div class="label">Why ${esc(row.score)}/100</div>
+      <div class="factor"><span style="color:var(--sub)">Band (snapshot)</span><span class="v">${esc(row.band)}</span></div>
+      <div class="factor"><span style="color:var(--sub)">Score</span><span class="v">${esc(row.score)}</span></div>
+      <div class="factor"><span style="color:var(--sub)">Last seen</span><span class="v">${esc(row.last_seen)}</span></div>
+    </div>
+    <div class="factors">
+      <div class="label">Evidence</div>
+      <div style="font-size:1rem">${esc(ev?.summary || row.cause || 'Observed')}</div>
+      <details style="margin-top:6px"><summary style="cursor:pointer;color:var(--blue)">Timeline · ${esc((ev?.events || []).length || 1)}</summary>
+        <div class="do-open" style="margin-top:4px;font-size:1rem">${(ev?.events || [{at: row.last_seen, text: 'latest'}]).map((e) =>
+    `<div style="display:flex;gap:10px"><span class="mono">${esc(e.at || '')}</span><span>${esc(e.text || e.outcome || '')}</span></div>`).join('')}</div>
+      </details>
+    </div>
+    <div class="factors">
+      <div class="label">Next</div>
+      <div style="font-size:1rem;margin-bottom:8px">${esc(row.next_action || '-')}</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn primary" data-investigate="${esc(row.id)}">Investigate</button>
+        <button type="button" class="btn" data-tab="issue">Open detail →</button>
+      </div>
+    </div>
+  </aside>`;
 }
 
-async function loadHotfixFacet(node) {
-  if (!data.hotfix) return;
-  for (const other of node.parentElement.querySelectorAll('details[open]')) {
-    if (other !== node) other.open = false;
+function renderInbox() {
+  const sh = S.shared;
+  const rows = allIssues();
+  const hero = heroOf(rows, sh) || S.page?.hero;
+  let list = ranked(rows, sh.sort).filter((r) => r.id !== hero?.id && pass(r, sh));
+  if (sh.since) list = [...list.filter((r) => r.flag), ...list.filter((r) => !r.flag)];
+  if (bclOn()) list = [...list.filter((r) => r.bcl), ...list.filter((r) => !r.bcl)];
+  // day filter uses timeline index — issues without per-day data pass when day unset
+  if (sh.day !== null && sh.day !== undefined && S.page?.timeline?.[sh.day]) {
+    // Keep list when timeline day selected; server may refine later. Soft filter: prefer flagged that day via last_seen prefix.
+    const day = S.page.timeline[sh.day].day;
+    const dayHits = list.filter((r) => String(r.last_seen || '').startsWith(day));
+    if (dayHits.length) list = dayHits;
   }
-  if (node.dataset.loaded) return;
-  const body = node.querySelector('div');
-  node.dataset.loaded = 'pending';
-  body.textContent = 'Loading…';
-  const args = {project_id: project, pr: prNumber(), hotfix_id: data.hotfix.id, facet: node.dataset.hotfixFacet};
-  try {
-    const response = http ? await (await fetch('/tool', {method: 'POST',
-      headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name: 'observability_hotfix', arguments: args})
-    })).json() : null;
-    if (response?.isError) throw Error('Hotfix details unavailable');
-    const result = http ? response.structuredContent : await tool('observability_hotfix', args);
-    const rows = Object.entries(result?.detail || {}).filter(([, value]) => value != null);
-    body.replaceChildren(...rows.map(([key, value]) => {
-      const p = document.createElement('p');
-      p.textContent = `${key.replaceAll('_', ' ')}: ${Array.isArray(value) ? value.join(', ') : value}`;
-      return p;
-    }));
-    if (!rows.length) body.textContent = 'No evidence recorded for this section.';
-    node.dataset.loaded = 'yes';
-  } catch {
-    delete node.dataset.loaded;
-    body.textContent = 'Could not load this section. Close and reopen to retry.';
-  }
+  const shown = S.more ? list : list.slice(0, 5);
+  const hidden = Math.max(0, list.length - shown.length);
+  const selRow = sh.sel ? rows.find((r) => r.id === sh.sel) : null;
+  const views = [['all', 'All open'], ['new', 'New'], ['regressed', 'Regressions'], ['Needs decision', 'Needs decision'], ['Needs recheck', 'Needs recheck'], ['Verifying', 'Verifying']];
+  const count = (f) => rows.filter((r) => (f === 'all' ? true : f === 'new' ? r.flag === 'New' : f === 'regressed' ? r.flag === 'Regressed' : r.state === f)).length;
+  const projects = S.page?.projects || [];
+  const chips = [];
+  if (sh.filt !== 'all') chips.push([sh.filt === 'new' ? 'New' : sh.filt === 'regressed' ? 'Regressed' : sh.filt, 'filt']);
+  if (sh.proj) chips.push([sh.proj, 'proj']);
+  if (sh.day !== null && sh.day !== undefined) chips.push([S.page?.timeline?.[sh.day]?.day || String(sh.day), 'day']);
+
+  const grp = (r) => (r.bcl ? `PR ${r.bcl.pr != null ? '#' + r.bcl.pr : '—'} · ${r.bcl.round}` : 'No round');
+
+  return `<div class="do-body${selRow ? ' det' : ''}">
+    <nav class="do-nav" aria-label="Views">
+      <div class="label">Views</div>
+      ${views.map(([f, label]) => `<button type="button" class="nav-item" data-filt="${esc(f)}" aria-current="${sh.filt === f}">${esc(label)}<span class="n">${count(f)}</span></button>`).join('')}
+      <div style="height:14px"></div>
+      <div class="label">Projects</div>
+      ${projects.map((p) => `<button type="button" class="nav-item" data-proj="${esc(p)}" aria-current="${sh.proj === p}">${esc(p)}<span class="n">${rows.filter((r) => r.project === p).length}</span></button>`).join('')}
+    </nav>
+    <div class="do-main">
+      <div class="do-main-inner">
+        <div class="hero-glance">${renderHero(hero)} ${renderGlance()}</div>
+        ${renderTimeline()}
+        <div class="toolbar">
+          <input value="${esc(sh.q)}" data-search placeholder="Search ⌘K" aria-label="Search issues"/>
+          <span class="do-sm"><span class="pill">Views ▾</span></span>
+          <button type="button" class="pill" data-sort>Sort: ${sh.sort === 'priority' ? 'Priority' : 'Latest'} ⇅</button>
+          <button type="button" class="pill${sh.since ? ' active' : ''}" data-since aria-pressed="${sh.since}">Since last look</button>
+          ${chips.map(([c, kind]) => `<button type="button" class="pill active" data-chip-clear="${kind}">${esc(c)} ✕</button>`).join('')}
+          <span style="margin-left:auto;display:inline-flex;gap:14px;align-items:center">${bclSwitch()}<span style="color:var(--sub);font-size:1rem">J K</span></span>
+        </div>
+        <div class="list-box" tabindex="0" aria-label="Issues. J and K move, Enter opens." data-list>
+          ${shown.map((r, pos) => {
+    const head = bclOn() && (pos === 0 || grp(shown[pos - 1]) !== grp(r));
+    const flag = sh.since && r.flag ? `<span style="color:${r.flag === 'Regressed' ? 'var(--red)' : 'var(--amber)'};font-weight:600;font-size:1rem">${r.flag === 'Regressed' ? '↻ Regressed' : '✦ New'}</span>` : '';
+    const bclPill = bclOn() && r.bcl ? `<span class="pill">${esc(r.bcl.round)} · ${esc(r.bcl.phase)}</span>` : '';
+    const anim = sh.since && r.flag && !reducedMotion() ? ' do-new' : '';
+    return `${head ? `<div class="grp-head">${esc(grp(r))}</div>` : ''}
+            <button type="button" class="do-row${anim}${S.foc === pos ? ' do-foc' : ''}" data-open="${esc(r.id)}" data-pos="${pos}" aria-selected="${r.id === sh.sel}">
+              <span>${sevMark(r.band)}</span>
+              <span style="min-width:0">
+                <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:baseline">
+                  <span style="font-weight:600;font-size:calc(15px*var(--scale))">${esc(r.title)}</span>
+                  <span class="mono">${esc(r.id)}</span>
+                  ${flag}${bclPill}
+                  <span class="do-qa"><span class="pill" data-investigate="${esc(r.id)}">Investigate</span></span>
+                </div>
+                <div class="cause">${esc(causeText(r.cause_parts))}</div>
+              </span>
+              <span style="text-align:right">${stateTag(r.state)}</span>
+            </button>`;
+  }).join('')}
+        </div>
+        ${(hidden > 0 || S.more) ? `<button type="button" class="more" data-more>${S.more ? '▴ Show fewer' : `▾ +${hidden} more issues`}</button>` : ''}
+        ${list.length === 0 ? `<div style="padding:12px 0;color:var(--sub)">No issues match · ${chips.length} filter${chips.length === 1 ? '' : 's'}</div>` : ''}
+      </div>
+    </div>
+    ${selRow ? renderPane(selRow) : ''}
+  </div>`;
 }
 
-function renderNow() {
-  const groups = groupByState();
-  const total = data.issues.length || 1;
-  const legendItems = groups.map(([s]) => [s, labels[s] || s]);
-  let h = `<div class="headline">${headline()}</div><div class="sbar" role="img" aria-label="Issue status mix">${groups.map(([s, list]) => `<span style="width:${list.length / total * 100}%;background:${colors[s]}" title="${labels[s]} ${list.length}"></span>`).join('')}</div><div class="legend">${legendItems.map(([s, l]) => `<span title="${l}"><i style="background:${colors[s]}"></i>${l}</span>`).join('')}</div>`;
-  if (!isWindow()) h += `<h2 class="section-title">Needs you</h2><div class="list">${needRows()}</div>`;
-  h += hotfixCard(data.hotfix);
-  h += `<h2 class="section-title">Issues</h2><div class="list">`;
-  for (const [s, list] of groups) {
-    const expanded = openGroup === s;
-    h += `<button class="grp" data-toggle="${s}" aria-expanded="${expanded}" title="${esc(labels[s])}"><span class="dot" style="background:${colors[s]}"></span>${labels[s]} <span class="n">${list.length}</span><span class="chev">›</span></button>${expanded ? rows(list, s) : ''}`;
-  }
-  if (!isWindow()) h += statsHTML();
-  return h + '</div>';
+function renderIssue() {
+  const rows = allIssues();
+  const r = rows.find((x) => x.id === S.shared.sel) || heroOf(rows, S.shared);
+  if (!r) return `<div class="view-pad">No issue</div>`;
+  const bcl = bclOn() && r.bcl;
+  return `<div class="do-fade">
+    <div style="padding:12px 20px;border-bottom:1px solid var(--line);background:var(--panel)">
+      <div style="display:flex;gap:8px;font-size:1rem;color:var(--sub)">
+        <button type="button" data-tab="inbox" style="color:var(--blue)">← Inbox</button>
+        <span>/ ${esc(r.project)} /</span><span class="mono">${esc(r.id)}${bcl ? ` · ${esc(r.bcl.round)}` : ''}</span>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:baseline;margin-top:6px">
+        <span style="font-size:calc(22px*var(--scale));font-weight:650">${esc(r.title)}</span>
+        ${sevMark(r.band)} ${stateTag(r.state)}
+      </div>
+      <div class="cause">${esc(causeText(r.cause_parts))}</div>
+    </div>
+    <div class="view-pad">
+      <div class="factor"><span style="color:var(--sub)">Score</span><span class="v">${esc(r.score)}/100</span></div>
+      <div class="factor"><span style="color:var(--sub)">Band</span><span class="v">${esc(r.band)}</span></div>
+      <div class="factor"><span style="color:var(--sub)">Last seen</span><span class="v">${esc(r.last_seen)}</span></div>
+      ${bcl ? `<div class="factor"><span style="color:var(--sub)">PR / round</span><span class="v">${r.bcl.pr != null ? '#' + r.bcl.pr : '—'} · ${esc(r.bcl.round)} · ${esc(r.bcl.phase)}</span></div>` : ''}
+      <div style="margin-top:12px"><button type="button" class="btn primary" data-investigate="${esc(r.id)}">Investigate</button></div>
+    </div>
+  </div>`;
 }
 
-// ---- v4 trail (SPEC-trail.md): renders only from the API's include=trail,jobs,rollup payload.
-const STEP = {first_fail: 'First failing run', regressed: 'Failed again after fix', root_cause: 'Root cause identified', fix_verified: 'Fix verified'};
-const PVT = {derived: 'From notes: read from tracker notes, a proxy time or chat, not recorded as data', missing: 'Not recorded', recorded: 'Recorded by the tracker or a job receipt'};
-function fmtD(ms) {
-  if (ms < 60000) return '<1 min';
-  const m = Math.round(ms / 60000), h = Math.floor(m / 60);
-  return h ? `${h} h${m % 60 ? ` ${m % 60} m` : ''}` : `${m} m`;
-}
-function pv(value, provenance, source) {
-  if (value == null || provenance === 'missing') return `<span class="mis" title="${PVT.missing}">— not recorded</span>`;
-  if (provenance === 'derived') return `<span class="drv" title="From notes${source ? ` · ${esc(source)}` : ''}">${value}</span>`;
-  return value;
-}
-const nf = n => Number(n).toLocaleString('en-US');
-const kfmt = n => n >= 1e6 ? `${(n / 1e6).toFixed(1)} M` : `${Math.round(n / 1e3)} k`;
-const mkOf = s => s.status === 'pending' ? 'pending' : (s.provenance || 'missing');
-function curSteps(i) { return (i.trail || []).filter(s => s.cycle === i.cycle); }
-function cue(i) {
-  const steps = curSteps(i);
-  if (!steps.length) return '<span class="cue"></span>';
-  const tip = steps.map(s => `${STEP[s.step]}: ${s.status === 'pending' ? 'not yet' : s.provenance === 'derived' ? 'from notes' : s.provenance === 'missing' ? 'not recorded' : 'recorded'}`).join(' · ');
-  const dots = steps.map((s, k) => {
-    const x = 6 + k * 14, m = mkOf(s);
-    if (m === 'recorded') return `<circle cx="${x}" cy="7" r="4.5" fill="#61686c"/>`;
-    if (m === 'derived') return `<circle cx="${x}" cy="7" r="4" fill="none" stroke="#61686c" stroke-width="1.6"/>`;
-    if (m === 'missing') return `<line x1="${x - 4}" x2="${x + 4}" y1="7" y2="7" stroke="#8d9397" stroke-width="1.6"/>`;
-    return `<circle cx="${x}" cy="7" r="4" fill="none" stroke="#c4c8c4" stroke-width="1.4" stroke-dasharray="2 2"/>`;
-  }).join('');
-  return `<span class="cue" title="Trail · ${esc(tip)}"><svg width="40" height="14" role="img" aria-label="Trail: ${esc(tip)}">${dots}</svg></span>`;
-}
-function tim(x, label) {
-  if (!x) return '';
-  const v = x.status === 'open'
-    ? `<span class="mis">not yet</span>${x.so_far_ms != null ? ` <small>· ${fmtD(x.so_far_ms)} so far</small>` : ''}`
-    : pv(x.ms != null ? fmtD(x.ms) : null, x.provenance, x.provenance === 'derived' ? 'starts or ends on a step from notes' : '');
-  return `<div><span class="k">${label}</span><b>${v}</b></div>`;
-}
-function stepHTML(s) {
-  if (s.status === 'pending') return `<li class="st pend"><span class="mk pending" aria-hidden="true"></span><div><div class="sl">${STEP[s.step]} · not yet</div>${s.note ? `<div class="sm">${esc(s.note)}</div>` : ''}</div><time></time></li>`;
-  const fp = s.field_provenance || {};
-  const ts = s.ts ? esc(formatTime(s.ts, true)) : null;
-  const rid = s.run_id ? esc(s.run_id.length > 24 ? `${s.run_id.slice(0, 23)}…` : s.run_id) : null;
-  const runTxt = rid ? `run <span class="mono" title="${esc(s.run_id)}">${pv(rid, fp.run_id, s.source)}</span>` : `run ${pv(null, 'missing')}`;
-  const evd = s.evidence_url ? `<span class="evl" title="${esc(s.evidence_url)}">${pv('evidence ↗', fp.evidence_url, s.source)}</span>` : `evidence ${pv(null, 'missing')}`;
-  return `<li class="st"><span class="mk ${mkOf(s)}" aria-hidden="true"></span><div><div class="sl">${STEP[s.step]}${s.provenance === 'derived' ? ` <span class="fn" title="${esc(s.source || 'tracker notes')}">· from notes</span>` : ''}</div>${s.what ? `<div class="sm">${esc(s.what)}</div>` : ''}${s.note ? `<div class="sm">${esc(s.note)}</div>` : ''}<div class="sm">${runTxt} · ${evd}</div></div><time>${pv(ts, fp.ts, s.source)}</time></li>`;
-}
-function cycleHTML(i, c) {
-  const st = (i.trail || []).filter(s => s.cycle === c);
-  const tm = (i.timing || []).find(x => x.cycle === c) || {};
-  let h = '';
-  st.forEach((s, k) => {
-    h += stepHTML(s);
-    const nx = st[k + 1];
-    if (nx && nx.status === 'done' && s.status === 'done' && s.ts && nx.ts) {
-      const p = [s, nx].some(z => z.field_provenance?.ts === 'missing') ? 'missing' : [s, nx].some(z => z.field_provenance?.ts !== 'recorded') ? 'derived' : 'recorded';
-      const gap = new Date(nx.ts) - new Date(s.ts);
-      if (gap >= 0) h += `<li class="gapl">${pv(`↓ ${fmtD(gap)}`, p, 'one end is from notes')}</li>`;
-    }
-  });
-  return `<div class="tt">${tim(tm.ttr, 'To root cause')}${tim(tm.ttv, 'To verified')}</div><ol class="trail">${h}</ol>`;
-}
-function keyHTML() {
-  return `<div class="key" role="note" aria-label="Key">
- <svg width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="6.5" fill="#1f2326"/></svg><span>Recorded · stored by tracker or job receipt</span>
- <svg width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="#fff" stroke="#1f2326" stroke-width="2"/></svg><span><span class="drv">From notes</span> · read from notes or chat</span>
- <span class="mis" style="text-align:center">—</span><span>Not recorded · happened, nothing stored</span>
- <svg width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="#fff" stroke="#cfd2ce" stroke-width="2" stroke-dasharray="2.5 2"/></svg><span class="mis">Not yet · step not reached</span>
- <span class="h">Tokens</span>
- <span class="num">1,088,149</span><span>Official · from the provider</span>
- <span class="num"><span class="drv">≈ 412 k</span></span><span>Estimated · counted by us</span>
- <span class="mis">—</span><span>None · not recorded</span></div>`;
-}
-function modelTxt(j) {
-  if (!j.model) return j.harness ? `<span title="harness: ${esc(j.harness)} · model not recorded">${pv(null, 'missing')}</span>` : pv(null, 'missing');
-  return j.model_version ? esc(`${j.model} ${j.model_version}`) : `${esc(j.model)} <span class="mis" title="Model version not recorded">· version —</span>`;
-}
-function tokTxt(j) {
-  if (j.tokens_source === 'official' && j.tokens != null) return nf(j.tokens);
-  if (j.tokens_source === 'estimated' && j.tokens != null) return `<span class="drv" title="Estimated${j.tokens_method ? ` · ${esc(j.tokens_method)}` : ''}, not from the provider">≈ ${kfmt(j.tokens)}</span>`;
-  return pv(null, 'missing');
-}
-function jobsHTML(i) {
-  const J = i.jobs_usage || [];
-  if (!J.length) return `<details class="jd" data-det="jobs"${jobsOn ? ' open' : ''}><summary>Jobs · 0</summary><div class="jsum" style="border:0">No jobs linked to this issue</div></details>`;
-  const off = J.filter(j => j.tokens_source === 'official').reduce((a, j) => a + j.tokens, 0);
-  const est = J.filter(j => j.tokens_source === 'estimated').reduce((a, j) => a + j.tokens, 0);
-  const no = J.filter(j => j.tokens_source === 'none').length;
-  const parts = [off ? `${nf(off)} official` : '', est ? `<span class="drv">≈ ${kfmt(est)}</span> estimated` : '', no ? `${no} not recorded` : ''].filter(Boolean).join(' · ');
-  const lane = J.some(j => j.link_provenance === 'derived') ? '<div class="jsum" style="border:0;padding-top:0"><span class="drv" title="Credited through lane membership, not a finding id on the job">Some jobs</span> are credited through the lane</div>' : '';
-  return `<details class="jd" data-det="jobs"${jobsOn ? ' open' : ''}><summary>Jobs · ${J.length}</summary><div class="jt"><span class="hd">Job</span><span class="hd">Model</span><span class="hd num">Tokens</span>${J.map(j => `<span title="${esc(j.job_id)}">${j.link_provenance === 'derived' ? `<span class="drv" title="Credited through the lane">${esc(String(j.phase).replace('_', ' '))}</span>` : esc(String(j.phase).replace('_', ' '))}</span><span>${modelTxt(j)}</span><span class="num">${tokTxt(j)}</span>`).join('')}</div><div class="jsum">Tokens: ${parts}</div>${lane}</details>`;
-}
-function trailHTML(i) {
-  if (!i.trail) return '';
-  const cycles = [...new Set(i.trail.map(s => s.cycle))];
-  const cur = i.cycle, prev = cycles.filter(c => c !== cur);
-  const after = (i.after || []).map(a => `<div class="gapl" style="padding-left:0;margin-top:8px">${esc(formatTime(a.ts, true))} · ${esc(a.text)}</div>`).join('');
-  return `<h3 class="trh">Trail${cur > 1 ? ` <span class="fn" style="font-weight:400">· cycle ${cur}</span>` : ''}<button class="keyb" data-key aria-expanded="${keyOn}" title="What solid, outlined, dotted and dashes mean">Key</button></h3>
- ${keyOn ? keyHTML() : ''}${cycleHTML(i, cur)}${after}
- ${prev.map(c => { const f = i.trail.find(s => s.cycle === c && s.step === 'fix_verified'); return `<details class="cyc" data-det="cycles"${cycAll ? ' open' : ''}><summary>Earlier fix · cycle ${c}${f && f.ts ? ` · verified ${esc(formatTime(f.ts))}` : ''}</summary>${cycleHTML(i, c)}</details>`; }).join('')}
- ${jobsHTML(i)}`;
-}
-function statsHTML() {
-  const R = data.rollup;
-  if (!R) return '';
-  const m = (x, closed) => x ? `${pv(x.ms != null ? fmtD(x.ms) : null, x.provenance, 'median includes steps from notes')}${x.inputs != null && x.inputs !== closed ? ` <span class="mis" title="Closed cycles with both ends dated">· ${x.inputs} of ${closed}</span>` : ''}` : '<span class="mis">none closed</span>';
-  const btn = `<button class="grp" data-stats aria-expanded="${statsOn}" title="Median time to root cause and to verified, and token coverage, per round">Timing and tokens<span class="chev">›</span></button>`;
-  if (!statsOn) return btn;
-  return `${btn}<div class="stats"><div class="stg"><span class="hd">Scope</span><span class="hd">Median to root cause</span><span class="hd">Median to verified</span><span class="hd">Jobs with tokens</span>${R.map(r => `<span class="sc">${esc(r.scope)}${r.closed ? ` <span class="mis">· ${r.closed} closed</span>` : ''}</span><span class="num">${m(r.ttr_median, r.closed)}</span><span class="num">${m(r.ttv_median, r.closed)}</span><span class="num">${r.tokens.official + r.tokens.estimated} of ${r.jobs} jobs${r.tokens.estimated ? ` <span class="mis">· ${r.tokens.estimated} est.</span>` : ''}</span>`).join('')}</div></div>`;
+function renderChanges() {
+  const bcl = bclOn();
+  const sets = [['Hook review', 'Auto-derived', '26'], ['PR #132', bcl ? 'BCL · R1' : 'Linked', '33'], ['Uncommitted', '', '4'], ['Unattributed', '', '2']];
+  return `<div class="do-fade view-pad">
+    <div class="view-title">Change sets</div>
+    <div style="font-size:1rem;color:var(--sub);margin:2px 0 10px">26 reported · 8 accepted · <span style="color:var(--amber)">▲ attribution incomplete</span></div>
+    ${sets.map(([a, b, n]) => `<div class="factor"><span>${esc(a)}${b ? ` <span style="color:var(--sub)">· ${esc(b)}</span>` : ''}</span><span class="v" style="color:var(--sub)">${esc(n)}</span></div>`).join('')}
+    ${fontCtl()}
+  </div>`;
 }
 
-function drawerHTML() {
-  const i = data.issues.find(x => x.id === drawer);
-  if (!i) return '';
-  const f = i.first_seen || {};
-  const ev = [...(i.events || [])].sort((a, b) => new Date(a.at) - new Date(b.at) || (a.kind === 'first_seen' ? -1 : 0));
-  return `<div class="scrim" data-close></div><aside class="drawer" id="issue-drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title"><button class="x" data-close aria-label="Close">×</button><div class="mono muted">${esc(i.id)}</div><h2 id="drawer-title" tabindex="-1">${esc(i.title)}</h2><dl class="facts"><dt>Status</dt><dd>${esc(labels[i.state] || i.state)}</dd><dt>Area</dt><dd>${esc(i.area || 'Not recorded')}</dd><dt>Origin</dt><dd>${esc(i.origin_label || `${i.origin || ''}${i.origin_pr ? ` · PR #${i.origin_pr}` : ''}${i.carried_to ? ` → #${i.carried_to}` : ''}`)}</dd><dt>First seen</dt><dd>${f.at ? formatTime(f.at, true) : 'Not recorded'}</dd><dt>Last fail</dt><dd>${i.last_seen_at ? formatTime(i.last_seen_at, true) : 'No failure recorded'}</dd><dt>Attempts</dt><dd>${esc(i.attempts || 0)}</dd><dt>Lane</dt><dd>${esc(i.lane?.id || 'No lane')}</dd></dl>${trailHTML(i)}<details class="wk"><summary>What we know</summary><p>${esc(i.summary || 'No summary recorded.')}</p>${i.impact ? `<p>${esc(i.impact)}</p>` : ''}${i.done_when ? `<p>${esc(i.done_when)}</p>` : ''}</details><details class="wk"><summary>All events · ${ev.length}</summary><ul class="tl">${ev.map(e => `<li class="${e.kind === 'pass' ? 'pass-dot' : ['fail', 'review_failed', 'owner_rejected'].includes(e.kind) ? 'fail-dot' : e.kind === 'inconclusive' ? 'inconclusive-dot' : ''}"><time>${esc(formatTime(e.at, true))}</time><span>${esc(e.summary || e.kind)}${publicRef(e.ref)}</span></li>`).join('') || '<li><span class="muted">No events recorded</span></li>'}</ul></details><details data-raw="${esc(i.id)}"><summary>Raw data</summary><pre>${i.raw !== undefined ? esc(JSON.stringify(i.raw, null, 2)) : 'Loading…'}</pre></details></aside>`;
+function renderCoverage() {
+  const sources = S.page?.coverage?.sources || [];
+  const stale = S.page?.coverage?.stale;
+  const bcl = bclOn();
+  const vis = sources.filter((s) => bcl || !/bcl/i.test(s.source));
+  return `<div class="do-fade view-pad">${vis.map((s) => {
+    const flag = s.status === 'stale' || s.status === 'none';
+    return `<div class="src-row"><span style="font-weight:600">${esc(s.source)}</span><span style="color:var(--sub)"></span>
+      <span style="text-align:right;color:${flag && stale ? 'var(--amber)' : 'var(--sub)'}">${flag ? `▲ ${esc(s.status)}` : '—'}</span></div>`;
+  }).join('') || '<div style="color:var(--sub)">No coverage rows</div>'}${fontCtl()}</div>`;
 }
 
-function recentRuns() {
-  const cutoff = Date.now() - 48 * 3600000;
-  return (data.runs || []).filter(row => {
-    const start = new Date(row.started_at || row.installed_at || 0).getTime();
-    return start >= cutoff;
-  }).sort((a, b) => new Date(b.started_at || b.installed_at || 0) - new Date(a.started_at || a.installed_at || 0));
+function renderUsage() {
+  const rows = [['PR jobs', '16', '0/16'], ['Grok Build', '74', '?'], ['Cursor', '8', '?']];
+  return `<div class="do-fade view-pad">
+    <div class="grid3" style="color:var(--sub);padding-bottom:4px"><span>Task</span><span style="text-align:right">Jobs</span><span style="text-align:right">Tokens measured</span></div>
+    ${rows.map(([a, b, c]) => `<div class="grid3"><span>${esc(a)}</span><span style="text-align:right">${esc(b)}</span><span style="text-align:right;color:var(--amber)">▲ ${c === '?' ? 'unknown' : esc(c)}</span></div>`).join('')}
+    ${fontCtl()}
+  </div>`;
 }
 
-function setupPopovers() {
-  const projects = data.lists?.projects || [{id: project, label: 'Agent Plugins'}];
-  $('project-choices').innerHTML = projects.map(row => `<button class="chip" data-project="${esc(row.id)}" aria-current="${row.id === project}">${esc(row.label)}</button>`).join('');
-  $('pr-choices').innerHTML = currentPrs().map(row => {
-    const detail = row.status === 'merged' ? 'merged' : `${row.open ?? 0} open`;
-    const extra = row.cycle != null ? ` · c${row.cycle}` : '';
-    return `<button class="chip" data-pr="${esc(row.pr)}" aria-current="${String(row.pr) === String(pr)}"><span>#${esc(row.pr)}${extra}</span><span class="meta">${esc(detail)}</span></button>`;
-  }).join('') || '<div class="muted">No pull requests recorded</div>';
-  const rounds = (data.rounds || []).filter(row => String(row.pr) === String(pr) && row.round != null)
-    .sort((a, b) => Number(b.round) - Number(a.round));
-  $('round-choices').innerHTML = rounds.map(row => {
-    const live = row.live ? ' live' : '';
-    const counts = [row.found ? `found ${row.found}` : null, row.fixed ? `fixed ${row.fixed}` : null, row.regressed ? `regressed ${row.regressed}` : null].filter(Boolean).join(' · ');
-    return `<button class="chip" data-round="${esc(row.round)}" aria-current="${Number(row.round) === Number(round)}"><span>R${esc(row.round)}${live}</span><span class="meta">${esc(counts || 'no movement recorded')}</span></button>`;
-  }).join('') || '<div class="muted">No rounds recorded</div>';
-  $('presets').innerHTML = PRESETS.map(name => `<button data-preset="${name}" aria-current="${timeLabel === name || (name === 'Last test run' && run === 'last')}">${name}</button>`).join('');
-  $('from').value = from && !String(from).startsWith('now') ? textInput(from) : '';
-  $('to').value = to && to !== 'now' ? textInput(to) : '';
-  const snaps = [];
-  for (const row of rounds.slice(0, 6)) {
-    if (row.started_at && (row.ended_at || row.live)) {
-      snaps.push(`<button class="chip" data-snap-from="${esc(row.started_at)}" data-snap-to="${esc(row.ended_at || 'now')}">#${esc(row.pr)} R${esc(row.round)}</button>`);
-    }
-  }
-  for (const row of recentRuns().slice(0, 8)) {
-    const recorded = (row.started_at || row.installed_at) && (row.ended_at || row.end);
-    const label = recorded ? runLabel(row) : `${row.pr ? '#' + row.pr : ''} run · run time not recorded`.trim();
-    if (recorded) snaps.push(`<button class="chip" data-run="${esc(row.id || row.run_id)}">${esc(label)}</button>`);
-    else snaps.push(`<button class="chip" type="button" data-run-missing="${esc(row.id || row.run_id || '')}">${esc(label)}</button>`);
-  }
-  $('snaps').innerHTML = snaps.join('');
-  drawHist();
+function renderActivity() {
+  const rows = allIssues();
+  const groups = [
+    ['New', '✦', 'var(--ink)', rows.filter((r) => r.flag === 'New')],
+    ['Regressed', '↻', 'var(--red)', rows.filter((r) => r.flag === 'Regressed')],
+    ['Needs decision', '◆', 'var(--amber)', rows.filter((r) => r.state === 'Needs decision')],
+    ['Needs recheck', '▲', 'var(--amber)', rows.filter((r) => r.state === 'Needs recheck')],
+    ['Verifying', '◐', 'var(--sub)', rows.filter((r) => r.state === 'Verifying')],
+  ].filter((g) => g[3].length);
+  return `<div class="do-fade view-pad">
+    <div style="display:flex;align-items:center;margin-bottom:6px"><span class="view-title">Since last look</span><span style="margin-left:auto"><button type="button" class="btn">Mark seen</button></span></div>
+    ${groups.map(([g, icon, c, rs]) => `<button type="button" class="act-row" data-filt="${g === 'New' ? 'new' : g === 'Regressed' ? 'regressed' : g}">
+      <span aria-hidden style="width:22px;text-align:center;color:${c}">${icon}</span>
+      <span style="font-weight:600;min-width:130px">${esc(g)}</span><span>${rs.length}</span>
+      <span style="color:var(--sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(rs[0].title)}${rs.length > 1 ? ` +${rs.length - 1}` : ''}</span>
+    </button>`).join('')}
+    ${fontCtl()}
+  </div>`;
 }
 
-function histRange() {
-  const end = Date.now();
-  return {start: end - 24 * 3600000, end, step: 30 * 60000};
-}
-
-function drawHist() {
-  const hist = $('hist');
-  const {start, end, step} = histRange();
-  const bins = Array(48).fill(0);
-  for (const issue of data.issues || []) {
-    for (const event of issue.events || []) {
-      const t = new Date(event.at).getTime();
-      if (t >= start && t <= end) bins[Math.min(47, Math.floor((t - start) / step))] += 1;
-    }
-  }
-  const max = Math.max(1, ...bins);
-  const span = end - start;
-  const bands = recentRuns().map(row => {
-    const a = new Date(row.started_at || row.installed_at || 0).getTime();
-    const b = new Date(row.ended_at || row.end || 0).getTime();
-    if (!a || !b || !span) return null;
-    const left = (a - start) / span * 100;
-    const right = (b - start) / span * 100;
-    if (right <= 0 || left >= 100) return null;
-    const clippedLeft = Math.max(0, left);
-    const clippedRight = Math.min(100, right);
-    return {id: row.id || row.run_id, left: clippedLeft, width: Math.max(0.5, clippedRight - clippedLeft)};
-  }).filter(Boolean);
-  const windowStart = from && to && !String(from).startsWith('now') ? new Date(from).getTime() : (data.window?.from ? new Date(data.window.from).getTime() : start);
-  const windowEnd = from && to && to !== 'now' ? new Date(to).getTime() : (data.window?.to ? new Date(data.window.to).getTime() : end);
-  hist.innerHTML = bands.map(band => `<span class="run-band" data-run="${esc(band.id)}" style="position:absolute;left:${band.left}%;width:${band.width}%;top:0;bottom:0;background:#1f232614;cursor:pointer" title="Select this test run"></span>`).join('')
-    + bins.map((n, i) => {
-      const t = start + i * step;
-      const dim = t < windowStart || t > windowEnd ? ' dim' : '';
-      return `<i class="${dim}" data-bin="${i}" style="height:${Math.max(6, n / max * 100)}%"></i>`;
-    }).join('')
-    + `<span class="brush" hidden></span>`;
-  const fromSlider = $('range-from'), toSlider = $('range-to');
-  const a = Math.max(0, Math.min(47, Math.round((windowStart - start) / step)));
-  const b = Math.max(0, Math.min(47, Math.round((windowEnd - start) / step)));
-  fromSlider.value = Math.min(a, b);
-  toSlider.value = Math.max(a, b);
-}
-
-function bucketFromX(clientX) {
-  const rect = $('hist').getBoundingClientRect();
-  const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-  return Math.max(0, Math.min(47, Math.floor(ratio * 48)));
-}
-
-function applyBrush(a, b, loadIt = false) {
-  if (a > b) [a, b] = [b, a];
-  const {start, step} = histRange();
-  const snap = 5 * 60000;
-  const fromMs = Math.round((start + a * step) / snap) * snap;
-  const toMs = Math.round((start + (b + 1) * step) / snap) * snap;
-  const fromDate = new Date(fromMs);
-  const toDate = new Date(toMs);
-  const local = d => {
-    const p = istParts(d.toISOString());
-    return `${p.year}-${pad(['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'].indexOf(p.month)+1)}-${pad(p.day)}T${p.hour}:${p.minute}:00+05:30`;
-  };
-  from = local(fromDate);
-  to = local(toDate);
-  run = null;
-  scope = 'window';
-  timeLabel = 'Custom';
-  $('from').value = textInput(from);
-  $('to').value = textInput(to);
-  $('range-from').value = a;
-  $('range-to').value = b;
-  updateUrl();
-  if (loadIt) load();
-}
-
-function bindHist() {
-  const hist = $('hist');
-  hist.onpointerdown = event => {
-    if (event.target.closest('[data-run]')) return;
-    dragging = {origin: bucketFromX(event.clientX), current: bucketFromX(event.clientX)};
-    hist.setPointerCapture(event.pointerId);
-    applyBrush(dragging.origin, dragging.current, false);
-  };
-  hist.onpointermove = event => {
-    if (!dragging) return;
-    dragging.current = bucketFromX(event.clientX);
-    applyBrush(dragging.origin, dragging.current, false);
-  };
-  hist.onpointerup = event => {
-    if (!dragging) return;
-    dragging.current = bucketFromX(event.clientX);
-    applyBrush(dragging.origin, dragging.current, true);
-    dragging = null;
-  };
-}
-
-function trapFocus(event) {
-  const drawerNode = document.getElementById('issue-drawer');
-  if (!drawerNode || event.key !== 'Tab') return;
-  const nodes = [...drawerNode.querySelectorAll('button, [href], input, textarea, select, [tabindex]:not([tabindex="-1"])')];
-  if (!nodes.length) return;
-  const first = nodes[0], last = nodes[nodes.length - 1];
-  if (event.shiftKey && document.activeElement === first) {
-    last.focus();
-    event.preventDefault();
-  } else if (!event.shiftKey && document.activeElement === last) {
-    first.focus();
-    event.preventDefault();
-  }
-}
-
-function openDrawer(id) {
-  lastFocus = document.activeElement;
-  openerSelector = openerFor(id, lastFocus);
-  drawer = id;
-  showAll = showAll;
-  updateUrl();
-  render();
-  requestAnimationFrame(() => {
-    const close = document.querySelector('.drawer .x') || document.getElementById('drawer-title');
-    close?.focus();
-  });
-}
-
-function closeDrawer() {
-  const returnTo = drawer;
-  const selector = openerSelector;
-  drawer = null;
-  openerSelector = null;
-  updateUrl();
-  render();
-  const row = (selector && document.querySelector(selector))
-    || (returnTo ? document.querySelector(`.rows .row[data-open="${returnTo}"]`) : null);
-  if (row) row.focus();
-  else if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
-  lastFocus = null;
+function renderInline() {
+  const sh = S.shared;
+  const rows = ranked(allIssues(), 'priority');
+  const hero = heroOf(rows, sh);
+  const rest = rows.filter((r) => r.id !== hero?.id);
+  const stale = S.page?.coverage?.stale;
+  const bcl = bclOn();
+  if (!hero) return '<div class="card view-pad">No issues</div>';
+  return `<div class="card">
+    <div class="top-row" style="background:var(--panel);border-bottom:1px solid var(--line)">
+      <span class="brand">Developer Observability</span>
+      ${stale ? `<span class="pill"><span style="color:var(--amber);font-weight:600">▲ stale</span></span>` : ''}
+      ${fontCtl()}
+      <button type="button" class="pill" data-expand title="Fullscreen">⤢</button>
+    </div>
+    <div style="padding:14px 16px;border-bottom:1px solid var(--line)">
+      <div style="display:flex;gap:10px;flex-wrap:wrap">${sevMark(hero.band)} ${stateTag(hero.state)}</div>
+      <div class="hero-title" style="font-size:calc(20px*var(--scale));margin-top:4px" data-hero-title>${esc(hero.title)}</div>
+      <div style="font-size:1rem;margin-top:4px">${esc(hero.cause || '')}</div>
+      <div class="cause">${esc(causeText(hero.cause_parts))}</div>
+      <div style="font-size:1rem;color:var(--sub);margin-top:2px">${esc(hero.impact || '')} · Last ${esc(hero.last_seen)}${bcl && hero.bcl ? ` · PR ${hero.bcl.pr != null ? '#' + hero.bcl.pr : '—'} · ${esc(hero.bcl.round)}` : ''}</div>
+      <div style="margin-top:10px"><button type="button" class="btn primary" data-open="${esc(hero.id)}" data-expand>${esc(hero.primary_action || hero.next_action || 'Open')} →</button></div>
+    </div>
+    <div style="padding:0 16px">
+      ${rest.slice(0, 3).map((r) => `<button type="button" data-open="${esc(r.id)}" data-expand style="display:flex;gap:12px;align-items:flex-start;padding:10px 0;border-bottom:1px solid var(--line);cursor:pointer;width:100%;text-align:left;background:none;border-left:0;border-right:0;border-top:0;color:inherit">
+        <span style="width:112px;flex-shrink:0">${sevMark(r.band)}</span>
+        <span style="flex:1;min-width:0"><div style="font-weight:600">${esc(r.title)}</div><div class="cause">${esc(causeText(r.cause_parts))}</div></span>
+      </button>`).join('')}
+      <button type="button" class="more" data-expand>+${Math.max(0, rest.length - 3)} more issues ⤢</button>
+    </div>
+    <div class="footer">Fixture data</div>
+  </div>`;
 }
 
 function render() {
-  scopeBar();
-  $('content').innerHTML = renderNow();
-  $('layer').innerHTML = drawer ? drawerHTML() : '';
-  setupPopovers();
-  bindHist();
+  document.documentElement.style.setProperty('--scale', String(S.scale));
+  const el = root();
+  if (!el) return;
+  if (S.shared.card) {
+    el.innerHTML = renderInline();
+    return;
+  }
+  const body = S.shared.tab === 'inbox' ? renderInbox()
+    : S.shared.tab === 'issue' ? renderIssue()
+    : S.shared.tab === 'changes' ? renderChanges()
+    : S.shared.tab === 'coverage' ? renderCoverage()
+    : S.shared.tab === 'usage' ? renderUsage()
+    : S.shared.tab === 'activity' ? renderActivity()
+    : renderInbox();
+  el.innerHTML = `${topBar()}${body}<div class="footer">Fixture / snapshot data <button type="button" data-card style="color:var(--blue)">· ⤢ Inline card</button></div>`;
+  const box = el.querySelector('[data-list]');
+  if (box && S.shared.y) box.scrollTop = S.shared.y;
 }
 
-function scale(delta) {
-  const current = Number(getComputedStyle(document.documentElement).getPropertyValue('--scale').trim()) || 1;
-  const next = Math.max(1, Math.min(1.375, current + delta));
-  document.documentElement.style.setProperty('--scale', next);
-  try { localStorage.setItem('devobs-scale', String(next)); } catch {}
+function invalidateScope(extra = {}) {
+  S.generation += 1;
+  S.drawer = 'Closed';
+  S.evidence = null;
+  S.more = false;
+  S.foc = 0;
+  patchShared({sel: null, ...extra});
+  loadPage(true);
 }
 
-document.addEventListener('click', event => {
-  const band = event.target.closest('[data-run]');
-  if (band?.dataset.run) { setRun(band.dataset.run); return; }
-  const missing = event.target.closest('[data-run-missing]');
-  if (missing) {
-    timeLabel = 'run time not recorded';
-    $('time-label').textContent = timeLabel;
-    return;
-  }
-  const b = event.target.closest('button');
-  if (!b) {
-    if (!event.target.closest('.popover')) closePops();
-    return;
-  }
-  if (b.id === 'time') { toggle('time-pop'); return; }
-  if (b.id === 'round') { toggle('round-pop'); return; }
-  if (b.id === 'pr') { toggle('pr-pop'); return; }
-  if (b.id === 'project') { toggle('project-pop'); return; }
-  if (b.id === 'smaller') { scale(-0.0625); return; }
-  if (b.id === 'larger') { scale(0.0625); return; }
-  if (b.dataset.project) {
-    applyCascade({project: b.dataset.project});
-    run = from = to = null;
-    scope = 'round:' + round;
-    timeLabel = 'Now';
-    closePops();
-    updateUrl();
-    load();
-    return;
-  }
-  if (b.dataset.pr) {
-    applyCascade({pr: b.dataset.pr});
-    run = from = to = null;
-    scope = 'round:' + round;
-    timeLabel = 'Now';
-    closePops();
-    updateUrl();
-    load();
-    return;
-  }
-  if (b.dataset.round) {
-    applyCascade({round: b.dataset.round});
-    run = from = to = null;
-    scope = 'round:' + round;
-    timeLabel = 'Now';
-    closePops();
-    updateUrl();
-    load();
-    return;
-  }
-  if (b.dataset.open) { closePops(); openDrawer(b.dataset.open); return; }
-  if (b.dataset.key !== undefined) { keyOn = !keyOn; updateUrl(); render(); document.querySelector('.drawer [data-key]')?.focus(); return; }
-  if (b.dataset.stats !== undefined) { statsOn = !statsOn; updateUrl(); render(); document.querySelector('[data-stats]')?.focus(); return; }
-  if (b.dataset.close !== undefined) { closeDrawer(); return; }
-  if (b.dataset.toggle) {
-    openGroup = openGroup === b.dataset.toggle ? null : b.dataset.toggle;
-    showAll = false;
-    updateUrl();
-    render();
-    return;
-  }
-  if (b.dataset.group) {
-    openGroup = b.dataset.group;
-    updateUrl();
-    render();
-    document.querySelector(`[data-toggle="${b.dataset.group}"]`)?.scrollIntoView({block: 'center'});
-    return;
-  }
-  if (b.dataset.more) { showAll = true; render(); return; }
-  if (b.dataset.preset) { setPreset(b.dataset.preset); return; }
-  if (b.dataset.snapFrom) {
-    from = b.dataset.snapFrom;
-    to = b.dataset.snapTo;
-    run = null;
-    scope = 'window';
-    timeLabel = 'Custom';
-    updateUrl();
-    load();
-  }
-});
-
-// Raw data and job receipts are not in the list payload; fetch them from /api/issues/<id> when opened.
-async function loadRaw(node) {
-  const id = node.dataset.raw;
-  const i = data.issues.find(x => x.id === id);
-  const pre = node.querySelector('pre');
-  if (!i || !pre || i.raw !== undefined) return;
+async function loadPage(replace) {
+  const gen = ++S.generation;
+  const req = ++S.requestId;
+  S.list = replace || S.list === 'Idle' || S.list === 'Error' ? 'Loading' : 'Appending';
+  S.error = null;
   try {
-    const q = issuesQuery();
-    q.delete('include');
-    const result = http
-      ? await (await fetch(`/api/issues/${encodeURIComponent(id)}?${q}`)).json()
-      : await tool('observability_issues', {
-          project_id: project, pr, scope, from_time: from, to_time: to,
-          round: round != null ? String(round) : undefined, run: run || undefined, issue_id: id
-        });
-    if (result.error) throw Error(result.error);
-    const found = (result.issues || [])[0] || {};
-    i.raw = found.raw ?? null;
-    i.jobs = found.jobs;
-    pre.textContent = JSON.stringify(i.raw, null, 2);
+    const page = await fetchInbox({
+      project: S.shared.proj,
+      snapshot: S.shared.snapshot,
+    });
+    if (gen !== S.generation || req !== S.requestId) {
+      S.discarded += 1;
+      return;
+    }
+    if (page.kind !== 'inbox_page' || page.format !== 'full') throw Error('invalid_page');
+    if (!page.schema_version || !page.snapshot_id || !page.band) throw Error('invalid_page');
+    // Prefer snapshot bcl_available default for BCL switch when unset in URL and storage
+    if (!new URL(location.href).searchParams.has('bcl')) {
+      try {
+        const stored = localStorage.getItem('devobs-bcl');
+        if (stored === '1' || stored === '0') S.shared.bcl = stored === '1';
+        else S.shared.bcl = Boolean(page.bcl_available);
+      } catch {
+        S.shared.bcl = Boolean(page.bcl_available);
+      }
+    }
+    S.page = page;
+    S.shared.snapshot = page.snapshot_id;
+    S.list = 'Ready';
+    S.host = 'Bound';
+    syncUrl();
+    render();
+    if (S.shared.sel) openIssue(S.shared.sel, false);
   } catch (e) {
-    pre.textContent = 'Could not load raw data';
+    if (gen !== S.generation) return;
+    S.list = 'Error';
+    S.error = e.message || String(e);
+    const node = errEl();
+    if (node) {
+      node.hidden = false;
+      node.textContent = `Unable to load inbox · ${S.error}`;
+    }
+    render();
   }
 }
 
-document.addEventListener('toggle', event => {
-  const node = event.target;
-  if (node instanceof HTMLDetailsElement && node.dataset.hotfixFacet && node.open) { loadHotfixFacet(node); return; }
-  if (node instanceof HTMLDetailsElement && node.dataset.raw && node.open) { loadRaw(node); return; }
-  if (!(node instanceof HTMLDetailsElement) || !node.dataset.det) return;
-  if (node.dataset.det === 'jobs') jobsOn = node.open;
-  if (node.dataset.det === 'cycles') cycAll = node.open;
-  updateUrl();
-}, true);
-
-document.addEventListener('keydown', event => {
-  if (event.key === 'Escape') {
-    if (drawer) { closeDrawer(); event.preventDefault(); return; }
-    closePops();
+async function openIssue(id, setTab) {
+  const req = ++S.drawerReq;
+  S.drawer = 'Loading';
+  patchShared({sel: id, ...(setTab ? {tab: 'inbox'} : {})});
+  render();
+  try {
+    const ev = await fetchEvidence(id, S.page?.snapshot_id || S.shared.snapshot);
+    if (req !== S.drawerReq) {
+      S.discarded += 1;
+      return;
+    }
+    S.evidence = ev;
+    S.drawer = 'Loaded';
+    render();
+  } catch (e) {
+    if (req !== S.drawerReq) return;
+    S.evidence = {summary: e.message || 'error', events: []};
+    S.drawer = 'Error';
+    render();
   }
-  trapFocus(event);
-});
+}
 
-$('from').onchange = setWindow;
-$('to').onchange = setWindow;
-$('range-from').onchange = () => applyBrush(Number($('range-from').value), Number($('range-to').value), true);
-$('range-to').onchange = () => applyBrush(Number($('range-from').value), Number($('range-to').value), true);
+function closeDrawer() {
+  S.drawerReq += 1;
+  S.drawer = 'Closed';
+  S.evidence = null;
+  patchShared({sel: null});
+  render();
+  const box = root()?.querySelector('[data-list]');
+  box?.focus();
+}
 
-function init() {
+function onClick(ev) {
+  const t = ev.target.closest('[data-tab],[data-open],[data-close],[data-filt],[data-proj],[data-scale],[data-bcl-toggle],[data-url-toggle],[data-sort],[data-since],[data-chip-clear],[data-timeline-toggle],[data-day],[data-more],[data-investigate],[data-search],[data-card],[data-expand]');
+  if (!t) return;
+  if (t.dataset.tab) {
+    if (t.dataset.tab === 'inbox' && S.shared.tab === 'issue') patchShared({tab: 'inbox'});
+    else if (t.dataset.tab === 'issue') patchShared({tab: 'issue'});
+    else patchShared({tab: t.dataset.tab, sel: t.dataset.tab === 'inbox' ? S.shared.sel : S.shared.sel});
+    render();
+    return;
+  }
+  if (t.dataset.open) {
+    openIssue(t.dataset.open, true);
+    if (t.dataset.expand != null) {
+      patchShared({card: false});
+      render();
+    }
+    return;
+  }
+  if (t.dataset.investigate) {
+    openIssue(t.dataset.investigate, true);
+    return;
+  }
+  if (t.dataset.close != null) {
+    closeDrawer();
+    return;
+  }
+  if (t.dataset.filt) {
+    const f = t.dataset.filt;
+    patchShared({filt: S.shared.filt === f ? 'all' : f, tab: 'inbox'});
+    S.foc = 0;
+    render();
+    return;
+  }
+  if (t.dataset.proj) {
+    patchShared({proj: S.shared.proj === t.dataset.proj ? null : t.dataset.proj});
+    invalidateScope({});
+    return;
+  }
+  if (t.dataset.scale) {
+    const next = Math.min(1.4, Math.max(1, Math.round((S.scale + Number(t.dataset.scale)) * 10) / 10));
+    S.scale = next;
+    try { localStorage.setItem('devobs-scale', String(next)); } catch {}
+    render();
+    return;
+  }
+  if (t.dataset.bclToggle != null) {
+    if (!S.page?.bcl_available) return;
+    const next = !S.shared.bcl;
+    patchShared({bcl: next});
+    try { localStorage.setItem('devobs-bcl', next ? '1' : '0'); } catch {}
+    render();
+    return;
+  }
+  if (t.dataset.urlToggle != null) {
+    S.urlOpen = !S.urlOpen;
+    render();
+    return;
+  }
+  if (t.dataset.sort != null) {
+    patchShared({sort: S.shared.sort === 'priority' ? 'latest' : 'priority'});
+    render();
+    return;
+  }
+  if (t.dataset.since != null) {
+    patchShared({since: !S.shared.since});
+    S.foc = 0;
+    render();
+    return;
+  }
+  if (t.dataset.chipClear) {
+    const k = t.dataset.chipClear;
+    if (k === 'filt') patchShared({filt: 'all'});
+    if (k === 'proj') patchShared({proj: null});
+    if (k === 'day') patchShared({day: null});
+    render();
+    return;
+  }
+  if (t.dataset.timelineToggle != null) {
+    S.timelineOpen = !S.timelineOpen;
+    render();
+    return;
+  }
+  if (t.dataset.day != null) {
+    const d = Number(t.dataset.day);
+    patchShared({day: S.shared.day === d ? null : d});
+    S.timelineOpen = true;
+    render();
+    return;
+  }
+  if (t.dataset.more != null) {
+    S.more = !S.more;
+    render();
+    return;
+  }
+  if (t.dataset.card != null) {
+    patchShared({card: true});
+    render();
+    return;
+  }
+  if (t.dataset.expand != null) {
+    patchShared({card: false});
+    render();
+  }
+}
+
+function onKey(ev) {
+  if (ev.key === 'Escape') {
+    if (S.shared.sel) {
+      closeDrawer();
+      ev.preventDefault();
+    }
+    return;
+  }
+  const box = root()?.querySelector('[data-list]');
+  if (!box || document.activeElement !== box) return;
+  const k = ev.key.toLowerCase();
+  if (k !== 'j' && k !== 'k' && k !== 'enter') return;
+  ev.preventDefault();
+  const rows = [...box.querySelectorAll('.do-row')];
+  if (!rows.length) return;
+  if (k === 'enter') {
+    const id = rows[S.foc]?.dataset.open;
+    if (id) openIssue(id, true);
+    return;
+  }
+  S.foc = Math.max(0, Math.min(rows.length - 1, S.foc + (k === 'j' ? 1 : -1)));
+  if (S.shared.sel && rows[S.foc]) openIssue(rows[S.foc].dataset.open, true);
+  else render();
+  rows[S.foc]?.scrollIntoView({block: 'nearest'});
+}
+
+function onInput(ev) {
+  if (ev.target?.dataset?.search == null && !ev.target?.matches?.('[data-search]')) return;
+  patchShared({q: ev.target.value || ''});
+  // debounce-free filter for small pages
+  render();
+}
+
+function onScroll(ev) {
+  const box = ev.target.closest?.('[data-list]');
+  if (!box) return;
+  patchShared({y: box.scrollTop});
+}
+
+function boot() {
   try {
     const stored = localStorage.getItem('devobs-scale');
-    if (stored) document.documentElement.style.setProperty('--scale', stored);
+    if (stored) S.scale = Math.min(1.4, Math.max(1, Number(stored) || 1));
   } catch {}
-  urlState();
-  $('time-label').textContent = timeLabel;
-  if (http) load();
+  S.shared = parseUrl();
+  S.host = 'Booting';
+  document.addEventListener('click', onClick);
+  document.addEventListener('keydown', onKey);
+  document.addEventListener('input', onInput);
+  document.addEventListener('scroll', onScroll, true);
+  if (http) loadPage(true);
   else {
-    app.ontoolresult = result => {
-      data = result.structuredContent ?? JSON.parse(result.content?.find(x => x.type === 'text')?.text ?? '{}');
-      render();
-    };
-    app.connect().then(() => load()).catch(e => {
-      $('error').hidden = false;
-      $('error').textContent = e.message;
+    app.ontoolresult = () => {};
+    app.connect().then(() => loadPage(true)).catch((e) => {
+      const node = errEl();
+      if (node) {
+        node.hidden = false;
+        node.textContent = e.message;
+      }
     });
   }
 }
-init();
+
+boot();

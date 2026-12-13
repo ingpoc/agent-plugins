@@ -277,8 +277,8 @@ class ViewerHandler(BaseHTTPRequestHandler):
                         raise ValueError("invalid_issue: missing issue id")
                     payload = build_inbox_evidence(
                         issue_id,
-                        project=value("project"),
-                        snapshot_id=value("snapshot_id"),
+                        project=value("project") or value("p"),
+                        snapshot_id=value("snapshot_id") or value("snapshot"),
                         limit=int(value("limit", "10")),
                     )
                     raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
@@ -287,7 +287,7 @@ class ViewerHandler(BaseHTTPRequestHandler):
                 fmt = value("format", "full")
                 limit = int(value("limit", "40" if fmt == "full" else "8"))
                 payload = build_inbox(
-                    project=value("project"),
+                    project=value("project") or value("p"),
                     limit=limit,
                     cursor=value("cursor"),
                     format="compact" if fmt == "compact" else "full",

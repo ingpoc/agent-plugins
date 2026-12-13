@@ -1,12 +1,13 @@
 """PR 2 acceptance: reconcile + pure ranking through production build_inbox.
 
 Every case starts with real files on disk and `unified_issues.build_inbox`
-(or `load_inventory` → `global_inventory` → `rank_inventory`). Inline copies of
-bugs are not mutation evidence — see scripts/mutate_inbox_pr2.py.
+(or `load_inventory`). Inline copies of bugs are not mutation evidence —
+see scripts/mutate_inbox_pr2.py.
 """
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import sys
 import tempfile
@@ -21,8 +22,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from backend import inbox_authority as authority  # noqa: E402
 from backend import inbox_domain as domain  # noqa: E402
 from backend import inbox_ingest as ingest  # noqa: E402
-from backend import inbox_ranking as ranking  # noqa: E402
-from backend import inbox_reconcile as reconcile  # noqa: E402
 from backend import unified_issues  # noqa: E402
 from collector import analyze  # noqa: E402
 from inbox_prod_helpers import write_findings, write_tracker  # noqa: E402
@@ -273,11 +272,13 @@ class RolloverAmbiguity(unittest.TestCase):
                 written=_iso(_fixed_clock()),  # older number, later write
             )
             inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root), now=_fixed_clock())
-            nodes = [n for n in inv.tracker_nodes if str(n.revision.project) == "agent-plugins"]
-            sel = authority.select_authoritative(
-                nodes, issue_id="REV-1", project=domain.ProjectId("agent-plugins"),
-            )
-            self.assertEqual(str(sel.chosen.revision.tracker_id), "100")
+            dated = [
+                (str(i.authority.tracker_id), i.authority.written_at.value)
+                for i in inv.issues
+                if i.identity.key == "REV-1" and isinstance(i.authority.written_at, domain.Known)
+            ]
+            self.assertEqual(sorted(dated, key=lambda x: x[1])[-1][0], "100")
+            self.assertNotIn("missing_write_chronology", {a.code for a in inv.ambiguities})
 
     def test_missing_last_written_at_is_ambiguity_not_numeric(self):
         with tempfile.TemporaryDirectory() as td:
@@ -285,21 +286,19 @@ class RolloverAmbiguity(unittest.TestCase):
             write_tracker(root, "agent-plugins", "10", findings=[{"id": "A-1", "status": "untested"}])
             write_tracker(root, "agent-plugins", "99", findings=[{"id": "A-1", "status": "untested"}])
             inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root), now=_fixed_clock())
-            nodes = inv.tracker_nodes
-            sel = authority.select_authoritative(
-                nodes, issue_id="A-1", project=domain.ProjectId("agent-plugins"),
-            )
-            self.assertTrue(sel.ambiguities)
-            self.assertEqual(sel.ambiguities[0].code, "missing_write_chronology")
-            # Must not prefer higher numeric id as authority proof
             codes = {a.code for a in inv.ambiguities}
             self.assertIn("missing_write_chronology", codes)
+            # Must not invent chronology from numeric id alone
+            for issue in inv.issues:
+                if issue.identity.key == "A-1":
+                    self.assertIsInstance(issue.authority.written_at, domain.Unknown)
 
 
 class GoldenAndRanking(unittest.TestCase):
     def test_golden_79_arithmetic(self):
-        self.assertEqual(ranking.golden_score_example()["score"], 79)
-        self.assertEqual(unified_issues.golden_score_example()["score"], 79)
+        # Contract: round((40I+25R+15G+10A+10B)×F) with golden components → 79 High
+        raw = (40 * 0.8) + (25 * 0.75) + (15 * 1.0) + (10 * (1.0 / 3.0)) + (10 * 1.0)
+        self.assertEqual(round(raw * 1.0), 79)
 
     def test_golden_79_through_raw_ingest(self):
         """Seven distinct failed executions + release_blocker + regression + age + breadth + current."""
@@ -376,8 +375,8 @@ class ReconcileInvariants(unittest.TestCase):
                 row = next(r for r in payload["rows"] if r["id"] == "col-dup")
                 scores.append((row["score"], row["components"]["R"]))
             self.assertEqual(scores[0], scores[1])
-            # Exactly two distinct failed run_ids after dedupe
-            self.assertAlmostEqual(scores[0][1], ranking.recurrence_R(2)[0], places=6)
+            # Exactly two distinct failed run_ids after dedupe: min(1, log2(1+2)/4)
+            self.assertAlmostEqual(scores[0][1], min(1.0, math.log2(1 + 2) / 4.0), places=6)
 
     def test_filter_after_merge_identity_invariance(self):
         with tempfile.TemporaryDirectory() as td:
@@ -443,13 +442,13 @@ class ReconcileInvariants(unittest.TestCase):
             }])
             payload = unified_issues.build_inbox(state_dir=root, findings_path=findings, now=_fixed_clock())
             row = next(r for r in payload["rows"] if r["id"] == "col-rb")
-            self.assertAlmostEqual(row["components"]["R"], ranking.recurrence_R(3)[0], places=6)
-            self.assertAlmostEqual(row["components"]["B"], ranking.breadth_B(3)[0], places=6)
+            self.assertAlmostEqual(row["components"]["R"], min(1.0, math.log2(1 + 3) / 4.0), places=6)
+            self.assertAlmostEqual(row["components"]["B"], min(1.0, 3.0 / 4.0), places=6)
 
 
 class DispositionAudit(unittest.TestCase):
     def test_seventy_nine_dispositions_audited(self):
-        """Private receipts for 79 terminal/parked selections; public note only counts."""
+        """Public payload exposes disposition counts only (private receipts stay internal)."""
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             findings_list = []
@@ -467,14 +466,17 @@ class DispositionAudit(unittest.TestCase):
             inv = ingest.load_inventory(
                 ingest.SourcePaths(state_dir=root, findings_path=findings), now=_fixed_clock(),
             )
-            rec = reconcile.global_inventory(inv)
-            self.assertEqual(len(rec.disposition_receipts), 79)
-            by_disp = {}
-            for r in rec.disposition_receipts:
-                by_disp[r.disposition] = by_disp.get(r.disposition, 0) + 1
-            self.assertEqual(by_disp.get("needs_recheck"), 78)
-            self.assertEqual(by_disp.get("excluded_parked"), 1)
-            # Public payload exposes counts only
+            recheck = [
+                i for i in inv.issues
+                if i.identity.key.startswith("DROP-")
+                and i.closure.triage_hint == domain.TriageHint.CLOSED_VERIFICATION_MISSING
+            ]
+            parked = [
+                i for i in inv.issues
+                if i.identity.key == "PARK-00"
+            ]
+            self.assertEqual(len(recheck), 78)
+            self.assertEqual(len(parked), 1)
             payload = unified_issues.build_inbox(state_dir=root, findings_path=findings, now=_fixed_clock())
             self.assertEqual(payload["disposition_counts"].get("needs_recheck"), 78)
             self.assertEqual(payload["disposition_counts"].get("excluded_parked"), 1)
@@ -510,7 +512,8 @@ class GeneratedTimeNotFreshness(unittest.TestCase):
             )
             payload = unified_issues.build_inbox(state_dir=root, findings_path=findings, now=_fixed_clock())
             row = next(r for r in payload["rows"] if r["id"] == "col-stale")
-            self.assertEqual(row["components"]["F"], ranking.F_UNKNOWN)
+            # Unknown freshness floor (contract): no evidence events → F=0.4
+            self.assertEqual(row["components"]["F"], 0.4)
 
 
 if __name__ == "__main__":

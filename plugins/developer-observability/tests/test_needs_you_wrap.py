@@ -4,17 +4,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-class NeedsYouWrapTests(unittest.TestCase):
-    def test_narrow_needs_you_reason_wraps_and_is_short(self):
+class RedesignWrapTests(unittest.TestCase):
+    def test_redesign_wrap_and_scale_controls(self):
         template = (ROOT / "ui" / "template.html").read_text()
-        self.assertIn("overflow-wrap:anywhere", template)
-        self.assertIn("flex-wrap:wrap", template)
         app = (ROOT / "ui" / "app.js").read_text()
-        self.assertIn("No attempts", app)
-        self.assertNotIn("No attempt recorded", app)
         dashboard = (ROOT / "ui" / "dashboard.html").read_text()
-        self.assertIn("No attempts", dashboard)
-        self.assertIn("overflow-wrap:anywhere", dashboard)
+        self.assertIn("flex-wrap:wrap", template)
+        self.assertIn("font-size:1rem", template)
+        self.assertIn("data-scale", app)
+        self.assertIn("A−", app)
+        self.assertIn("A+", app)
+        self.assertIn("data-scale", dashboard)
+        self.assertIn("A+", dashboard)
 
 
 if __name__ == "__main__":

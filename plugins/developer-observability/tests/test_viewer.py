@@ -78,8 +78,9 @@ class ViewerHttpTests(unittest.TestCase):
         from urllib.request import urlopen
         page = urlopen(self.url, timeout=5).read().decode()
         self.assertIn("window.DEVOBS_VIEWER=true", page)
-        self.assertIn("Needs you", page)
-        self.assertIn('id="smaller"', page)
+        self.assertIn("Developer Observability", page)
+        self.assertIn("data-scale", page)
+        self.assertIn("A+", page)
         self.assertNotIn("maximum-scale", page)
         self.assertNotIn("user-scalable=no", page)
 
@@ -181,14 +182,15 @@ class ViewerPageContractTests(unittest.TestCase):
         template = (ROOT / "ui" / "template.html").read_text()
         self.assertIn("DEVOBS_VIEWER", source)
         self.assertIn("generation", source)
-        self.assertIn("api/issues", source)
-        self.assertIn('id="smaller"', template)
-        self.assertIn('id="larger"', template)
+        self.assertIn("/api/inbox", source)
+        self.assertIn("data-scale", source)
+        self.assertIn("A−", source)
+        self.assertIn("A+", source)
         self.assertIn("width=device-width,initial-scale=1", template)
         self.assertNotIn("maximum-scale", template)
         self.assertNotIn("user-scalable=no", template)
-        self.assertIn("Round lens", template)
-        self.assertIn("Timeframe", template)
+        self.assertNotIn("Round lens", template)
+        self.assertNotIn("/api/issues", source)
 
 
 if __name__ == "__main__":
