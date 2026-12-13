@@ -2,11 +2,8 @@
 
 ## 0.1.46
 
-- One deadline per call. Nothing is retried. A non-2xx, empty body, or 202 is an error. Auth and malformed replies are typed errors. A bound ledger that will not open stays up and returns the same `unavailable` state as a missing binding.
-- Attempts append to `attempts.jsonl` outside SQLite. A database failure is still logged. A failed log write increments `log_drop` on stderr.
-- `find` computes `escalate` (`no_local_reach`, `many_records`, `conflict`, `reworded_empty`). A caller-supplied reason is an error unless it matches that result and cites the direct `attempt_id`. The attempt line carries `attempt_id`, `parent_id`, `caller`, `ms`, `outcome`, `spawn`, `doc_tokens`, and `eligible`.
-- `maintain` drops fixtures by created-by or a `fixture:` id, reports missing scope on its own, and `--apply` only with the dry-run plan token.
-- The October 2026 trial and trust-tier counters are gone from the viewer and the loop report.
+- One deadline per call, no retry. Non-2xx, empty, and 202 are errors. A ledger that will not open stays up and returns the same `unavailable` state as a missing binding. Attempts append to `attempts.jsonl` outside SQLite; a failed write counts `log_drop` on stderr.
+- `find` computes `escalate`. A caller reason errors unless it matches and cites the direct `attempt_id`. `maintain --apply` requires that dry-run plan. Trust-tier and A/B counters are gone.
 
 ## 0.1.45
 
