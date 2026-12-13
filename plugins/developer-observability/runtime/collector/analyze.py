@@ -1116,22 +1116,34 @@ def build(events, stats, now=None, include_tests=False, window_h=ACTIVE_WINDOW_H
         except (ValueError, TypeError, AttributeError):
             age = None
         stale_after_s = item.get('stale_after_s', 86400)
-        if item.get('missing'):
+        missing = int(item.get('missing') or 0)
+        skipped = int(item.get('skipped') or 0)
+        io_errors = int(item.get('io_errors') or 0)
+        # Preserve distinct failure classes — never compress skipped/io into stale.
+        if missing:
             status = 'missing'
+        elif io_errors:
+            status = 'io_error'
+        elif skipped:
+            status = 'skipped'
         elif age is not None and age > stale_after_s:
             status = 'stale'
-        elif item.get('read') and not item.get('io_errors') and not item.get('skipped'):
+        elif item.get('read') and not io_errors and not skipped:
             status = 'collected'
         else:
-            status = 'stale'
+            status = 'unknown'
         coverage[source] = status
-        detail = {'status': status, 'collector_heartbeat_at': stamp,
-                  'last_event_at': last_event_at or 'unknown', 'last_received_at': stamp,
-                  'dropped_rows': item.get('skipped', 0), 'read_in_collect': item.get('read') is True,
-                  'age_seconds': age, 'stale_after_s': stale_after_s}
+        detail = {
+            'status': status, 'collector_heartbeat_at': stamp,
+            'last_event_at': last_event_at or 'unknown', 'last_received_at': stamp,
+            'dropped_rows': skipped, 'skipped': skipped, 'io_errors': io_errors,
+            'missing': missing, 'read_in_collect': item.get('read') is True,
+            'age_seconds': age, 'stale_after_s': stale_after_s,
+        }
         coverage_details[source] = detail
         if status != 'collected':
             coverage_gaps.append({'source': source, 'status': status,
+                                  'skipped': skipped, 'io_errors': io_errors, 'missing': missing,
                                   **({'age_seconds': age} if age is not None else {})})
     document = {
         'schema_version': 1, 'generated_at': stamp, 'producer': 'developer-observability-collector',

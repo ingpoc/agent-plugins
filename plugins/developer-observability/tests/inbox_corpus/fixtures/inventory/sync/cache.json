@@ -1,0 +1,9 @@
+{
+  "main_sha": "abc",
+  "pull_requests": [
+    {
+      "number": 1,
+      "url": "https://example.test/1"
+    }
+  ]
+}

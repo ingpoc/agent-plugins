@@ -1,0 +1,21 @@
+{
+  "findings": [
+    {
+      "id": "OBS-R",
+      "status": "verified_fixed",
+      "verification_evidence": [
+        {
+          "outcome": "pass",
+          "timestamp": "2026-11-10T00:00:00Z"
+        }
+      ]
+    }
+  ],
+  "tracking": {
+    "last_written_at": "2026-11-01T00:00:00Z",
+    "merged": {
+      "merged_at": "2026-11-15T00:00:00Z"
+    },
+    "project": "agent-plugins"
+  }
+}

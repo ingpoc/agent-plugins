@@ -1,0 +1,12 @@
+{
+  "findings": [
+    {
+      "id": "SHARED",
+      "status": "blocked"
+    }
+  ],
+  "tracking": {
+    "last_written_at": "2026-12-01T00:00:00Z",
+    "project": "agent-plugins"
+  }
+}

@@ -219,15 +219,35 @@ def _tracker_id(value):
     return _pr_number(text)
 
 
-def _is_tracker_path(path):
+def _is_sync_cache_path(path, state_root=None):
+    """True only for the BCL auxiliary `sync/` directory under the state root.
+
+    An ancestor named `sync` elsewhere has no significance. Pass the configured
+    root explicitly when available.
+    """
+    path = Path(path)
+    root = Path(state_root) if state_root is not None else _state_root()
+    try:
+        rel = path.resolve().relative_to(Path(root).resolve())
+        return bool(rel.parts) and rel.parts[0].lower() == "sync"
+    except ValueError:
+        return False
+
+
+def _is_tracker_path(path, state_root=None):
     if path.name in {"archive.json", "parked.json"} or path.name.startswith("."):
         return False
     if path.parent.name == "viewers" or path.name.endswith(".viewer.json"):
+        return False
+    if _is_sync_cache_path(path, state_root=state_root):
         return False
     return True
 
 
 def _is_tracker_document(data):
+    # BCL sync cache shape: {main_sha, pull_requests} — never a tracker
+    if isinstance(data, dict) and "main_sha" in data and "pull_requests" in data and "tracking" not in data:
+        return False
     return isinstance(data, dict) and (
         isinstance(data.get("tracking"), dict) or isinstance(data.get("findings"), list)
     )
@@ -249,8 +269,10 @@ def _slug_variants(value):
 
 
 def _tracker_aliases(path, data):
+    """Ownership aliases only — filenames, free-form titles and list_id are not owners."""
     tracking = data.get("tracking") if isinstance(data.get("tracking"), dict) else {}
-    aliases = {path.parent.name, path.stem}
+    # Folder / repo / explicit project only — never arbitrary tracker filenames (path.stem).
+    aliases = {path.parent.name}
     if "--" in path.parent.name:
         aliases.add(path.parent.name.split("--", 1)[1])
     repo = tracking.get("repo")
@@ -264,14 +286,9 @@ def _tracker_aliases(path, data):
         aliases.add(Path(worktree.rstrip("/")).name)
     if tracking.get("project_id"):
         aliases.add(str(tracking["project_id"]))
-    if tracking.get("list_id"):
-        aliases.add(str(tracking["list_id"]))
-    title = data.get("title")
-    if isinstance(title, str) and title.strip():
-        aliases.add(title.strip())
-        first = re.split(r"[^A-Za-z0-9]+", title.strip(), maxsplit=1)[0]
-        if first:
-            aliases.add(first)
+    if tracking.get("project"):
+        aliases.add(str(tracking["project"]))
+    # list_id and title are not ownership aliases (design Appendix A / RC2)
     return {alias for alias in aliases if alias}
 
 
@@ -321,11 +338,7 @@ def _project_matches(project, path, data, configured=None):
     if wanted & have:
         return True
     folder = path.parent.name
-    return (
-        folder == project
-        or folder.endswith(f"--{project}")
-        or project == path.stem
-    )
+    return folder == project or folder.endswith(f"--{project}")
 
 
 def _canonical_project(path, data, configured=None):
@@ -397,7 +410,7 @@ def _iter_all_trackers(state_dir=None):
     if not root.exists():
         return
     for path in sorted(root.glob("*/*.json")):
-        if not _is_tracker_path(path):
+        if not _is_tracker_path(path, state_root=root):
             continue
         data = _read_tracker(path)
         if data is None:
@@ -522,13 +535,25 @@ _TRAIL_EVENT_NAMES = frozenset({"issue_failed_first", "root_cause_identified", "
 
 
 def _fold_jobs(state_dir=None):
-    """Fold every job in events.jsonl by job_id. Includes incomplete jobs. Read only."""
+    """Fold every job in events.jsonl by job_id. Includes incomplete jobs. Read only.
+
+    Job directories named with the BCL tracker-path hash are tagged so issue joins
+    use that hash — never bare finding IDs across unrelated trackers.
+    """
+    from .inbox_authority import tracker_path_hash
+
     root = _state_root(state_dir)
     jobs = []
     if not root.exists():
         return jobs
+    # Map path hash → tracker path for ownership tagging
+    hash_to_tracker = {}
+    for tracker_path, _data, _ident in _iter_all_trackers(state_dir):
+        hash_to_tracker[tracker_path_hash(tracker_path)] = tracker_path
     for path in sorted(root.glob("**/events.jsonl")):
         folded = {}
+        job_dir = path.parent.name
+        tracker_hash = job_dir if len(job_dir) == 64 else None
         try:
             lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
@@ -543,6 +568,8 @@ def _fold_jobs(state_dir=None):
             job_id = item.get("job_id")
             if not job_id or item.get("event") in _TRAIL_EVENT_NAMES:
                 continue
+            if tracker_hash:
+                item = {**item, "_job_dir": tracker_hash, "tracker_hash": tracker_hash}
             folded[job_id] = {**folded.get(job_id, {}), **item}
         for item in folded.values():
             if item.get("event") == "start" and "finished_at" not in item:

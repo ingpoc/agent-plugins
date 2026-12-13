@@ -1,0 +1,13 @@
+{
+  "findings": [
+    {
+      "id": "DEC-1",
+      "status": "untested"
+    }
+  ],
+  "title": "not sync cache",
+  "tracking": {
+    "last_written_at": "2026-12-01T00:00:00Z",
+    "project": "other-sync-app"
+  }
+}

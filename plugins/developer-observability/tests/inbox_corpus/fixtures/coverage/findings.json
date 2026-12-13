@@ -1,0 +1,54 @@
+{
+  "collector_stats": {
+    "agent-plugins:origin-ci": {
+      "io_errors": 0,
+      "last_event_at": "2026-12-12T17:00:00Z",
+      "missing": 0,
+      "read": true,
+      "skipped": 3
+    },
+    "bcl_events": {
+      "io_errors": 2,
+      "missing": 0,
+      "read": false,
+      "skipped": 0
+    },
+    "samantha:voice.log": {
+      "io_errors": 0,
+      "missing": 1,
+      "read": false,
+      "skipped": 0
+    }
+  },
+  "coverage_details": {
+    "agent-plugins:origin-ci": {
+      "dropped_rows": 3,
+      "skipped": 3,
+      "status": "skipped"
+    },
+    "bcl_events": {
+      "io_errors": 2,
+      "status": "io_error"
+    },
+    "samantha:voice.log": {
+      "missing": 1,
+      "status": "missing"
+    }
+  },
+  "coverage_gaps": [
+    {
+      "source": "samantha:voice.log",
+      "status": "missing"
+    },
+    {
+      "source": "agent-plugins:origin-ci",
+      "status": "skipped"
+    },
+    {
+      "source": "bcl_events",
+      "status": "io_error"
+    }
+  ],
+  "findings": [],
+  "generated_at": "2026-12-12T18:00:00Z"
+}

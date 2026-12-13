@@ -1,0 +1,23 @@
+{
+  "findings": [
+    {
+      "id": "ACU-07",
+      "resolved_at": "2026-11-20T00:00:00Z",
+      "status": "verified_fixed",
+      "verification_evidence": [
+        {
+          "outcome": "pass",
+          "timestamp": "2026-11-20T00:00:00Z"
+        }
+      ]
+    }
+  ],
+  "tracking": {
+    "last_written_at": "2026-12-10T00:00:00Z",
+    "project": "agent-plugins",
+    "rollover": {
+      "source_pr": "117",
+      "unresolved_ids": []
+    }
+  }
+}

@@ -595,7 +595,23 @@ def _pr_key(value):
         return 0
 
 
+def _issue_authority_key(issue):
+    """Write chronology primary (content last_written_at only); then live/PR."""
+    from .inbox_authority import parse_instant
+    written = parse_instant(
+        issue.get("tracker_written_at")
+        or issue.get("last_written_at")
+        or issue.get("written_at")
+    )
+    written_ts = written.timestamp() if written else 0.0
+    has_write = 1 if written else 0
+    pr = str(issue.get("pr") or "")
+    live_boost = 0 if issue.get("merged") else 1
+    return (has_write, written_ts, live_boost, _pr_key(pr), pr)
+
+
 def _dedupe_latest_pr(issues):
+    """Select authoritative tracker row per issue id via write chronology (not numeric PR alone)."""
     chosen = {}
     order = []
     for issue in issues:
@@ -604,7 +620,7 @@ def _dedupe_latest_pr(issues):
         if previous is None:
             chosen[identifier] = issue
             order.append(identifier)
-        elif _pr_key(issue.get("pr")) >= _pr_key(previous.get("pr")):
+        elif _issue_authority_key(issue) >= _issue_authority_key(previous):
             chosen[identifier] = issue
     return [chosen[identifier] for identifier in order if identifier in chosen]
 
@@ -952,7 +968,7 @@ def build_issues(project, pr="current", scope="now", from_time=None, to_time=Non
     filled_rounds = _fill_round_starts(prelim_rounds, opened_by_pr)
     filled_by_key = {(str(row.get("pr")), row.get("round")): row for row in filled_rounds
                      if isinstance(row, dict)}
-    for _, document, tracker_pr in sorted(source_trackers, key=_tracker_sort_key):
+    for tracker_path, document, tracker_pr in sorted(source_trackers, key=_tracker_sort_key):
         tracking, plan, round_number, cycle = _meta(document)
         rollover = tracking.get("rollover") if isinstance(tracking.get("rollover"), dict) else {}
         unresolved_ids = _as_ids(rollover.get("unresolved_ids"))
@@ -987,12 +1003,34 @@ def build_issues(project, pr="current", scope="now", from_time=None, to_time=Non
                 else:
                     all_runs.append(attributed)
         findings = document.get("findings") if isinstance(document.get("findings"), list) else []
+        # Tracker write chronology: content last_written_at only (never mtime).
+        written_at = tracking.get("last_written_at") or tracking.get("written_at")
+        from .inbox_authority import tracker_path_hash
+        path_hash = tracker_path_hash(tracker_path)
         for finding in findings:
-            if not isinstance(finding, dict) or not finding.get("id"):
+            if not isinstance(finding, dict):
+                continue
+            if not finding.get("id"):
+                # Counted at ingest; do not silently drop without a receipt in Inbox path
                 continue
             identifier = str(finding["id"])
             group = by_finding.get(identifier)
-            issue_jobs = [job for job in jobs if identifier in (job.get("finding_ids") or [])]
+            # Hash-scoped job join — never bare finding ID across all trackers
+            issue_jobs = []
+            for job in jobs:
+                if identifier not in (job.get("finding_ids") or []):
+                    continue
+                job_hash = job.get("tracker_hash") or job.get("_job_dir")
+                if path_hash and job_hash and str(job_hash) != path_hash:
+                    continue
+                if path_hash and job_hash and str(job_hash) == path_hash:
+                    issue_jobs.append(job)
+                elif not job_hash:
+                    # Legacy events beside the tracker folder: require repo/project consistency
+                    repo = str(job.get("repo") or "")
+                    if repo and tracker_path and repo not in {tracker_path.parent.name, tracker_path.parent.name.split("--")[-1]}:
+                        continue
+                    issue_jobs.append(job)
             first = first_seen_for(finding, tracker_pr, round_number, unresolved_ids, source_pr)
             finding_for_events = {**finding, "first_seen": first}
             events = _events_for(finding_for_events, group, issue_jobs)
@@ -1054,6 +1092,8 @@ def build_issues(project, pr="current", scope="now", from_time=None, to_time=Non
                           "lane": lane, "needs_you": computed in {"blocked", "regressed"}, "events": events,
                           "summary": strip_paths(finding.get("summary") or finding.get("description") or "No summary recorded."),
                           "impact": finding.get("impact"), "done_when": finding.get("done_when"),
+                          "tracker_written_at": written_at, "last_written_at": written_at,
+                          "merged": bool(tracking.get("merged")),
                           "jobs": issue_jobs, "raw": finding, "pr": tracker_pr,
                           "_lane_plan": ({"lane": group.get("id"),
                                           "at": group.get("plan_recorded_at") or group.get("recorded_at") or plan.get("recorded_at"),
@@ -1464,8 +1504,11 @@ def compact_agent_issue_list(payload):
 
 
 def _carry_failures(selected, catalog, end_at=None):
-    """Carry failure history from earlier PRs' trackers for the same issue id. Output only:
-    state and counts were already computed, so they do not move."""
+    """Carry failure history from earlier authoritative trackers for the same issue id.
+
+    Ordering matches `_issue_authority_key` (write chronology), not bare numeric PR.
+    State and counts were already computed, so they do not move.
+    """
     kinds = {"fail", "review_failed", "owner_rejected"}
     earlier = {}
     for issue in catalog:
@@ -1475,7 +1518,7 @@ def _carry_failures(selected, catalog, end_at=None):
         keys = {(event.get("kind"), event.get("at")) for event in own}
         carried = []
         for prior in earlier.get(issue.get("id"), []):
-            if _pr_key(str(prior.get("pr"))) >= _pr_key(str(issue.get("pr"))):
+            if _issue_authority_key(prior) >= _issue_authority_key(issue):
                 continue
             for event in prior.get("events") or []:
                 stamp = instant(event.get("at"))

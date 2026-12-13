@@ -1,0 +1,15 @@
+{
+  "findings": [
+    {
+      "id": "OBS-R",
+      "status": "in_progress"
+    }
+  ],
+  "tracking": {
+    "last_written_at": "2026-12-12T10:00:00Z",
+    "project": "agent-plugins",
+    "rollover": {
+      "source_pr": "100"
+    }
+  }
+}
