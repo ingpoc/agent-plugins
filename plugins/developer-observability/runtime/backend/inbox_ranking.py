@@ -25,7 +25,32 @@ from .inbox_domain import (
     Unknown,
 )
 
-RANKING_VERSION = "inbox-priority-v1"
+# v2: score is the PRIMARY sort key; needs_recheck preference applies only on
+# exact score ties (never as a pre-score tier). Band remains f(score).
+RANKING_VERSION = "inbox-priority-v2"
+
+# Resolved eligibility for ranking (after reconcile dispositions):
+# - actionable: disposition ``active`` — open with dated evidence; needs_recheck=False
+# - needs_recheck: closed_verification_missing / needs_recheck triage — still listed
+# - resolved/excluded: verified_recovery (no reopen), parked, rejected, admin —
+#   dropped before rank_inventory; never appear in the ranked page
+ACTIONABLE_DISPOSITION = "active"
+NEEDS_RECHECK_DISPOSITION = "needs_recheck"
+RESOLVED_EXCLUDED_DISPOSITIONS = frozenset({
+    "excluded_recovery",
+    "excluded_parked",
+    "excluded_rejected",
+    "excluded_admin",
+})
+
+
+def is_actionable_ranked(row: "RankedIssue") -> bool:
+    """Visible row that is open/active (not a needs_recheck verification debt)."""
+    return not bool(row.needs_recheck)
+
+
+def is_needs_recheck_ranked(row: "RankedIssue") -> bool:
+    return bool(row.needs_recheck)
 
 I_CRITICAL_WORKFLOW = 1.0
 I_RELEASE_BLOCKER = 0.8
@@ -315,14 +340,26 @@ def rank_inventory(
     now: datetime,
     cadence: CadencePolicy | None = None,
 ) -> list[RankedIssue]:
+    """Rank survivors into a total order for hero + pages.
+
+    Tie-break chain (documented, deterministic):
+      1. ``-score`` — PRIMARY. Band = ``band_for_score(score)``; UI never re-ranks.
+      2. needs_recheck preferred (0 before 1) — ONLY when scores are equal.
+      3. confirmed_current_critical preferred (0 before 1) — exact ties only.
+      4. ``-latest_support_at`` (newer first; missing → 0.0).
+      5. ``project:key`` lexicographic — stable final key.
+
+    Pre-v2 bug: keys (2)/(3) sat *before* score, so every needs_recheck row
+    outranked Critical actives (live Mini hero = Low/Medium recheck).
+    """
     ranked = [rank_issue(issue, now, cadence) for issue in issues]
-    # Sort: confirmed-current-critical, recheck, descending score, latest support, stable ID
+
     def key(row: RankedIssue):
         support = row.latest_support_at.timestamp() if row.latest_support_at else 0.0
         return (
-            0 if row.confirmed_current_critical else 1,
-            0 if row.needs_recheck else 1,
             -row.score,
+            0 if row.needs_recheck else 1,
+            0 if row.confirmed_current_critical else 1,
             -support,
             f"{row.issue.identity.project}:{row.issue.identity.key}",
         )

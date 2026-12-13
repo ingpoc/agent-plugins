@@ -16,7 +16,12 @@ from datetime import datetime, timezone
 from typing import Any, Literal, Mapping
 
 from .finding_text import redact
-from .inbox_ranking import CadencePolicy, RankedIssue, band_for_score
+from .inbox_ranking import (
+    RANKING_VERSION,
+    CadencePolicy,
+    RankedIssue,
+    band_for_score,
+)
 from .inbox_reconcile import ReconciledInventory
 from . import inbox_snapshot as snap
 
@@ -158,6 +163,7 @@ class InboxSnapshot:
     format: Literal["full", "compact"]
     snapshot_id: str
     scope_digest: str
+    ranking_version: str
     band: str  # page-level band of the hero / top issue; UI never recomputes
     hero: InboxHero | None
     counts: InboxCounts
@@ -180,6 +186,7 @@ def validate_inbox_snapshot(raw: Any) -> InboxSnapshot:
             "format",
             "snapshot_id",
             "scope_digest",
+            "ranking_version",
             "band",
             "hero",
             "counts",
@@ -201,6 +208,9 @@ def validate_inbox_snapshot(raw: Any) -> InboxSnapshot:
     fmt = _str(obj["format"], "format", max_len=16)
     if fmt not in SCHEMA_FORMATS:
         raise InboxPublicError("invalid_format")
+    ranking_version = _str(obj["ranking_version"], "ranking_version", max_len=64)
+    if ranking_version != RANKING_VERSION:
+        raise InboxPublicError("invalid_ranking_version")
     bcl_available = _bool(obj["bcl_available"], "bcl_available")
     hero_raw = obj["hero"]
     hero = None if hero_raw is None else _hero(hero_raw, bcl_available=bcl_available)
@@ -214,6 +224,7 @@ def validate_inbox_snapshot(raw: Any) -> InboxSnapshot:
         format="full" if fmt == "full" else "compact",
         snapshot_id=_id(obj["snapshot_id"], "snapshot_id"),
         scope_digest=_digest(obj["scope_digest"], "scope_digest"),
+        ranking_version=ranking_version,
         band=band,
         hero=hero,
         counts=_counts(obj["counts"]),
@@ -597,7 +608,8 @@ PAGE_ROW_KEYS = frozenset({
 })
 
 _WIRE_KEYS = frozenset({
-    "schema_version", "kind", "format", "snapshot_id", "scope_digest", "band",
+    "schema_version", "kind", "format", "snapshot_id", "scope_digest",
+    "ranking_version", "band",
     "hero", "counts", "rows", "timeline", "coverage", "paging", "projects",
     "bcl_available",
 })
@@ -1018,6 +1030,7 @@ def build_snapshot_page(
         "format": "full",
         "snapshot_id": snapshot_id,
         "scope_digest": digest,
+        "ranking_version": RANKING_VERSION,
         "band": band,
         "bcl_available": bcl_on,
         "projects": _projects_contract(ranked, project),
@@ -1108,6 +1121,7 @@ def _pack_compact(
             "format": "compact",
             "snapshot_id": snapshot_id,
             "scope_digest": digest,
+            "ranking_version": RANKING_VERSION,
             "band": band_value,
             "bcl_available": bcl_on,
             "projects": projects,

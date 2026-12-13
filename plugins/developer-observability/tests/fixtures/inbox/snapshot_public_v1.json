@@ -4,6 +4,7 @@
   "format": "full",
   "snapshot_id": "snap_demo_7c3a1e9b2f0d4a86",
   "scope_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "ranking_version": "inbox-priority-v2",
   "band": "Critical",
   "bcl_available": true,
   "projects": ["agent-plugins", "likeminded", "sample-alpha"],
