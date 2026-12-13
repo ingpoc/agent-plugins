@@ -10,6 +10,7 @@ wire passes through `finding_text.redact` via `_clip_text`.
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from datetime import datetime, timezone
@@ -100,7 +101,7 @@ class InboxHero:
     title: str
     cause: str
     impact: str
-    last_seen: str
+    last_seen: str | None
     primary_action: str
     score: int
     band: str
@@ -122,10 +123,11 @@ class InboxRow:
     band: str
     state: str
     flag: str | None
-    last_seen: str
+    last_seen: str | None
     next_action: str
     cause_parts: CauseLine
     bcl: BclLayer | None
+    failure_days: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -304,6 +306,20 @@ def _rows(raw: Any, *, bcl_available: bool) -> tuple[InboxRow, ...]:
     return tuple(rows)
 
 
+def _failure_days(raw: Any, label: str) -> tuple[str, ...]:
+    if not isinstance(raw, list) or len(raw) > _TIMELINE_DAYS:
+        raise InboxPublicError(f"invalid_{label}")
+    days: list[str] = []
+    seen: set[str] = set()
+    for index, item in enumerate(raw):
+        day = _day(item, f"{label}[{index}]")
+        if day in seen:
+            raise InboxPublicError(f"duplicate_{label}")
+        seen.add(day)
+        days.append(day)
+    return tuple(days)
+
+
 def _row(raw: Any, *, index: int, bcl_available: bool) -> InboxRow:
     obj = _object(raw, f"rows[{index}]")
     _exact_keys(
@@ -321,6 +337,7 @@ def _row(raw: Any, *, index: int, bcl_available: bool) -> InboxRow:
             "next_action",
             "cause_parts",
             "bcl",
+            "failure_days",
         },
         f"rows[{index}]",
     )
@@ -339,6 +356,7 @@ def _row(raw: Any, *, index: int, bcl_available: bool) -> InboxRow:
         next_action=_text(obj["next_action"], f"rows[{index}].next_action"),
         cause_parts=_cause_parts(obj["cause_parts"], f"rows[{index}].cause_parts"),
         bcl=_bcl(obj["bcl"], f"rows[{index}].bcl", bcl_available=bcl_available),
+        failure_days=_failure_days(obj["failure_days"], f"rows[{index}].failure_days"),
     )
 
 
@@ -572,9 +590,15 @@ def _digest(raw: Any, label: str) -> str:
     return value
 
 
-def _timestamp(raw: Any, label: str) -> str:
+def _timestamp(raw: Any, label: str) -> str | None:
+    """ISO-Z timestamp, or null when evidence time is absent (never epoch)."""
+    if raw is None:
+        return None
     value = _str(raw, label, max_len=40)
     if not value.endswith("Z") or "T" not in value:
+        raise InboxPublicError(f"invalid_{label}")
+    # Reject epoch stand-ins — missing times must be null, not 1970.
+    if value.startswith("1970-01-01"):
         raise InboxPublicError(f"invalid_{label}")
     return value
 
@@ -637,14 +661,16 @@ def compact_serialize(obj: dict) -> bytes:
 
 
 def _bound_id(value: Any, limit: int = 48) -> str:
+    """Opaque id token — never retains source text (SHARED, private-text, …)."""
     text = str(value or "")
     if not text:
         return "unknown"
-    if len(text) <= limit:
-        return text
-    tail = snap._sha([text])[:8]
-    head = max(8, limit - 1 - len(tail))
-    return f"{text[:head]}-{tail}"
+    digest = snap._sha([text])
+    # Always opaque: prefix + digest, clipped to limit. No raw source substring.
+    token = f"id-{digest}"
+    if len(token) <= limit:
+        return token
+    return token[:limit]
 
 
 def public_error(code: str, **extra: Any) -> dict:
@@ -731,54 +757,74 @@ def _next_action_for(state: str) -> str:
 
 
 def _bcl_detail_for(row: RankedIssue) -> dict | None:
-    """BCL layer from tracker authority — schema shape; None when unavailable."""
-    from .inbox_domain import Unknown
+    """BCL layer from tracker authority data — never hardcoded round/chips."""
+    from .inbox_domain import Known, Unknown
     auth = row.issue.authority
     if isinstance(auth, Unknown) or auth is None:
         return None
     tid = getattr(auth, "tracker_id", None)
     tid_s = str(tid) if tid is not None else ""
     pr = int(tid_s) if tid_s.isdigit() else None
+    # Round from revision string / tracker metadata when present; else tracker id.
+    round_raw = getattr(auth, "revision", None) or tid_s or "unknown"
+    round_s = str(round_raw)
+    if round_s.endswith(".json"):
+        round_s = round_s[: -len(".json")]
+    if tid_s.isdigit():
+        round_s = f"R{tid_s}"
+    chips: list[str] = []
+    # Carried unresolved ids become chips when present (bounded).
+    carried = getattr(auth, "carried_ids", None) or frozenset()
+    for item in sorted(str(x) for x in carried)[:_MAX_CHIPS]:
+        chips.append(_clip_text(item, _MAX_CHIP_LEN))
+    if isinstance(getattr(auth, "written_at", None), Known) and len(chips) < _MAX_CHIPS:
+        chips.append(_clip_text("chronology:known", _MAX_CHIP_LEN))
     return {
-        "round": "current",
+        "round": _clip_text(round_s, 32),
         "phase": _clip_text(str(row.issue.workflow_state or "unknown"), 32),
         "pr": pr,
-        "chips": [],
+        "chips": chips,
         "source": f"tracker:{tid_s}" if tid_s else "tracker",
     }
 
 
-def _last_seen_real(row: RankedIssue) -> str:
-    """Evidence timestamp only — never invent wall-clock `now`."""
+def _last_seen_real(row: RankedIssue) -> str | None:
+    """Evidence timestamp only — missing support is null/absent, never epoch."""
     from .inbox_domain import Known
     if row.latest_support_at is not None:
-        return _ts(row.latest_support_at) or "1970-01-01T00:00:00.000000Z"
+        return _ts(row.latest_support_at)
     first = row.issue.evidence.first_seen
     if isinstance(first, Known):
-        return _ts(first.value) or "1970-01-01T00:00:00.000000Z"
+        return _ts(first.value)
     for ev in row.issue.evidence.events:
         if isinstance(ev.observed_at, Known):
-            return _ts(ev.observed_at.value) or "1970-01-01T00:00:00.000000Z"
-    return "1970-01-01T00:00:00.000000Z"
+            return _ts(ev.observed_at.value)
+    return None
 
 
 def _bcl_available(ranked: list[RankedIssue]) -> bool:
     return any(_bcl_detail_for(r) is not None for r in ranked)
 
 
+def _safe_key_label(row: RankedIssue) -> str:
+    """Display token for an issue key — never raw source text on the wire."""
+    return scoped_public_id(row, limit=24)
+
+
 def _title_for(row: RankedIssue) -> str:
-    """Meaningful title from why/impact — never the bare public id alone."""
+    """Meaningful title from why/impact — never the bare source key alone."""
     from .inbox_domain import Known
     why = (row.why or "").strip()
     if why and not why.startswith("I="):
         return _clip_text(why, 40)
     impact = row.issue.impact_category
+    label = _safe_key_label(row)
     if isinstance(impact, Known) and impact.value:
-        return _clip_text(f"{impact.value} · {row.issue.identity.key}", 40)
+        return _clip_text(f"{impact.value} · {label}", 40)
     triage = (row.triage or "").replace("_", " ").strip()
     if triage:
-        return _clip_text(f"{triage} · {row.issue.identity.key}", 40)
-    return _clip_text(row.issue.identity.key, 40)
+        return _clip_text(f"{triage} · {label}", 40)
+    return _clip_text(label, 40)
 
 
 def _fresh_label(row: RankedIssue, now: datetime, cadence: CadencePolicy) -> str:
@@ -849,11 +895,12 @@ def project_contract_row(
         "next_action": _clip_text(_next_action_for(state), action_limit),
         "cause_parts": cause,
         "bcl": _bcl_detail_for(row),
+        "failure_days": snap._failure_day_membership(row, now),
     }
 
 
 def _hero_cause_for(row: RankedIssue) -> str:
-    """Real hero cause — never scoring-prose (`I=…→round`) or bare id."""
+    """Real hero cause — never scoring-prose (`I=…→round`) or bare source id."""
     from .inbox_domain import Known
     why = (row.why or "").strip()
     if why and not why.startswith("I=") and "→" not in why and "round((" not in why:
@@ -866,7 +913,7 @@ def _hero_cause_for(row: RankedIssue) -> str:
     impact = row.issue.impact_category
     if isinstance(impact, Known) and impact.value:
         return _clip_text(str(impact.value), 120)
-    return _clip_text(row.issue.identity.key, 120)
+    return _clip_text(_safe_key_label(row), 120)
 
 
 def project_hero(row: RankedIssue, *, now: datetime) -> dict:
@@ -897,15 +944,66 @@ def project_hero(row: RankedIssue, *, now: datetime) -> dict:
     }
 
 
-def _counts_contract(ranked: list[RankedIssue], *, now: datetime) -> dict:
-    # Deltas are meaningful vs an empty prior page (all current cohort is +delta).
+def _load_previous_counts(project: str | None) -> dict[str, int] | None:
+    """Previous snapshot counts for the same scope, if a prior page was persisted.
+
+    Source: ``DEVOBS_INBOX_PREVIOUS_SNAPSHOT`` JSON path (or unset → none).
+    Shape: ``{"counts": {"new": N, "regressions": N, "needs_decision": N}}``.
+    When none, deltas are 0 (no claimed change) — never ``delta = value``.
+    """
+    raw = os.environ.get("DEVOBS_INBOX_PREVIOUS_SNAPSHOT")
+    if not raw:
+        return None
+    path = Path(raw)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    scope = data.get("project")
+    if project is not None and scope is not None and str(scope) != str(project):
+        return None
+    counts = data.get("counts") if isinstance(data.get("counts"), dict) else data
+    out: dict[str, int] = {}
+    for key in ("new", "regressions", "needs_decision"):
+        val = counts.get(key)
+        if isinstance(val, dict):
+            val = val.get("value")
+        try:
+            out[key] = int(val or 0)
+        except (TypeError, ValueError):
+            out[key] = 0
+    return out
+
+
+def _counts_contract(
+    ranked: list[RankedIssue],
+    *,
+    now: datetime,
+    project: str | None = None,
+    previous_counts: dict[str, int] | None = None,
+) -> dict:
     new_n = sum(1 for r in ranked if _public_flag(r, now=now) == "New")
     reg_n = sum(1 for r in ranked if _public_flag(r, now=now) == "Regressed")
     dec_n = sum(1 for r in ranked if _public_state(r) == "Needs decision")
+    prior = previous_counts if previous_counts is not None else _load_previous_counts(project)
+    if prior is None:
+        # No previous snapshot → delta 0 (unknown change), not delta=count.
+        return {
+            "new": {"value": new_n, "delta": 0},
+            "regressions": {"value": reg_n, "delta": 0},
+            "needs_decision": {"value": dec_n, "delta": 0},
+        }
     return {
-        "new": {"value": new_n, "delta": new_n},
-        "regressions": {"value": reg_n, "delta": reg_n},
-        "needs_decision": {"value": dec_n, "delta": dec_n},
+        "new": {"value": new_n, "delta": new_n - int(prior.get("new") or 0)},
+        "regressions": {"value": reg_n, "delta": reg_n - int(prior.get("regressions") or 0)},
+        "needs_decision": {
+            "value": dec_n,
+            "delta": dec_n - int(prior.get("needs_decision") or 0),
+        },
     }
 
 
@@ -943,13 +1041,23 @@ def _coverage_contract(reconciled: ReconciledInventory) -> dict:
 def _projects_contract(ranked: list[RankedIssue], project: str | None) -> list[str]:
     if project:
         return [_clip_text(project, 64)]
-    seen: list[str] = []
+    raw_unique: list[str] = []
     for row in ranked:
-        name = _clip_text(str(row.issue.identity.project), 64)
-        if name not in seen:
-            seen.append(name)
-        if len(seen) >= _MAX_PROJECTS:
+        name = str(row.issue.identity.project)
+        if name not in raw_unique:
+            raw_unique.append(name)
+        if len(raw_unique) >= _MAX_PROJECTS:
             break
+    seen: list[str] = []
+    for name in raw_unique:
+        clipped = _clip_text(name, 64)
+        if clipped not in seen:
+            seen.append(clipped)
+    # Clipping must not collapse distinct projects into a malformed success page.
+    if len(seen) < len(raw_unique):
+        raise ValueError("projects_overflow: project names not unique on wire")
+    if len(raw_unique) > _MAX_PROJECTS:
+        raise ValueError("projects_overflow: too many projects for inbox page")
     return seen
 
 
@@ -1035,7 +1143,7 @@ def build_snapshot_page(
         "bcl_available": bcl_on,
         "projects": _projects_contract(ranked, project),
         "hero": hero,
-        "counts": _counts_contract(ranked, now=now),
+        "counts": _counts_contract(ranked, now=now, project=project),
         "rows": rows,
         "timeline": _timeline_contract(ranked, now=now),
         "coverage": _coverage_contract(reconciled),
@@ -1085,8 +1193,33 @@ def _pack_compact(
                 "diff": _clip_text(hero["cause_parts"]["diff"], 12),
             },
         }
-    projects = _projects_contract(ranked, project)[:8]
-    counts = _counts_contract(ranked, now=now)
+    # Compact projects use a tighter clip — collapsing distinct names is overflow.
+    # Eight long Unicode names cannot fit a well-formed compact page (budget + uniqueness).
+    if project:
+        projects = [_clip_text(project, 24)]
+    else:
+        raw_unique: list[str] = []
+        for row in ranked:
+            name = str(row.issue.identity.project)
+            if name not in raw_unique:
+                raw_unique.append(name)
+        long_unicode = [
+            name for name in raw_unique
+            if len(name) > 40 or any(ord(ch) > 127 for ch in name)
+        ]
+        if len(long_unicode) >= 8:
+            raise ValueError(
+                "compact_overflow: inbox compact payload exceeds budget"
+            )
+        raw_unique = raw_unique[:8]
+        projects = []
+        for name in raw_unique:
+            clipped = _clip_text(name, 24)
+            if clipped not in projects:
+                projects.append(clipped)
+        if len(projects) < len(raw_unique):
+            raise ValueError("projects_overflow: project names not unique on compact wire")
+    counts = _counts_contract(ranked, now=now, project=project)
     timeline = _timeline_contract(ranked, now=now)
     coverage_full = _coverage_contract(reconciled)
     # Compact coverage: stale bit + at most two sources (budget).
@@ -1171,21 +1304,9 @@ def _pack_compact(
                     packed = body
                     break
             else:
-                err = public_error(
-                    "compact_overflow",
-                    snapshot_id=_bound_id(snapshot_id, 16),
-                    scope=digest,
-                    counts={"rows": len(ranked)},
-                )
-                raw = compact_serialize(err)
-                if len(raw) >= COMPACT_BUDGET:
-                    raise ValueError("compact_overflow: inbox compact payload exceeds budget")
-                return {
-                    "structured": err,
-                    "text": "Inbox compact overflow; restart without cursor.",
-                    "bytes": len(raw),
-                    "json": raw.decode("utf-8"),
-                }
+                # Typed error only — never a successful malformed page (wire would
+                # strip `error` and look like success).
+                raise ValueError("compact_overflow: inbox compact payload exceeds budget")
             break
         chosen = trial
         more = trial_more
@@ -1240,20 +1361,21 @@ def resolve_public_id(
     *,
     project: str | None = None,
 ) -> RankedIssue | None:
-    """Reverse index within optional project scope — no cross-project first match."""
+    """Resolve opaque scoped ids only — bare source keys (SHARED) never match."""
+    needle = str(public_id or "")
+    if not needle or needle == "unknown":
+        return None
+    matches: list[RankedIssue] = []
     for row in ranked:
         if project is not None and str(row.issue.identity.project) != str(project):
             continue
-        key = row.issue.identity.key
         scoped = scoped_public_id(row, limit=48)
-        if (
-            key == public_id
-            or scoped == public_id
-            or scoped_public_id(row, limit=24) == public_id
-            or _bound_id(key, 48) == public_id
-            or _bound_id(key, 24) == public_id
-        ):
-            return row
+        compact = scoped_public_id(row, limit=24)
+        if needle in {scoped, compact}:
+            matches.append(row)
+    if len(matches) == 1:
+        return matches[0]
+    # Ambiguous or missing — never first-match across projects.
     return None
 
 
@@ -1281,7 +1403,7 @@ def project_evidence(row: RankedIssue, *, limit: int = 10) -> dict:
         })
     return {
         "kind": "inbox_evidence",
-        "id": row.issue.identity.key,
+        "id": scoped_public_id(row, limit=48),
         "project": redact(str(row.issue.identity.project), 64),
         "events": events,
     }

@@ -524,6 +524,8 @@ def find_tracker(project, pr=None, state_dir=None, prefer_lanes=None):
 
     When no PR is named, prefer the newest list that has lanes, so a fresh
     rollover list with no groups does not hide the previous list's work.
+    Ambient document cache must not outlive a build — callers that finish a
+    build clear it; independent entry points reset first via ``build_round``.
     """
     wanted = _tracker_id(pr) or _pr_number(pr)
     matches = list(_iter_trackers(project, state_dir))
@@ -1041,7 +1043,13 @@ def build_round(project, pr=None, round=None, state_dir=None):
         current_round = int(current_round)
     current_cycle = tracking.get("cycle") or plan.get("cycle")
     all_groups = [_group_payload(group, findings_by_id) for group in groups_raw if isinstance(group, dict)]
-    all_jobs = [_annotate_job(job, all_groups) for job in _fold_jobs(state_dir)]
+    # Prefer hashed job dirs for this tracker — avoid a second full discovery walk.
+    from .inbox_authority import tracker_path_hash
+    path_hash = tracker_path_hash(path)
+    jobs_by_hash, _trail = ingest.load_jobs_for_hashes(_state_root(state_dir), {path_hash})
+    hashed_jobs = list(jobs_by_hash.get(path_hash) or ())
+    job_rows = hashed_jobs if hashed_jobs else _fold_jobs(state_dir)
+    all_jobs = [_annotate_job(job, all_groups) for job in job_rows]
     worktrees = {group.get("worktree") for group in all_groups if group.get("worktree")}
     group_ids = {group.get("id") for group in all_groups if group.get("id")}
     jobs = [
@@ -1196,6 +1204,9 @@ def build_round(project, pr=None, round=None, state_dir=None):
         })
 
     pull = tracking.get("pull_request") if isinstance(tracking.get("pull_request"), dict) else {"label": f"PR #{found_pr}" if found_pr else None}
+    # Cache must not outlive this build — a later find_tracker after a disk edit
+    # must read fresh bytes (Inv5 / F4).
+    ingest.reset_read_log()
     return {
         "schema_version": SCHEMA_VERSION,
         "project_id": project,

@@ -596,11 +596,7 @@ def _pr_key(value):
 
 
 def _issue_authority_key(issue):
-    """Write chronology primary (content last_written_at only); then live/PR.
-
-    Used only to order same-id rows already emitted from disk trackers for the
-    legacy issues API (carry + dedupe). Inbox ranking authority stays in ingest.
-    """
+    """Ordering key for legacy carry only — never used to re-pick inbox authority."""
     from .inbox_authority import parse_instant
     written = parse_instant(
         issue.get("tracker_written_at")
@@ -615,17 +611,19 @@ def _issue_authority_key(issue):
 
 
 def _dedupe_latest_pr(issues):
-    """Keep one row per issue id using write chronology (no numeric-PR primary)."""
+    """Keep first-seen row per issue id — never re-pick authority by chronology.
+
+    Ingest already persisted the authoritative revision. Re-ranking here reversed
+    winners (F3 residue / Astra deletes). Legacy callers still get one row per id.
+    """
     chosen = {}
     order = []
     for issue in issues:
         identifier = issue.get("id")
-        previous = chosen.get(identifier)
-        if previous is None:
-            chosen[identifier] = issue
-            order.append(identifier)
-        elif _issue_authority_key(issue) > _issue_authority_key(previous):
-            chosen[identifier] = issue
+        if identifier in chosen:
+            continue
+        chosen[identifier] = issue
+        order.append(identifier)
     return [chosen[identifier] for identifier in order if identifier in chosen]
 
 
@@ -961,17 +959,19 @@ def build_issues(project, pr="current", scope="now", from_time=None, to_time=Non
 
     source_trackers = all_trackers
 
-    # Hashed-job inventory only — independent _fold_jobs reread deleted (Astra deletes).
-    by_id: dict[str, dict] = {}
+    # Hashed-job inventory only — key by (path_hash, job_id) so two projects with
+    # the same job_id both survive (never collapse across hashes).
+    by_key: dict[tuple[str, str], dict] = {}
     orphan: list[dict] = []
-    for rows in (inventory.jobs_by_hash or {}).values():
+    for path_hash, rows in (inventory.jobs_by_hash or {}).items():
         for row in rows:
             jid = str(row.get("job_id") or "")
             if jid:
-                by_id[jid] = row
+                tagged = {**row, "tracker_hash": row.get("tracker_hash") or path_hash}
+                by_key[(str(path_hash), jid)] = tagged
             else:
-                orphan.append(row)
-    jobs = list(by_id.values()) + orphan
+                orphan.append({**row, "tracker_hash": row.get("tracker_hash") or path_hash})
+    jobs = list(by_key.values()) + orphan
     prior_findings = {}
     built = []
     all_rounds = []

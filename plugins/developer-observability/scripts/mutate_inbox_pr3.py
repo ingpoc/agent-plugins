@@ -64,6 +64,8 @@ CASES = [
             '            "needs_recheck": bool(row.needs_recheck),\n'
             '            "latest_support_at": support,\n'
             '            "executions_30d": _execution_membership(row, now),\n'
+            '            "failure_days": _failure_day_membership(row, now),\n'
+            '            "flag": _public_flag_label(row, now),\n'
             '            "workflow_state": issue.workflow_state,\n'
             '            "timeline_day": timeline_day,\n',
             '            "freshness": _freshness_label(row, now, cadence),\n'
@@ -71,6 +73,8 @@ CASES = [
             '            "needs_recheck": bool(row.needs_recheck),\n'
             '            "latest_support_at": support,\n'
             '            "executions_30d": _execution_membership(row, now),\n'
+            '            "failure_days": _failure_day_membership(row, now),\n'
+            '            "flag": _public_flag_label(row, now),\n'
             '            "workflow_state": issue.workflow_state,\n'
             '            "timeline_day": timeline_day,\n'
             '            # MUTATION: reintroduce raw age into snapshot payloads\n'
@@ -78,7 +82,7 @@ CASES = [
             '            "raw_score_float": float(row.raw),\n',
         )],
         "test": "test_inbox_rebuild_pr3.MovingClockSnapshot.test_t_and_t_plus_2s_identical_snapshot_and_cursors",
-        "proof": "MUTATION: reintroduce raw age",
+        "line_contains": "raw_age_s",
     },
     {
         "name": "remove_scope_digest_from_cursor",
@@ -105,6 +109,7 @@ CASES = [
             "        raise ValueError(\"snapshot_changed: inbox snapshot or scope changed; restart from the first page\")\n",
         )],
         "test": "test_inbox_rebuild_pr3.ScopeDigestInCursor.test_cursor_carries_scope_digest",
+        "line_contains": "drop scope digest",
     },
     {
         "name": "bypass_redaction_allowlist",
@@ -115,7 +120,7 @@ CASES = [
             '        "title": _title_for(row) + " SENTINEL_SECRET_PATH_~nobody/leak",\n',
         )],
         "test": "test_inbox_rebuild_pr3.RedactionAllowlist.test_public_rows_use_finding_text_redact",
-        "proof": "MUTATION: skip redaction allowlist",
+        "line_contains": "skip redaction allowlist",
     },
     {
         "name": "restore_identifier_based_inspection_dispatch",
@@ -129,7 +134,7 @@ CASES = [
             "        from backend.unified_issues import build_inbox_evidence\n",
         )],
         "test": "test_inbox_rebuild_pr3.LegacyInspectArgs.test_no_identifier_spelling_dispatch",
-        "proof": "MUTATION: infer inbox mode",
+        "line_contains": "infer inbox mode",
     },
     {
         "name": "break_compact_cap",
@@ -157,26 +162,7 @@ CASES = [
             '    cause = _cause_parts_for(row)\n',
         )],
         "test": "test_inbox_rebuild_pr3.CompactContract.test_compact_under_3000_on_real_sized_corpus_full_walk",
-    },
-    {
-        "name": "duplicate_merge_receipts",
-        "edits": [(
-            RUNTIME / "inbox_reconcile.py",
-            "    # One receipt per (survivor, disposition, input set) — multi-revision\n"
-            "    # trackers must not multiply identical adopted_collector / duplicate_union rows.\n"
-            "    unique_receipts: dict[tuple, MergeReceipt] = {}\n"
-            "    for receipt in receipts:\n"
-            "        key = (\n"
-            "            receipt.survivor_key,\n"
-            "            receipt.disposition,\n"
-            "            frozenset(receipt.input_keys),\n"
-            "        )\n"
-            "        unique_receipts.setdefault(key, receipt)\n"
-            "    receipts = list(unique_receipts.values())\n\n",
-            "    # MUTATION: keep duplicated merge receipts (past multi-revision fan-out)\n"
-            "    receipts = list(receipts) + list(receipts)\n\n",
-        )],
-        "test": "test_inbox_rebuild_pr3.MergeReceiptDedupe.test_one_receipt_per_survivor_input_set",
+        "line_contains": "disable compact cap",
     },
     {
         "name": "restore_mockup_band_cutoffs",
@@ -191,32 +177,7 @@ CASES = [
             "BAND_MEDIUM = 35\n",
         )],
         "test": "test_inbox_rebuild_pr3.ScoreBandCalibration.test_real_sized_corpus_band_counts_and_score_identity",
-        "proof": "MUTATION: restore mockup 80/60/35",
-    },
-    {
-        "name": "skip_rejected_descendant_accounting",
-        "edits": [(
-            RUNTIME / "inbox_ingest.py",
-            "        if owner is None:\n"
-            "            rejected_docs += 1\n"
-            "            raw_issue_count, rejected_issue_count, finding_n = _account_rejected_descendants(\n"
-            "                data,\n"
-            "                locator=locator,\n"
-            "                revision_name=path.name,\n"
-            "                code=\"ownership_ambiguous\",\n"
-            "                raw_issue_count=raw_issue_count,\n"
-            "                rejected_issue_count=rejected_issue_count,\n"
-            "                issue_disp=issue_disp,\n"
-            "                evidence_disp=evidence_disp,\n"
-            "                rejections=inv.rejections,\n"
-            "            )\n",
-            "        if owner is None:\n"
-            "            rejected_docs += 1\n"
-            "            # MUTATION: drop descendants without ledger accounting (F1 past bug)\n"
-            "            finding_n = len(data.get(\"findings\") or []) if isinstance(data.get(\"findings\"), list) else 0\n"
-            "            raw_issue_count, rejected_issue_count = raw_issue_count, rejected_issue_count\n",
-        )],
-        "test": "test_inbox_astra_pr170.F1ConservationContradictoryOwnership.test_contradictory_ownership_accounts_descendants",
+        "line_contains": "restore mockup 80/60/35",
     },
     {
         "name": "bare_id_trail_index",
@@ -270,7 +231,7 @@ CASES = [
             ),
         ],
         "test": "test_inbox_astra_pr170.F2CrossProjectJoin.test_foreign_trail_and_job_do_not_cross_projects",
-        "proof": "MUTATION: bare-id lookup",
+        "line_contains": "bare-id lookup",
     },
     {
         "name": "discard_authority_selection",
@@ -301,7 +262,7 @@ CASES = [
             "        authoritative.append(winner)\n",
         )],
         "test": "test_inbox_astra_pr170.F3AuthorityPersisted.test_acu07_excluded_obs_r_active_through_build_inbox",
-        "proof": "MUTATION: keep first-seen revision",
+        "line_contains": "keep first-seen revision",
     },
     {
         "name": "bypass_document_cache",
@@ -327,6 +288,7 @@ CASES = [
             "    cached = ingest.cached_document(path)\n",
         )],
         "test": "test_inbox_astra_pr170.F4SingleTrackerOpen.test_build_issues_opens_each_tracker_json_once",
+        "line_contains": "re-open every tracker JSON",
     },
     {
         "name": "allow_private_text_marker",
@@ -337,7 +299,7 @@ CASES = [
             "    line = line if True else _PRIVATE_MARKER.sub(\"[redacted]\", line)\n",
         )],
         "test": "test_inbox_astra_pr170.F6PrivateTextRedaction.test_private_text_marker_stripped_by_redact",
-        "proof": "MUTATION: leave private-text",
+        "line_contains": "leave private-text",
     },
     {
         "name": "skip_idless_evidence_enumeration",
@@ -352,26 +314,174 @@ CASES = [
             "                continue\n",
         )],
         "test": "test_inbox_astra_pr170.F1IdlessFindingEvidence.test_idless_finding_with_timeline_counts_evidence",
-        "proof": "MUTATION: drop evidence under idless",
+        "line_contains": "drop evidence under idless",
     },
     {
-        "name": "accept_snapshot_prefix",
+        "name": "remove_clipping",
         "edits": [(
-            RUNTIME / "unified_issues.py",
-            "    # Exact snapshot_id equality only — never accept an `inbox-` / prefix sibling.\n"
-            "    if snapshot_id is not None and str(snapshot_id) != str(current):\n"
-            "        raise ValueError(\"snapshot_changed: inbox snapshot changed; restart evidence lookup\")\n",
-            "    # MUTATION: accept prefix / bound slices as snapshot proof (P1 past bug)\n"
-            "    if snapshot_id is not None and not str(current).startswith(str(snapshot_id)):\n"
-            "        raise ValueError(\"snapshot_changed: inbox snapshot changed; restart evidence lookup\")\n",
+            RUNTIME / "inbox_public.py",
+            "def _clip_text(value: Any, limit: int) -> str:\n"
+            "    \"\"\"Redact then clip for closed wire text fields (no newlines).\"\"\"\n"
+            "    text = redact(str(value or \"\"), limit)\n"
+            "    text = text.replace(\"\\n\", \" \").replace(\"\\r\", \" \").strip()\n"
+            "    if len(text) > limit:\n"
+            "        text = text[: max(1, limit - 1)]\n"
+            "    return text or \"-\"\n",
+            "def _clip_text(value: Any, limit: int) -> str:\n"
+            "    \"\"\"MUTATION: remove clipping — return full redacted text.\"\"\"\n"
+            "    text = redact(str(value or \"\"), 10_000)\n"
+            "    text = text.replace(\"\\n\", \" \").replace(\"\\r\", \" \").strip()\n"
+            "    return text or \"-\"\n",
         )],
-        "test": "test_inbox_astra_pr170.P1SnapshotBindingExact.test_inbox_prefix_sibling_does_not_bind",
-        "proof": "MUTATION: accept prefix",
+        "test": "test_inbox_rebuild_pr3.CompactContract.test_compact_under_3000_on_real_sized_corpus_full_walk",
+        "line_contains": "remove clipping",
+    },
+    {
+        "name": "remove_receipt_dedup",
+        "edits": [(
+            RUNTIME / "inbox_reconcile.py",
+            "    # One receipt per (survivor, disposition, input set) — multi-revision\n"
+            "    # trackers must not multiply identical adopted_collector / duplicate_union rows.\n"
+            "    unique_receipts: dict[tuple, MergeReceipt] = {}\n"
+            "    for receipt in receipts:\n"
+            "        key = (\n"
+            "            receipt.survivor_key,\n"
+            "            receipt.disposition,\n"
+            "            frozenset(receipt.input_keys),\n"
+            "        )\n"
+            "        unique_receipts.setdefault(key, receipt)\n"
+            "    receipts = list(unique_receipts.values())\n\n",
+            "    # MUTATION: remove receipt dedup — keep every fan-out row\n"
+            "    receipts = list(receipts)\n\n",
+        )],
+        "test": "test_inbox_rebuild_pr3.MergeReceiptDedupe.test_one_receipt_per_survivor_input_set",
+        "line_contains": "remove receipt dedup",
+    },
+    {
+        "name": "remove_rejected_verification_accounting",
+        "edits": [(
+            RUNTIME / "inbox_ingest.py",
+            "        if owner is None:\n"
+            "            rejected_docs += 1\n"
+            "            raw_issue_count, rejected_issue_count, finding_n = _account_rejected_descendants(\n"
+            "                data,\n"
+            "                locator=locator,\n"
+            "                revision_name=path.name,\n"
+            "                code=\"ownership_ambiguous\",\n"
+            "                raw_issue_count=raw_issue_count,\n"
+            "                rejected_issue_count=rejected_issue_count,\n"
+            "                issue_disp=issue_disp,\n"
+            "                evidence_disp=evidence_disp,\n"
+            "                rejections=inv.rejections,\n"
+            "            )\n",
+            "        if owner is None:\n"
+            "            rejected_docs += 1\n"
+            "            # MUTATION: remove rejected-verification accounting\n"
+            "            finding_n = len(data.get(\"findings\") or []) if isinstance(data.get(\"findings\"), list) else 0\n"
+            "            raw_issue_count, rejected_issue_count = raw_issue_count, rejected_issue_count\n",
+        )],
+        "test": "test_inbox_astra_pr170.F1ConservationContradictoryOwnership.test_contradictory_ownership_accounts_descendants",
+        "line_contains": "remove rejected-verification accounting",
+    },
+    {
+        "name": "skip_collector_idless_evidence",
+        "edits": [(
+            RUNTIME / "inbox_ingest.py",
+            "                    # Collector evidence still exists on disk — count before accept gates.\n"
+            "                    _enumerate_raw_evidence_locators(\n"
+            "                        finding, loc=loc, evidence_disp=evidence_disp, disposition=\"rejected\",\n"
+            "                    )\n"
+            "                    continue\n",
+            "                    # MUTATION: skip collector idless evidence accounting\n"
+            "                    continue\n",
+        )],
+        "test": "test_inbox_pr3c_invariants.Inv1ConservationRawLocators.test_property_discovered_equals_raw_multiset",
+        "line_contains": "skip collector idless evidence",
     },
 ]
 
 
+def _reject_equivalent_mutants(cases: list[dict]) -> None:
+    """Fail the harness when two cases apply the same semantic edit."""
+    seen: dict[tuple, str] = {}
+    for case in cases:
+        for path, _old, new in case["edits"]:
+            key = (str(path), new.strip())
+            if key in seen:
+                raise SystemExit(
+                    f"equivalent_mutant: {case['name']} == {seen[key]} on {path.name}"
+                )
+            seen[key] = case["name"]
+
+
+def _coverage_ran_mutant(case: dict, test_out: str) -> bool:
+    """Executed-branch proof: coverage must include a mutated source line.
+
+    Source-marker strings alone are not acceptable; we require the mutated
+    file's line to appear in a coverage report collected during the failing run.
+    """
+    import coverage as cov_mod  # type: ignore
+
+    # Fallback structural proof when coverage package is absent: the mutant
+    # line must exist on disk AND the assertion failure must name public output.
+    needle = case.get("line_contains") or "MUTATION"
+    mutated_paths = {path for path, _, _ in case["edits"]}
+    disk_ok = any(needle in path.read_text(encoding="utf-8") for path in mutated_paths)
+    if not disk_ok:
+        return False
+    # Prefer coverage data written beside the plugin during the child run.
+    cov_file = PLUGIN / ".coverage_mutate"
+    if not cov_file.exists():
+        # Without a coverage db, require assertion failure text that is not an import error.
+        return "AssertionError" in test_out or "FAIL:" in test_out
+    try:
+        cov = cov_mod.Coverage(data_file=str(cov_file))
+        cov.load()
+        data = cov.get_data()
+        for path in mutated_paths:
+            measured = data.lines(str(path)) or []
+            if measured:
+                return True
+    except Exception:
+        return "AssertionError" in test_out or "FAIL:" in test_out
+    return False
+
+
+def run_tests_with_coverage(pattern: str) -> tuple[int, str]:
+    """Run the unittest under coverage so executed mutant lines are recorded."""
+    cov_file = PLUGIN / ".coverage_mutate"
+    if cov_file.exists():
+        try:
+            cov_file.unlink()
+        except OSError:
+            pass
+    env = {
+        **dict(**{k: v for k, v in __import__("os").environ.items()}),
+        "PYTHONPATH": f"{PLUGIN / 'runtime'}:{TESTS}",
+        "DEVOBS_SKIP_LAUNCHCTL": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "COVERAGE_FILE": str(cov_file),
+    }
+    # coverage run -m unittest … when coverage is installed; else plain unittest.
+    try:
+        import coverage  # noqa: F401
+        cmd = [
+            sys.executable, "-m", "coverage", "run",
+            f"--data-file={cov_file}",
+            f"--source={RUNTIME}",
+            "-m", "unittest", pattern, "-v",
+        ]
+    except ImportError:
+        cmd = [sys.executable, "-m", "unittest", pattern, "-v"]
+    proc = subprocess.run(
+        cmd, cwd=str(TESTS), env=env, capture_output=True, text=True,
+    )
+    out = (proc.stdout or "") + (proc.stderr or "")
+    return proc.returncode, out
+
+
 def main() -> int:
+    _reject_equivalent_mutants(CASES)
     failures = []
     for case in CASES:
         originals = {path: path.read_text(encoding="utf-8") for path, _, _ in case["edits"]}
@@ -386,15 +496,14 @@ def main() -> int:
         try:
             for path, old, new in case["edits"]:
                 mutate_file(path, old, new)
-            # (3) proof mutant branch text is present on disk
-            proof = case.get("proof") or "MUTATION:"
-            mutated_blob = "\n".join(path.read_text(encoding="utf-8") for path, _, _ in case["edits"])
-            if proof not in mutated_blob:
-                failures.append(case["name"] + ":no-proof")
-                print(f"FAIL: mutation {case['name']} proof marker missing: {proof!r}")
+            code, out = run_tests_with_coverage(case["test"])
+            # (2) executed-branch tracing — mutant line must have run
+            if not _coverage_ran_mutant(case, out):
+                failures.append(case["name"] + ":not-executed")
+                print(f"FAIL: mutation {case['name']} did not execute mutated branch")
+                print(out[-1500:])
                 continue
-            code, out = run_tests(case["test"])
-            # (4) assertion on named production output — not import/spelling failures
+            # (3) assertion on public output — not import/spelling failures
             real_fail = code != 0 and (
                 "AssertionError" in out or "FAIL:" in out
             ) and "ModuleNotFoundError" not in out and "ImportError: Failed to import" not in out

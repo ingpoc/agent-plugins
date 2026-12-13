@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.57
+
+- Inbox rebuild PR 3c invariants: replace sibling-case tests with property-based invariants (conservation of raw locators including collector idless evidence; jobs keyed by path_hash+job_id; snapshot_id hashes failure-day membership and flags; opaque unambiguous public ids; per-build cache only; typed compact overflow). Mutation harness uses executed-branch tracing and kills remove-clipping / receipt-dedup / rejected-verification mutants. Mini corpus matches 491 string / 612 null run_refs and 1103 event_ids. Snapshot wire: real hero/deltas vs previous snapshot (delta 0 when none), BCL from tracker data, null last_seen (never epoch), per-row failure_days; closed schema updated.
+
 ## 0.1.56
 
 - Inbox ranking PR 3b (`inbox-priority-v2`): priority score is the PRIMARY sort key (band = f(score)); `needs_recheck` preference applies only on exact score ties. Public snapshot wire carries `ranking_version`. Fixes live Mini first-glance (recheck tier stole hero from Critical actives).

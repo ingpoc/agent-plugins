@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://agent-plugins.org/schemas/developer-observability/inbox-snapshot/v1",
   "title": "Developer Observability Inbox snapshot (public wire)",
-  "description": "Closed public payload for Inbox pages. PR 3 emits; PR 4 UI reads. Band is a field on the snapshot — clients never recompute it.",
+  "description": "Closed public payload for Inbox pages. PR 3 emits; PR 4 UI reads. Band is a field on the snapshot \u2014 clients never recompute it.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -23,10 +23,24 @@
     "bcl_available"
   ],
   "properties": {
-    "schema_version": { "const": "inbox-snapshot/v1" },
-    "kind": { "const": "inbox_page" },
-    "format": { "type": "string", "enum": ["full", "compact"] },
-    "snapshot_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "schema_version": {
+      "const": "inbox-snapshot/v1"
+    },
+    "kind": {
+      "const": "inbox_page"
+    },
+    "format": {
+      "type": "string",
+      "enum": [
+        "full",
+        "compact"
+      ]
+    },
+    "snapshot_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
     "scope_digest": {
       "type": "string",
       "minLength": 1,
@@ -40,33 +54,56 @@
     },
     "band": {
       "type": "string",
-      "enum": ["Critical", "High", "Medium", "Low"],
+      "enum": [
+        "Critical",
+        "High",
+        "Medium",
+        "Low"
+      ],
       "description": "Band of the hero/top issue; UI reads this field, never recomputes"
     },
     "hero": {
       "oneOf": [
-        { "type": "null" },
-        { "$ref": "#/$defs/hero" }
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/hero"
+        }
       ]
     },
-    "counts": { "$ref": "#/$defs/counts" },
+    "counts": {
+      "$ref": "#/$defs/counts"
+    },
     "rows": {
       "type": "array",
       "maxItems": 500,
-      "items": { "$ref": "#/$defs/row" }
+      "items": {
+        "$ref": "#/$defs/row"
+      }
     },
     "timeline": {
       "type": "array",
       "minItems": 7,
       "maxItems": 7,
-      "items": { "$ref": "#/$defs/dayCount" }
+      "items": {
+        "$ref": "#/$defs/dayCount"
+      }
     },
-    "coverage": { "$ref": "#/$defs/coverage" },
-    "paging": { "$ref": "#/$defs/paging" },
+    "coverage": {
+      "$ref": "#/$defs/coverage"
+    },
+    "paging": {
+      "$ref": "#/$defs/paging"
+    },
     "projects": {
       "type": "array",
       "maxItems": 64,
-      "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      }
     },
     "bcl_available": {
       "type": "boolean",
@@ -76,70 +113,157 @@
   "$defs": {
     "state": {
       "type": "string",
-      "enum": ["Active", "Needs recheck", "Needs decision", "Verifying", "Resolved"]
+      "enum": [
+        "Active",
+        "Needs recheck",
+        "Needs decision",
+        "Verifying",
+        "Resolved"
+      ]
     },
     "flag": {
       "oneOf": [
-        { "type": "null" },
-        { "type": "string", "enum": ["New", "Regressed"] }
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "enum": [
+            "New",
+            "Regressed"
+          ]
+        }
       ]
     },
     "band": {
       "type": "string",
-      "enum": ["Critical", "High", "Medium", "Low"]
+      "enum": [
+        "Critical",
+        "High",
+        "Medium",
+        "Low"
+      ]
     },
     "causeParts": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["signature", "check", "count", "diff"],
+      "required": [
+        "signature",
+        "check",
+        "count",
+        "diff"
+      ],
       "properties": {
-        "signature": { "type": "string", "minLength": 1, "maxLength": 240 },
-        "check": { "type": "string", "minLength": 1, "maxLength": 240 },
-        "count": { "type": "integer", "minimum": 0, "maximum": 10000 },
-        "diff": { "type": "string", "minLength": 1, "maxLength": 240 }
+        "signature": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "check": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "diff": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        }
       }
     },
     "countDelta": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["value", "delta"],
+      "required": [
+        "value",
+        "delta"
+      ],
       "properties": {
-        "value": { "type": "integer", "minimum": 0 },
-        "delta": { "type": "integer" }
+        "value": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "delta": {
+          "type": "integer"
+        }
       }
     },
     "counts": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["new", "regressions", "needs_decision"],
+      "required": [
+        "new",
+        "regressions",
+        "needs_decision"
+      ],
       "properties": {
-        "new": { "$ref": "#/$defs/countDelta" },
-        "regressions": { "$ref": "#/$defs/countDelta" },
-        "needs_decision": { "$ref": "#/$defs/countDelta" }
+        "new": {
+          "$ref": "#/$defs/countDelta"
+        },
+        "regressions": {
+          "$ref": "#/$defs/countDelta"
+        },
+        "needs_decision": {
+          "$ref": "#/$defs/countDelta"
+        }
       }
     },
     "bcl": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["round", "phase", "pr", "chips", "source"],
+      "required": [
+        "round",
+        "phase",
+        "pr",
+        "chips",
+        "source"
+      ],
       "properties": {
-        "round": { "type": "string", "minLength": 1, "maxLength": 32 },
-        "phase": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "round": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "phase": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
         "pr": {
           "oneOf": [
-            { "type": "null" },
-            { "type": "integer", "minimum": 1 }
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer",
+              "minimum": 1
+            }
           ]
         },
         "chips": {
           "type": "array",
           "maxItems": 8,
-          "items": { "type": "string", "minLength": 1, "maxLength": 48 }
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 48
+          }
         },
         "source": {
           "oneOf": [
-            { "type": "null" },
-            { "type": "string", "minLength": 1, "maxLength": 64 }
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
           ]
         }
       }
@@ -164,23 +288,74 @@
         "bcl"
       ],
       "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "title": { "type": "string", "maxLength": 240 },
-        "cause": { "type": "string", "maxLength": 240 },
-        "impact": { "type": "string", "maxLength": 240 },
-        "last_seen": { "type": "string", "minLength": 1, "maxLength": 40 },
-        "primary_action": { "type": "string", "maxLength": 240 },
-        "score": { "type": "integer", "minimum": 0, "maximum": 100 },
-        "band": { "$ref": "#/$defs/band" },
-        "state": { "$ref": "#/$defs/state" },
-        "flag": { "$ref": "#/$defs/flag" },
-        "project": { "type": "string", "minLength": 1, "maxLength": 64 },
-        "next_action": { "type": "string", "maxLength": 240 },
-        "cause_parts": { "$ref": "#/$defs/causeParts" },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "cause": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "impact": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "last_seen": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40,
+              "pattern": ".*T.*Z$"
+            }
+          ]
+        },
+        "primary_action": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "score": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "band": {
+          "$ref": "#/$defs/band"
+        },
+        "state": {
+          "$ref": "#/$defs/state"
+        },
+        "flag": {
+          "$ref": "#/$defs/flag"
+        },
+        "project": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "next_action": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "cause_parts": {
+          "$ref": "#/$defs/causeParts"
+        },
         "bcl": {
           "oneOf": [
-            { "type": "null" },
-            { "$ref": "#/$defs/bcl" }
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/bcl"
+            }
           ]
         }
       }
@@ -200,55 +375,134 @@
         "last_seen",
         "next_action",
         "cause_parts",
-        "bcl"
+        "bcl",
+        "failure_days"
       ],
       "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "rank": { "type": "integer", "minimum": 1 },
-        "title": { "type": "string", "maxLength": 240 },
-        "project": { "type": "string", "minLength": 1, "maxLength": 64 },
-        "score": { "type": "integer", "minimum": 0, "maximum": 100 },
-        "band": { "$ref": "#/$defs/band" },
-        "state": { "$ref": "#/$defs/state" },
-        "flag": { "$ref": "#/$defs/flag" },
-        "last_seen": { "type": "string", "minLength": 1, "maxLength": 40 },
-        "next_action": { "type": "string", "maxLength": 240 },
-        "cause_parts": { "$ref": "#/$defs/causeParts" },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "rank": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "project": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "score": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "band": {
+          "$ref": "#/$defs/band"
+        },
+        "state": {
+          "$ref": "#/$defs/state"
+        },
+        "flag": {
+          "$ref": "#/$defs/flag"
+        },
+        "last_seen": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40,
+              "pattern": ".*T.*Z$"
+            }
+          ]
+        },
+        "next_action": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "cause_parts": {
+          "$ref": "#/$defs/causeParts"
+        },
         "bcl": {
           "oneOf": [
-            { "type": "null" },
-            { "$ref": "#/$defs/bcl" }
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/bcl"
+            }
           ]
+        },
+        "failure_days": {
+          "type": "array",
+          "maxItems": 7,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 10,
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+          }
         }
       }
     },
     "dayCount": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["day", "count"],
+      "required": [
+        "day",
+        "count"
+      ],
       "properties": {
         "day": {
           "type": "string",
           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
         },
-        "count": { "type": "integer", "minimum": 0 }
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        }
       }
     },
     "coverage": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["stale", "sources"],
+      "required": [
+        "stale",
+        "sources"
+      ],
       "properties": {
-        "stale": { "type": "boolean" },
+        "stale": {
+          "type": "boolean"
+        },
         "sources": {
           "type": "array",
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["source", "status"],
+            "required": [
+              "source",
+              "status"
+            ],
             "properties": {
-              "source": { "type": "string", "minLength": 1, "maxLength": 64 },
-              "status": { "type": "string", "minLength": 1, "maxLength": 32 }
+              "source": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "status": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32
+              }
             }
           }
         }
@@ -257,19 +511,49 @@
     "paging": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["cursor", "next_offset", "limit", "has_more", "returned"],
+      "required": [
+        "cursor",
+        "next_offset",
+        "limit",
+        "has_more",
+        "returned"
+      ],
       "properties": {
         "cursor": {
           "oneOf": [
-            { "type": "null" },
-            { "type": "string", "minLength": 1, "maxLength": 512 }
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
           ]
         },
-        "next_offset": { "type": "integer", "minimum": 0 },
-        "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
-        "has_more": { "type": "boolean" },
-        "returned": { "type": "integer", "minimum": 0 }
+        "next_offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "has_more": {
+          "type": "boolean"
+        },
+        "returned": {
+          "type": "integer",
+          "minimum": 0
+        }
       }
+    },
+    "day": {
+      "type": "string",
+      "minLength": 10,
+      "maxLength": 10,
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
     }
   }
 }

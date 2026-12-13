@@ -965,6 +965,10 @@ def load_inventory(paths: SourcePaths, *, now: datetime | None = None) -> Invent
                         source=Source.COLLECTOR, revision=str(findings_path.name),
                         locator=loc, code="idless_finding",
                     ))
+                    # Collector evidence still exists on disk — count before accept gates.
+                    _enumerate_raw_evidence_locators(
+                        finding, loc=loc, evidence_disp=evidence_disp, disposition="rejected",
+                    )
                     continue
                 valid_issue_count += 1
                 issue_disp.append((loc, "accepted"))

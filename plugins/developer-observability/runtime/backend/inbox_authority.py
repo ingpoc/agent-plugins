@@ -213,8 +213,12 @@ def build_tracker_revision(
     written = extract_written_at(tracking)
     predecessor: Known[TrackerId] | Unknown = unknown(UnknownReason.ABSENT)
     rollover = tracking.get("rollover") if isinstance(tracking.get("rollover"), dict) else {}
+    # Prefer explicit predecessor path_hash; fall back to source_pr stem for legacy.
+    pred_hash = rollover.get("source_path_hash") or tracking.get("predecessor_path_hash")
     source_pr = rollover.get("source_pr")
-    if source_pr is not None and str(source_pr).strip():
+    if pred_hash is not None and str(pred_hash).strip():
+        predecessor = known(TrackerId(str(pred_hash).strip()), "declared")
+    elif source_pr is not None and str(source_pr).strip():
         predecessor = known(TrackerId(str(source_pr).lstrip("#")), "declared")
     carried = tracking.get("unresolved_ids") if isinstance(tracking.get("unresolved_ids"), list) else []
     carried_ids = frozenset(str(item) for item in carried if item)
@@ -270,7 +274,7 @@ def select_authoritative(
     if not eligible:
         return AuthoritySelection(chosen=None)
     # Identity is path_hash — two aliases may share a stem (e.g. 120.json) without
-    # collapsing into one candidate. Predecessor edges still key by tracker_id.
+    # collapsing into one candidate. Predecessor edges prefer path_hash, then stem.
     by_hash = {node.revision.path_hash: node for node in eligible}
     by_stem: dict[str, list[RolloverNode]] = {}
     for node in eligible:
@@ -279,7 +283,13 @@ def select_authoritative(
     for node in eligible:
         pred = node.revision.predecessor
         if isinstance(pred, Known):
-            for cand in by_stem.get(str(pred.value), []):
+            pred_key = str(pred.value)
+            targets: list[RolloverNode] = []
+            if pred_key in by_hash:
+                targets = [by_hash[pred_key]]
+            else:
+                targets = list(by_stem.get(pred_key, []))
+            for cand in targets:
                 # Only supersede when the predecessor edge points at a distinct path.
                 if cand.revision.path_hash != node.revision.path_hash:
                     superseded.add(cand.revision.path_hash)

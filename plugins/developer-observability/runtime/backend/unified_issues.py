@@ -190,25 +190,46 @@ def build_inbox_evidence(
     snapshot_id: str | None = None,
     limit: int = 10,
 ) -> dict:
-    """Unified evidence lookup by exact public ID (+ optional snapshot match)."""
-    ranked, reconciled, now = _rank_bundle(
-        state_dir=state_dir,
-        findings_path=findings_path,
-        config_path=config_path,
-        now=now,
-        project=project,
-    )
-    material = snap.snapshot_material(ranked, reconciled, now=now, project=project)
-    current = snap.compute_snapshot_id(material)
-    # Exact snapshot_id equality only — never accept an `inbox-` / prefix sibling.
-    if snapshot_id is not None and str(snapshot_id) != str(current):
+    """Unified evidence lookup by exact public ID (+ optional snapshot match).
+
+    A global listing's snapshot_id remains valid for project-scoped inspection:
+    binding uses the original listing scope (``scope_project`` in material).
+    """
+    # Try the requested project scope first; if a snapshot_id was minted globally,
+    # also accept the unscoped rebuild so inspect does not spuriously snapshot_changed.
+    scopes: list[str | None] = [project]
+    if project is not None:
+        scopes.append(None)
+    last_error = None
+    clock = now
+    for scope in scopes:
+        ranked, reconciled, clock = _rank_bundle(
+            state_dir=state_dir,
+            findings_path=findings_path,
+            config_path=config_path,
+            now=clock,
+            project=scope,
+        )
+        material = snap.snapshot_material(ranked, reconciled, now=clock, project=scope)
+        current = snap.compute_snapshot_id(material)
+        if snapshot_id is not None and str(snapshot_id) != str(current):
+            last_error = "snapshot_changed"
+            continue
+        row = resolve_public_id(ranked, issue_id, project=project)
+        if row is None and scope is None and project is not None:
+            # Global snapshot: resolve within global ranked, optionally project-filtered.
+            row = resolve_public_id(ranked, issue_id, project=None)
+            if row is not None and str(row.issue.identity.project) != str(project):
+                row = None
+        if row is None:
+            last_error = "issue_not_found"
+            continue
+        body = project_evidence(row, limit=limit)
+        body["snapshot_id"] = current
+        return body
+    if last_error == "snapshot_changed":
         raise ValueError("snapshot_changed: inbox snapshot changed; restart evidence lookup")
-    row = resolve_public_id(ranked, issue_id, project=project)
-    if row is None:
-        raise ValueError("issue_not_found: no inbox issue with that public id")
-    body = project_evidence(row, limit=limit)
-    body["snapshot_id"] = current
-    return body
+    raise ValueError("issue_not_found: no inbox issue with that public id")
 
 
 def _count_dispositions(reconciled: ReconciledInventory) -> dict[str, int]:

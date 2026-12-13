@@ -75,6 +75,42 @@ def _execution_membership(row: RankedIssue, now: datetime) -> list[str]:
     return sorted(ids)
 
 
+def _failure_day_membership(row: RankedIssue, now: datetime) -> list[str]:
+    """UTC ISO dates of FAILED evidence inside the rolling 7-day window (ordered)."""
+    from .inbox_domain import Known, Outcome
+
+    day0 = now.astimezone(timezone.utc).date()
+    window = {day0.fromordinal(day0.toordinal() - (6 - i)).isoformat() for i in range(7)}
+    days: set[str] = set()
+    for ev in row.issue.evidence.events:
+        if ev.outcome != Outcome.FAILED:
+            continue
+        if not isinstance(ev.observed_at, Known):
+            continue
+        at = ev.observed_at.value
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+        day = at.astimezone(timezone.utc).date().isoformat()
+        if day in window:
+            days.add(day)
+    return sorted(days)
+
+
+def _public_flag_label(row: RankedIssue, now: datetime) -> str | None:
+    """Discrete New/Regressed flag hashed into snapshot identity."""
+    from .inbox_domain import Known
+    from .inbox_ranking import _is_regression
+
+    if _is_regression(row.issue):
+        return "Regressed"
+    first = row.issue.evidence.first_seen
+    if isinstance(first, Known):
+        age = (now - first.value).total_seconds()
+        if 0 <= age <= 48 * 3600:
+            return "New"
+    return None
+
+
 def snapshot_material(
     ranked: list[RankedIssue],
     reconciled: ReconciledInventory,
@@ -93,8 +129,8 @@ def snapshot_material(
             support = row.latest_support_at.astimezone(timezone.utc).strftime(
                 "%Y-%m-%dT%H:%M:%SZ"
             )
-        # Timeline day membership (UTC date of `now`) is hashed so crossing midnight
-        # without data change cannot keep the same snapshot_id (P1 snapshot-consistency).
+        # Clock day + per-survivor failure-day membership and public flags are hashed
+        # so moving a failure between days (even an intermediate one) changes snapshot_id.
         timeline_day = now.astimezone(timezone.utc).strftime("%Y-%m-%d")
         survivors.append({
             "id": issue.identity.key,
@@ -108,6 +144,8 @@ def snapshot_material(
             "needs_recheck": bool(row.needs_recheck),
             "latest_support_at": support,
             "executions_30d": _execution_membership(row, now),
+            "failure_days": _failure_day_membership(row, now),
+            "flag": _public_flag_label(row, now),
             "workflow_state": issue.workflow_state,
             "timeline_day": timeline_day,
         })

@@ -304,35 +304,50 @@ class MiniTimelineShape(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             _copy_group("mini_timeline", root)
+            # Fixture fidelity: Mini distribution (collapse cannot pass).
+            raw = json.loads((root / "agent-plugins" / "301.json").read_text())
+            timeline = (raw.get("findings") or [{}])[0].get("event_timeline") or []
+            self.assertEqual(len(timeline), 1103)
+            event_ids = sum(1 for ev in timeline if ev.get("event_id"))
+            str_refs = null_refs = absent = 0
+            for ev in timeline:
+                se = ev.get("safe_evidence") if isinstance(ev.get("safe_evidence"), dict) else {}
+                if "run_ref" not in se:
+                    absent += 1
+                elif se["run_ref"] is None:
+                    null_refs += 1
+                elif isinstance(se["run_ref"], str):
+                    str_refs += 1
+            self.assertEqual(event_ids, 1103)
+            self.assertEqual(str_refs, 491)
+            self.assertEqual(null_refs, 612)
+            self.assertEqual(absent, 0)
             inv = ingest.load_inventory(ingest.SourcePaths(
                 state_dir=root, findings_path=root / "none.json",
             ))
             issue = next(i for i in inv.issues if i.identity.key == "MINI-TL")
-            # 1103 timeline rows accounted in evidence ledger dispositions
             tl_disp = [
                 loc for loc, d in inv.evidence_ledger.dispositions
                 if "timeline[" in loc and d == "accepted"
             ]
             self.assertEqual(len(tl_disp), 1103, len(tl_disp))
-            # Distinct run_refs survived ingest (~half of Mini shape)
             run_ids = {
                 str(ev.run_id.value)
                 for ev in issue.evidence.events
                 if hasattr(ev.run_id, "value")
             }
-            # Mini shape: many explicit null run_refs — distinct non-null runs are
-            # far below 500; assert a Mini-achievable floor instead.
-            self.assertGreaterEqual(len(run_ids), 1)
-            self.assertLessEqual(len(run_ids), 1103)
+            self.assertEqual(len(run_ids), 491)
             page = unified_issues.build_inbox(
                 state_dir=root, findings_path=root / "none.json",
-                config_path=root / "config.json", now=NOW,
+                config_path=root / "config.json", now=NOW, limit=40, format="full",
             )
-            self.assertTrue(
-                any(r["id"] == "MINI-TL" or r["id"].endswith("MINI-TL") or "MINI" in r["id"]
-                    for r in page["rows"]),
-                page["rows"][:3],
-            )
+            from backend.inbox_public import scoped_public_id
+            ranked = page.get("_ranked") or []
+            mini = next(r for r in ranked if r.issue.identity.key == "MINI-TL")
+            public = scoped_public_id(mini)
+            ids = [page["hero"]["id"]] if page.get("hero") else []
+            ids.extend(r["id"] for r in page.get("rows") or [])
+            self.assertIn(public, ids)
 
 
 class CoverageFixtureHasFindings(unittest.TestCase):
@@ -464,8 +479,9 @@ class F3SharedStemAuthority(unittest.TestCase):
                 state_dir=root, findings_path=root / "none.json",
                 config_path=cfg, now=NOW,
             )
-            row = next(r for r in page["rows"] if r["id"] == "OBS-R" or "OBS-R" in r["id"])
-            self.assertEqual(row["workflow_state"], "in_progress", row)
+            ranked = page.get("_ranked") or []
+            target = next(r for r in ranked if r.issue.identity.key == "OBS-R")
+            self.assertEqual(target.issue.workflow_state, "in_progress", target)
 
 
 class F4IndependentBuildRoundFresh(unittest.TestCase):
@@ -519,16 +535,12 @@ class F6PublicEvidenceRunId(unittest.TestCase):
                 state_dir=root, findings_path=findings, config_path=cfg, now=NOW,
                 project="agent-plugins", limit=20, format="full",
             )
-            candidates = []
-            if page.get("hero"):
-                candidates.append(page["hero"])
-            candidates.extend(page.get("rows") or [])
-            row = next(
-                r for r in candidates
-                if "privrun" in str(r.get("id", "")) or "privrun" in str(r.get("title", ""))
-            )
+            from backend.inbox_public import scoped_public_id
+            ranked = page.get("_ranked") or []
+            target = next(r for r in ranked if r.issue.identity.key == "col-privrun")
+            public_id = scoped_public_id(target)
             ev = unified_issues.build_inbox_evidence(
-                row["id"], state_dir=root, findings_path=findings,
+                public_id, state_dir=root, findings_path=findings,
                 config_path=cfg, now=NOW, project="agent-plugins",
                 snapshot_id=page["snapshot_id"],
             )
@@ -617,24 +629,24 @@ class P1ScopedOpaqueIds(unittest.TestCase):
                 state_dir=root, findings_path=findings, config_path=cfg,
                 now=NOW, limit=20, format="full",
             )
-            # Hero + rows: SHARED must appear once per project under distinct scoped ids.
-            candidates = []
-            if page.get("hero") and "SHARED" in str(page["hero"].get("id") or ""):
-                candidates.append(page["hero"])
-            candidates.extend(
-                r for r in page["rows"]
-                if "SHARED" in str(r.get("id") or "")
-            )
-            by_project = {}
-            for row in candidates:
-                by_project.setdefault(row["project"], []).append(row["id"])
+            # Opaque ids: SHARED source text never appears; projects keep distinct ids.
+            from backend.inbox_public import resolve_public_id, scoped_public_id
+            ranked = page.get("_ranked") or []
+            shared = [r for r in ranked if r.issue.identity.key == "SHARED"]
+            self.assertGreaterEqual(len(shared), 2, shared)
+            by_project = {str(r.issue.identity.project): scoped_public_id(r) for r in shared}
             self.assertIn("samantha", by_project)
             self.assertIn("likeminded", by_project)
-            sam = by_project["samantha"][0]
-            like = by_project["likeminded"][0]
+            sam = by_project["samantha"]
+            like = by_project["likeminded"]
             self.assertNotEqual(sam, like)
-            self.assertIn("samantha", sam)
-            self.assertIn("likeminded", like)
+            self.assertNotIn("SHARED", sam)
+            self.assertNotIn("SHARED", like)
+            self.assertIsNone(resolve_public_id(ranked, "SHARED"))
+            self.assertIs(
+                resolve_public_id(ranked, sam, project="samantha"),
+                next(r for r in shared if str(r.issue.identity.project) == "samantha"),
+            )
 
 
 class P1TimelineDayInSnapshot(unittest.TestCase):
