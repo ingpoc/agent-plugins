@@ -845,17 +845,28 @@ def _fill_round_starts(rows, opened_by_pr=None):
 
 def build_issues(project, pr="current", scope="now", from_time=None, to_time=None, state=None, state_dir=None, round_id=None, run=None,
                  issue_id=None, include=None, compact_detail=False):
-    """Read trackers and job events and return the shared UI/MCP issue contract."""
+    """Read trackers and job events and return the shared UI/MCP issue contract.
+
+    Trail and hashed-job evidence come from a single `load_inventory` pass (PR 2).
+    Independent trail scans and bare-ID joins are removed.
+    """
     try:
         from .round_view import (_canonical_project, _configured_projects, _fold_jobs,
                                  _history_for_cycle, _iter_all_trackers, _iter_trackers,
                                  _list_projects, _plan_groups, _round_from_group_id,
-                                 _latest_tracker_key, _tracker_sort_key)
+                                 _latest_tracker_key, _tracker_sort_key, _state_root)
     except ImportError:
         from round_view import (_canonical_project, _configured_projects, _fold_jobs,
                                 _history_for_cycle, _iter_all_trackers, _iter_trackers,
                                 _list_projects, _plan_groups, _round_from_group_id,
-                                _latest_tracker_key, _tracker_sort_key)
+                                _latest_tracker_key, _tracker_sort_key, _state_root)
+
+    try:
+        from .inbox_ingest import SourcePaths, load_inventory
+    except ImportError:
+        from inbox_ingest import SourcePaths, load_inventory
+
+    inventory = load_inventory(SourcePaths(state_dir=_state_root(state_dir)))
 
     timed = from_time is not None or to_time is not None
     all_trackers = list(_iter_trackers(project, state_dir))
@@ -947,7 +958,31 @@ def build_issues(project, pr="current", scope="now", from_time=None, to_time=Non
 
     source_trackers = all_trackers
 
-    jobs = _fold_jobs(state_dir)
+    # Prefer folded hashed-job inventory; union legacy _fold_jobs only for
+    # non-hash layouts still used by trail fixtures. Inbox ranking uses build_inbox.
+    by_id: dict[str, dict] = {}
+    orphan: list[dict] = []
+    for rows in (inventory.jobs_by_hash or {}).values():
+        for row in rows:
+            jid = str(row.get("job_id") or "")
+            if jid:
+                by_id[jid] = row
+            else:
+                orphan.append(row)
+    for row in _fold_jobs(state_dir):
+        jid = str(row.get("job_id") or "")
+        if not jid:
+            orphan.append(row)
+            continue
+        prior = by_id.get(jid)
+        if prior is None:
+            by_id[jid] = row
+            continue
+        # Inventory already folded hashed dirs; keep fold only when richer (model).
+        if prior.get("model") or not row.get("model"):
+            continue
+        by_id[jid] = {**prior, **row}
+    jobs = list(by_id.values()) + orphan
     prior_findings = {}
     built = []
     all_rounds = []
@@ -1348,7 +1383,7 @@ def build_issues(project, pr="current", scope="now", from_time=None, to_time=Non
     _carry_failures(selected, catalog, trail_end)
     rollup_rows = None
     if includes:
-        emitted = read_trail_events(state_dir)
+        emitted = read_trail_events(state_dir, inventory=inventory)
         try:
             from .round_view import _finding_for_group_id, _group_id_from_repo
         except ImportError:

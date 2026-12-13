@@ -70,60 +70,28 @@ def _root(state_dir=None):
 def read_trail_events(state_dir=None, *, inventory=None):
     """Emitted trail events keyed by issue id within a tracker-path-hash scope.
 
-    Never joins bare finding IDs across unrelated trackers. Prefer the shared
-    inventory from `inbox_ingest.load_inventory` when provided (single-read).
+    Requires the shared inventory from `inbox_ingest.load_inventory` (single-read).
+    Independent filesystem trail scans are deleted (PR 2 / live D3).
     """
     by_issue = {}
-    if inventory is not None:
-        for path_hash, rows in (inventory.trail_events_by_hash or {}).items():
-            for item in rows:
-                if not isinstance(item, dict) or item.get("event") not in TRAIL_EVENTS:
-                    continue
-                if not _instant(item.get("at")):
-                    continue
-                ids = item.get("finding_ids") if isinstance(item.get("finding_ids"), list) else [item.get("finding_id")]
-                for issue_id in ids:
-                    if isinstance(issue_id, str) and issue_id:
-                        scoped = f"{path_hash}:{issue_id}"
-                        by_issue.setdefault(issue_id, []).append({**item, "tracker_hash": path_hash, "_scope": scoped})
-        return by_issue
-    root = _root(state_dir)
-    if not root.exists():
-        return by_issue
-    try:
-        from .inbox_authority import tracker_path_hash
-        from .round_view import _iter_all_trackers
-        hash_to_path = {tracker_path_hash(path): path for path, _data, _id in _iter_all_trackers(state_dir)}
-    except Exception:
-        hash_to_path = {}
-    for path in sorted(root.glob("**/events.jsonl")):
-        job_dir = path.parent.name
-        tracker_hash = job_dir if job_dir in hash_to_path else None
-        # Project-folder events.jsonl: attribute to trackers in that folder only
-        folder_hashes = []
-        if tracker_hash is None:
-            folder_hashes = [h for h, p in hash_to_path.items() if p.parent == path.parent]
-        try:
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            continue
-        for line in lines:
-            if not any(name in line for name in TRAIL_EVENTS):
+    if inventory is None:
+        raise ValueError(
+            "trail_requires_inventory: pass inventory from load_inventory; "
+            "independent trail scans are removed"
+        )
+    for path_hash, rows in (inventory.trail_events_by_hash or {}).items():
+        for item in rows:
+            if not isinstance(item, dict) or item.get("event") not in TRAIL_EVENTS:
                 continue
-            try:
-                item = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(item, dict) or item.get("event") not in TRAIL_EVENTS or not _instant(item.get("at")):
+            if not _instant(item.get("at")):
                 continue
             ids = item.get("finding_ids") if isinstance(item.get("finding_ids"), list) else [item.get("finding_id")]
-            scopes = [tracker_hash] if tracker_hash else (folder_hashes or [None])
             for issue_id in ids:
-                if not (isinstance(issue_id, str) and issue_id):
-                    continue
-                for scope in scopes:
-                    tagged = {**item, "tracker_hash": scope} if scope else item
-                    by_issue.setdefault(issue_id, []).append(tagged)
+                if isinstance(issue_id, str) and issue_id:
+                    scoped = f"{path_hash}:{issue_id}"
+                    by_issue.setdefault(issue_id, []).append(
+                        {**item, "tracker_hash": path_hash, "_scope": scoped}
+                    )
     return by_issue
 
 

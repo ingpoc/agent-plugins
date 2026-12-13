@@ -98,6 +98,16 @@ def configured_owner_map(config_path: Path | None = None) -> dict[str, str]:
                     if isinstance(alias, str) and alias.strip():
                         mapping[alias.strip()] = canon
                         mapping[alias.strip().lower()] = canon
+                # Real Mini config indexes per-project owners (e.g. owner:samantha).
+                for owner in value.get("owners") or []:
+                    if isinstance(owner, str) and owner.strip():
+                        mapping[owner.strip()] = canon
+                        mapping[owner.strip().lower()] = canon
+                        if owner.startswith("owner:") and len(owner) > 6:
+                            tail = owner[6:].strip()
+                            if tail:
+                                mapping[tail] = canon
+                                mapping[tail.lower()] = canon
     return mapping
 
 
@@ -188,6 +198,7 @@ def build_tracker_revision(
     *,
     project: ProjectId,
     owner_map: dict[str, str] | None = None,
+    path_hash: str | None = None,
 ) -> TrackerRevision:
     tracking = data.get("tracking") if isinstance(data.get("tracking"), dict) else {}
     tracker_id = TrackerId(str(path.stem))
@@ -209,7 +220,7 @@ def build_tracker_revision(
         carried_ids=carried_ids,
         merged=merged,
         revision=revision,
-        path_hash=tracker_path_hash(path),
+        path_hash=path_hash if path_hash is not None else tracker_path_hash(path),
     )
 
 
@@ -228,16 +239,16 @@ class AuthoritySelection:
 
 
 def _authority_key(node: RolloverNode) -> tuple:
-    """Write chronology primary; live (non-merged) boost; then tracker id."""
+    """Write chronology primary; live (non-merged) boost; stable string id last.
+
+    Numeric PR id is never an authority tiebreak (design §3.4): missing chronology
+    yields an ambiguity receipt instead of preferring a higher number.
+    """
     written = node.revision.written_at
     written_ts = written.value.timestamp() if isinstance(written, Known) else 0.0
     has_write = 1 if isinstance(written, Known) else 0
     live_boost = 0 if node.revision.merged else 1
-    try:
-        pr_num = int(str(node.revision.tracker_id))
-    except ValueError:
-        pr_num = 0
-    return (has_write, written_ts, live_boost, pr_num, str(node.revision.tracker_id))
+    return (has_write, written_ts, live_boost, str(node.revision.tracker_id))
 
 
 def select_authoritative(
@@ -260,16 +271,25 @@ def select_authoritative(
     heads = [node for node in eligible if str(node.revision.tracker_id) not in superseded]
     if not heads:
         heads = list(eligible)
-    # Competing heads without write chronology → ambiguity
     dated = [node for node in heads if isinstance(node.revision.written_at, Known)]
     undated = [node for node in heads if not isinstance(node.revision.written_at, Known)]
     ambiguities: list[AmbiguityReceipt] = []
-    if len(heads) > 1 and not dated and len(undated) > 1:
+    # Competing heads with no write chronology → ambiguity (not numeric id)
+    if len(heads) > 1 and len(dated) == 0:
         ambiguities.append(AmbiguityReceipt(
             identity_key=issue_id,
             project=project,
             code="missing_write_chronology",
             detail="competing heads without last_written_at",
+            candidates=tuple(sorted(str(n.revision.tracker_id) for n in heads)),
+        ))
+    elif len(heads) > 1 and len(dated) >= 1 and len(undated) >= 1:
+        # Mix of dated/undated heads: chronology incomplete
+        ambiguities.append(AmbiguityReceipt(
+            identity_key=issue_id,
+            project=project,
+            code="incomplete_write_chronology",
+            detail="competing heads; some lack last_written_at",
             candidates=tuple(sorted(str(n.revision.tracker_id) for n in heads)),
         ))
     heads_sorted = sorted(heads, key=_authority_key)

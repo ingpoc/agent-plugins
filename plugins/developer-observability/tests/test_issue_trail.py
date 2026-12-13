@@ -29,7 +29,8 @@ class IssueTrailTests(unittest.TestCase):
         self.state = Path(self.tmp.name) / "state"
         folder = self.state / "agent-plugins"
         folder.mkdir(parents=True)
-        (folder / "121.json").write_text(json.dumps(_tracker([
+        tracker_path = folder / "121.json"
+        tracker_path.write_text(json.dumps(_tracker([
             {"id": "DO-1", "title": "Fixed", "status": "verified_fixed",
              "first_seen": {"at": "2026-11-24T09:00:00Z", "pr": 121, "round": 1, "source": "check"},
              "state_changes": [{"at": "2026-11-24T10:30:00Z", "from": "untested", "to": "in_progress", "source": "tracker_update"},
@@ -39,7 +40,8 @@ class IssueTrailTests(unittest.TestCase):
         ], runs=[{"id": "r2-abc-121", "started_at": "2026-11-24T11:00:00Z", "finished_at": "2026-11-24T11:04:00Z",
                   "checks": {"DO-1": {"state": "fixed", "finished_at": "2026-11-24T11:04:00Z", "evidence": "passed"}}}],
            groups=[{"id": "R2-LANE", "status": "verify", "finding_ids": ["DO-1"]}])))
-        jobs = self.state / "abc"
+        from backend.inbox_authority import tracker_path_hash
+        jobs = self.state / tracker_path_hash(tracker_path)
         jobs.mkdir()
         rows = [
             {"event": "start", "job_id": "j1", "phase": "fix", "finding_ids": ["DO-1"], "round": 2,

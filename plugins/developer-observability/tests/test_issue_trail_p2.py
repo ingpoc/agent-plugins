@@ -80,7 +80,9 @@ class CarryAndCreditTests(unittest.TestCase):
             {"id": "BCL-171", "title": "Collect never reads findings", "status": "in_progress",
              "first_seen": {"at": "2026-11-22T13:24:00Z", "pr": 120, "round": 1, "source": "legacy_gap"}}],
             carried=[lane])))
-        jobs = self.state / "abc"
+        from backend.inbox_authority import tracker_path_hash
+        tracker_path = folder / "120.json"
+        jobs = self.state / tracker_path_hash(tracker_path)
         jobs.mkdir()
         rows = [{"event": "start", "job_id": "j6", "phase": "fix", "repo": "/w/bcl120-r6-do2",
                  "at": "2026-11-21T09:30:00Z", "started_at": "2026-11-21T09:30:00Z", "model": "Grok Bot"},

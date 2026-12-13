@@ -1,0 +1,311 @@
+"""Pure Inbox ranking over CanonicalIssue (PR 2).
+
+Formula (design §3.5 / retained U:204-229 arithmetic):
+  Priority = round((40I + 25R + 15G + 10A + 10B) × F)
+
+No request filters, no generated timestamps as freshness, no secondary source reads.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Iterable
+
+from .inbox_domain import (
+    CanonicalIssue,
+    Known,
+    Outcome,
+    TriageHint,
+    Unknown,
+)
+
+RANKING_VERSION = "inbox-priority-v1"
+
+I_CRITICAL_WORKFLOW = 1.0
+I_RELEASE_BLOCKER = 0.8
+I_FUNCTIONAL = 0.6
+I_DEGRADATION = 0.4
+I_INCONVENIENCE = 0.2
+I_UNKNOWN = 0.4
+
+F_CURRENT = 1.0
+F_DELAYED = 0.8
+F_STALE = 0.55
+F_UNKNOWN = 0.4
+
+DELAYED_AFTER = timedelta(hours=6)
+STALE_AFTER = timedelta(hours=24)
+
+_FAIL = frozenset({Outcome.FAILED})
+_PASS = frozenset({Outcome.PASSED})
+
+
+@dataclass(frozen=True)
+class CadencePolicy:
+    delayed_after: timedelta = DELAYED_AFTER
+    stale_after: timedelta = STALE_AFTER
+
+
+@dataclass(frozen=True)
+class RankedIssue:
+    issue: CanonicalIssue
+    score: int
+    band: str
+    raw: float
+    components: dict
+    triage: str
+    latest_support_at: datetime | None
+    why: str
+    ranking_version: str = RANKING_VERSION
+    confirmed_current_critical: bool = False
+    needs_recheck: bool = False
+
+
+def impact_I(issue: CanonicalIssue) -> tuple[float, str]:
+    category = ""
+    if isinstance(issue.impact_category, Known):
+        category = str(issue.impact_category.value).strip().lower()
+    explicit = {
+        "critical_workflow_failure": (I_CRITICAL_WORKFLOW, "critical_workflow_failure"),
+        "critical_workflow": (I_CRITICAL_WORKFLOW, "critical_workflow_failure"),
+        "release_blocker": (I_RELEASE_BLOCKER, "release_blocker"),
+        "functional_failure": (I_FUNCTIONAL, "functional_failure"),
+        "measurable_degradation": (I_DEGRADATION, "measurable_degradation"),
+        "inconvenience": (I_INCONVENIENCE, "inconvenience"),
+        "unknown_impact": (I_UNKNOWN, "unknown_impact"),
+        "unknown": (I_UNKNOWN, "unknown_impact"),
+    }
+    if category in explicit:
+        return explicit[category]
+    # Corroborated operational failure from evidence
+    failed = any(ev.outcome in _FAIL for ev in issue.evidence.events)
+    if failed and "critical" in category:
+        return I_CRITICAL_WORKFLOW, "critical_workflow_failure"
+    if failed:
+        return I_FUNCTIONAL, "functional_failure"
+    return I_UNKNOWN, "unknown_impact"
+
+
+def recurrence_R(failed_runs_30d: int | None) -> tuple[float, str]:
+    if failed_runs_30d is None:
+        return 0.0, "unknown"
+    return min(1.0, math.log2(1 + max(0, int(failed_runs_30d))) / 4.0), "observed"
+
+
+def regression_G(is_regression: bool | None) -> tuple[float, str]:
+    if is_regression is None:
+        return 0.0, "unknown"
+    return (1.0 if is_regression else 0.0), "observed"
+
+
+def age_A(unresolved_days: float | None) -> tuple[float, str]:
+    if unresolved_days is None:
+        return 0.0, "unknown"
+    return min(1.0, float(unresolved_days) / 30.0), "observed"
+
+
+def breadth_B(combos: int | None) -> tuple[float, str]:
+    if combos is None:
+        return 0.0, "unknown"
+    return min(1.0, float(combos) / 4.0), "observed"
+
+
+def freshness_F(
+    latest_support_at: datetime | None,
+    now: datetime,
+    cadence: CadencePolicy,
+) -> tuple[float, str]:
+    """Only dated EvidenceEvent.observed_at supplies freshness — never generated time."""
+    if latest_support_at is None:
+        return F_UNKNOWN, "unknown"
+    age = now - latest_support_at
+    if age <= cadence.delayed_after:
+        return F_CURRENT, "current"
+    if age <= cadence.stale_after:
+        return F_DELAYED, "delayed"
+    return F_STALE, "stale"
+
+
+def score_priority(*, I, R, G, A, B, F, i_label: str | None = None) -> dict:
+    raw = (40 * I + 25 * R + 15 * G + 10 * A + 10 * B) * F
+    score = int(round(raw))
+    if score >= 80:
+        band = "Critical"
+    elif score >= 60:
+        band = "High"
+    elif score >= 35:
+        band = "Medium"
+    else:
+        band = "Low"
+    return {
+        "score": score,
+        "band": band,
+        "raw": raw,
+        "components": {
+            "I": I, "R": R, "G": G, "A": A, "B": B, "F": F,
+            "weights": {"I": 40, "R": 25, "G": 15, "A": 10, "B": 10},
+            "labels": {"I": i_label},
+        },
+        "ranking_version": RANKING_VERSION,
+        "why": (
+            f"I={I:.2f} R={R:.2f} G={G:.2f} A={A:.2f} B={B:.2f} F={F:.2f} "
+            f"→ round((40I+25R+15G+10A+10B)×F)={score} ({band})"
+        ),
+    }
+
+
+def golden_score_example() -> dict:
+    """I=.8 R=log2(8)/4=.75 G=1 A=10/30 B=1 F=1 → 79."""
+    return score_priority(
+        I=I_RELEASE_BLOCKER,
+        R=recurrence_R(7)[0],
+        G=1.0,
+        A=age_A(10)[0],
+        B=breadth_B(4)[0],
+        F=F_CURRENT,
+        i_label="release_blocker",
+    )
+
+
+def _failed_run_ids(issue: CanonicalIssue, now: datetime) -> set[str] | None:
+    """Distinct known run_id with FAILED in the last 30 days. Unknown history → None."""
+    window = now - timedelta(days=30)
+    ids: set[str] = set()
+    saw_dated_fail = False
+    incomplete = False
+    for ev in issue.evidence.events:
+        if ev.outcome not in _FAIL:
+            continue
+        if isinstance(ev.observed_at, Unknown):
+            incomplete = True
+            continue
+        at = ev.observed_at.value
+        if at < window or at > now:
+            continue
+        saw_dated_fail = True
+        if isinstance(ev.run_id, Known):
+            ids.add(str(ev.run_id.value))
+        else:
+            incomplete = True
+    if not saw_dated_fail and not ids:
+        if incomplete or not issue.evidence.complete_failure_history:
+            return None
+        return set()
+    return ids
+
+
+def _is_regression(issue: CanonicalIssue) -> bool | None:
+    """Dated verified pass followed strictly later by failed execution with compatible scope."""
+    passes = []
+    fails = []
+    for ev in issue.evidence.events:
+        if not isinstance(ev.observed_at, Known):
+            continue
+        if ev.outcome in _PASS:
+            passes.append(ev)
+        elif ev.outcome in _FAIL:
+            fails.append(ev)
+    if not passes or not fails:
+        return False if (passes or fails) else None
+    for p in passes:
+        for f in fails:
+            if f.observed_at.value > p.observed_at.value:
+                # Require equal project; harness/workflow compatibility when both known
+                if f.scope.project != p.scope.project:
+                    continue
+                return True
+    return False
+
+
+def _latest_support(issue: CanonicalIssue) -> datetime | None:
+    latest = None
+    for ev in issue.evidence.events:
+        if not isinstance(ev.observed_at, Known):
+            continue
+        # Administrative / threshold alone cannot supply freshness
+        if ev.outcome in {Outcome.ADMINISTRATIVE, Outcome.THRESHOLD}:
+            continue
+        at = ev.observed_at.value
+        if latest is None or at > latest:
+            latest = at
+    return latest
+
+
+def _first_unresolved_days(issue: CanonicalIssue, now: datetime) -> float | None:
+    first = issue.evidence.first_seen
+    if isinstance(first, Known):
+        return max(0.0, (now - first.value).total_seconds() / 86400.0)
+    dated = [ev.observed_at.value for ev in issue.evidence.events if isinstance(ev.observed_at, Known)]
+    if not dated:
+        return None
+    return max(0.0, (now - min(dated)).total_seconds() / 86400.0)
+
+
+def _breadth(issue: CanonicalIssue) -> int | None:
+    if issue.evidence.affected_pairs:
+        return len(issue.evidence.affected_pairs)
+    if isinstance(issue.evidence.breadth_count, Known):
+        return int(issue.evidence.breadth_count.value)
+    return None
+
+
+def rank_issue(
+    issue: CanonicalIssue,
+    now: datetime,
+    cadence: CadencePolicy | None = None,
+) -> RankedIssue:
+    cadence = cadence or CadencePolicy()
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    I, i_label = impact_I(issue)
+    failed_ids = _failed_run_ids(issue, now)
+    R, _ = recurrence_R(None if failed_ids is None else len(failed_ids))
+    G, _ = regression_G(_is_regression(issue))
+    A, _ = age_A(_first_unresolved_days(issue, now))
+    B, _ = breadth_B(_breadth(issue))
+    latest = _latest_support(issue)
+    F, _ = freshness_F(latest, now, cadence)
+    scored = score_priority(I=I, R=R, G=G, A=A, B=B, F=F, i_label=i_label)
+    hint = issue.closure.triage_hint
+    needs_recheck = hint in {
+        TriageHint.NEEDS_RECHECK,
+        TriageHint.CLOSED_VERIFICATION_MISSING,
+    }
+    confirmed = (
+        I >= I_CRITICAL_WORKFLOW
+        and F >= F_CURRENT
+        and any(ev.outcome in _FAIL for ev in issue.evidence.events)
+    )
+    triage = hint.value
+    return RankedIssue(
+        issue=issue,
+        score=scored["score"],
+        band=scored["band"],
+        raw=scored["raw"],
+        components=scored["components"],
+        triage=triage,
+        latest_support_at=latest,
+        why=scored["why"],
+        confirmed_current_critical=confirmed,
+        needs_recheck=needs_recheck,
+    )
+
+
+def rank_inventory(
+    issues: Iterable[CanonicalIssue],
+    now: datetime,
+    cadence: CadencePolicy | None = None,
+) -> list[RankedIssue]:
+    ranked = [rank_issue(issue, now, cadence) for issue in issues]
+    # Sort: confirmed-current-critical, recheck, descending score, latest support, stable ID
+    def key(row: RankedIssue):
+        support = row.latest_support_at.timestamp() if row.latest_support_at else 0.0
+        return (
+            0 if row.confirmed_current_critical else 1,
+            0 if row.needs_recheck else 1,
+            -row.score,
+            -support,
+            f"{row.issue.identity.project}:{row.issue.identity.key}",
+        )
+    return sorted(ranked, key=key)

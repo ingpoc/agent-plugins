@@ -27,7 +27,7 @@ class AppsExtension(Extension):
         return {'mimeTypes': ['text/html;profile=mcp-app']}
 
 
-server = MCPServer('developer-observability', extensions=[AppsExtension()], version='0.1.49', instructions=(
+server = MCPServer('developer-observability', extensions=[AppsExtension()], version='0.1.50', instructions=(
     'Prefer compact, high-signal reads: diagnose for triage, tasks → one task → one needed step, '
     'and PR issues → one selected issue or evidence facet. '
     'Expand only for a named gap; do not relay full payloads or raw logs. '
@@ -183,6 +183,35 @@ def observability_issues(project_id: str, status: str = 'all', cursor: str | Non
             code = 'backend_or_decision_failed'
         payload = {'error': code, 'next_step': NEXT_STEPS.get(code, 'Check the tracker and use a valid scope or time window.')}
         return CallToolResult(isError=True, content=[TextContent(type='text', text=json.dumps(payload))], structuredContent=payload)
+
+
+@server.tool(annotations=READ)
+@track
+def observability_inbox(project_id: str | None = None, limit: int = 20) -> CallToolResult:
+    """Ranked Inbox via load_inventory → reconcile → rank (PR 2 production path)."""
+    from backend.unified_issues import build_inbox
+    try:
+        payload = build_inbox(project=project_id)
+        rows = payload.get('rows') or []
+        public = {
+            'schema': payload['schema'],
+            'ranking_version': payload['ranking_version'],
+            'coverage_complete': payload['coverage_complete'],
+            'coverage': payload['coverage'],
+            'counts': payload['counts'],
+            'disposition_counts': payload['disposition_counts'],
+            'rows': rows[: max(1, min(int(limit), 100))],
+            'golden_79': payload['golden_79'],
+        }
+        return CallToolResult(
+            content=[TextContent(type='text', text=json.dumps(public, separators=(',', ':')))],
+            structuredContent=public,
+        )
+    except Exception as error:
+        code = str(error).split(':', 1)[0] or 'inbox_unavailable'
+        payload = {'error': code, 'next_step': 'Check BCL state and collector findings paths.'}
+        return CallToolResult(isError=True, content=[TextContent(type='text', text=json.dumps(payload))],
+                              structuredContent=payload)
 
 
 @server.tool(annotations=READ)
