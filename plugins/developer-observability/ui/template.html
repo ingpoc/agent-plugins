@@ -148,6 +148,10 @@ main{max-width:880px;margin:0 auto;padding:0 32px 72px}
 </style></head>
 <body><!--DEVOBS_VIEWER-->
 <nav class="scope"><div class="wrap">
+<button class="seg" id="show-inbox" aria-pressed="false">Inbox</button>
+<button class="seg" id="show-changes" aria-pressed="false">PR changes</button>
+</div></nav>
+<nav class="scope" id="pr-scope"><div class="wrap">
 <button class="seg" id="project" aria-expanded="false" aria-haspopup="listbox" aria-controls="project-pop"><span id="project-label">Agent Plugins</span></button>
 <span class="sep">›</span>
 <button class="seg" id="pr" aria-expanded="false" aria-haspopup="listbox" aria-controls="pr-pop"><span id="pr-label">#121</span></button>
@@ -169,6 +173,16 @@ main{max-width:880px;margin:0 auto;padding:0 32px 72px}
   <div class="snap" id="snaps"></div>
 </section>
 <main id="main"><div class="error" id="error" hidden></div><div id="content"></div></main>
+<main id="inbox-panel" hidden>
+<h1>Issue Inbox</h1>
+<p id="inbox-coverage" role="status"></p>
+<button id="inbox-refresh">Reload snapshot</button>
+<label>Sort <select id="inbox-sort"><option value="latest">Latest</option><option value="priority">Priority</option></select></label>
+<p id="inbox-status" role="status"></p>
+<ul id="inbox-rows"></ul>
+<button id="inbox-more" hidden>More issues</button>
+<section id="inbox-evidence" aria-live="polite"></section>
+</main>
 <div id="layer"></div>
 <!--APP-->
 </body></html>

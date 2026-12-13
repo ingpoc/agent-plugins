@@ -17,9 +17,9 @@ RUNTIME = Path(__file__).resolve().parents[1]
 if str(RUNTIME) not in sys.path:
     sys.path.insert(0, str(RUNTIME))
 
-from collector.analyze import ACTIVE_WINDOW_H, HOTSPOT_MS, TEST_HOTSPOT_MS, build  # noqa: E402
+from collector.analyze import ACTIVE_WINDOW_H, HOTSPOT_MS, TEST_HOTSPOT_MS, _rank, build  # noqa: E402
 from collector import close_lessons  # noqa: E402
-from collector.sources import iter_spec, known_sources, ref  # noqa: E402
+from collector.sources import iso, iter_spec, known_sources, parse_ts, ref  # noqa: E402
 from collector import retention  # noqa: E402
 from collector import bcl_events  # noqa: E402
 
@@ -135,6 +135,78 @@ def analysis_settings(config, include_tests=None):
             'test_threshold_ms': number('test_latency_threshold_ms', TEST_HOTSPOT_MS)}
 
 
+def _retain_junit_history(current, previous, events, now):
+    """Bounded observed history for replaced JUnit reports; absence is never a pass."""
+    from math import isfinite
+
+    def identity(row):
+        evidence = row.get('latest_evidence') or {}
+        return evidence.get('project'), row.get('source'), row.get('junit_check')
+
+    def when(row):
+        value = parse_ts(row.get('event_at'))
+        return value if value is not None and isfinite(value) else 0
+
+    cutoff = now - 30 * 86400
+    old = {identity(row): row for row in previous if row.get('junit_check')
+           and (parse_ts(row.get('last_seen')) or 0) >= cutoff}
+    fresh = {identity(row): row for row in current if row.get('junit_check')}
+    passes = {}
+    for e in events:
+        if e.get('junit') and e.get('outcome') == 'success' and e.get('run_ref') and e.get('ts'):
+            key = (e['project'], e['source'], e['step'])
+            passes.setdefault(key, []).append(e)
+    for key in old.keys() | fresh.keys():
+        prior, finding = old.get(key), fresh.get(key)
+        if finding is None:
+            finding = dict(prior)
+            current.append(finding)
+        history = list((prior or {}).get('event_timeline', ())) + list(finding.get('event_timeline', ()))
+        timeline = {}
+        for row in sorted(history, key=when):
+            if when(row) < cutoff:
+                continue
+            run = (row.get('safe_evidence') or {}).get('run_ref')
+            # A copied report with a new mtime is not another execution.
+            timeline.setdefault((row.get('outcome'), run or row.get('event_at')), row)
+        fails = [row for row in timeline.values() if row['outcome'] == 'failure']
+        for e in passes.get(key, ()):
+            if not any(when(row) < e['ts'] and (row.get('safe_evidence') or {}).get('run_ref')
+                       not in {None, e['run_ref']} for row in fails):
+                continue
+            at = iso(e['ts'])
+            timeline.setdefault(('success', e['run_ref']), {
+                'event_id': e['ref'], 'event_at': at, 'event_type': 'test', 'outcome': 'success',
+                'safe_evidence': {'run_ref': e['run_ref'], 'tool': e['step']},
+            })
+        rows = sorted(timeline.values(), key=when, reverse=True)
+        if not rows or not fails:
+            continue
+        last_failure = max(fails, key=when)
+        attempts = max((prior or {}).get('failed_attempt_count', 0), len(fails),
+                       finding.get('failed_attempt_count', 0))
+        finding['failed_attempt_count'] = attempts
+        finding['failure_attempt_times'] = [row['event_at'] for row in sorted(fails, key=when)][:64]
+        finding['failure_attempt_times_complete'] = len(fails) == attempts
+        passing = [row for row in rows if row['outcome'] == 'success']
+        finding['event_timeline'] = rows[:20]
+        finding['event_timeline_total'] = len(rows)
+        finding['event_timeline_truncated'] = len(rows) > 20
+        finding['last_seen'] = last_failure['event_at']
+        finding['recovery_times'] = [row['event_at'] for row in passing[:20]]
+        finding['recovery_times_complete'] = len(passing) <= 20
+        finding['confirmed_recovery_count'] = len(passing)
+        if passing and when(passing[0]) > when(last_failure):
+            finding['status'] = 'recovered'
+            finding['fix'] = 'A later run passed the same test.'
+            finding.pop('close_blocked', None)
+        elif (key not in fresh or finding['status'] == 'recovered') and not finding.get('closed_with_lesson'):
+            finding['status'] = 'stale'
+    current.sort(key=_rank, reverse=True)
+    for rank, row in enumerate(current, 1):
+        row['rank'] = rank
+
+
 def collect(specs, out, now=None, include_tests=False, window_h=ACTIVE_WINDOW_H, threshold_ms=HOTSPOT_MS,
             test_threshold_ms=TEST_HOTSPOT_MS, config=None, home=None):
     """Write every finding (ranked, never capped) and return counts that match what the read side lists.
@@ -151,13 +223,16 @@ def collect(specs, out, now=None, include_tests=False, window_h=ACTIVE_WINDOW_H,
     collected = list(events())
     out = Path(out).expanduser()
     try:
-        previous_snapshot = json.loads((out / 'findings.json').read_text()).get('snapshot_id')
+        previous = json.loads((out / 'findings.json').read_text())
+        previous_snapshot = previous.get('snapshot_id')
     except (OSError, ValueError, AttributeError):
-        previous_snapshot = None
+        previous, previous_snapshot = {}, None
     snapshot_id = uuid.uuid4().hex
     writer = lambda kind, ref, detail: _write_sidecar(out, snapshot_id, kind, ref, detail, previous=previous_snapshot)
     document = build(collected, stats, now, include_tests, window_h, threshold_ms, test_threshold_ms,
                      snapshot_id=snapshot_id, sidecar_writer=writer)
+    _retain_junit_history(document['findings'], previous.get('findings', []), collected,
+                          parse_ts(document['generated_at']))
     close_lessons.merge_into(document['findings'], close_lessons.load(out))
     event_count = len(collected)
     del collected

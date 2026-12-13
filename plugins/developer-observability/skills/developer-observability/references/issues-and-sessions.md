@@ -54,6 +54,16 @@ viewer / MCP Apps) keep full drawers — they are not the compact MCP shortlist.
    results into public issue reports. Only explicitly identified sessions appear;
    missing timings remain unknown.
 
+## Inbox and collector recovery
+
+Use the exact Inbox snapshot returned by a global or project list when inspecting
+its issue. The project constrains the issue lookup; it need not be the list scope.
+A manual close or inferred collector recovery without a passing check means
+**Needs recheck**, not a verified fix. For JUnit reports with distinct run IDs,
+a later pass of the same project, source and test is recovery evidence; a later
+failure under that identity is a regression. The active Inbox omits verified
+recoveries, but a direct evidence lookup can still show their bounded history.
+
 ## Root-cause trail, timing and tokens
 
 Pass one explicit `include: ["trail"]` or `include: ["jobs"]` to `observability_issues` for a selected `issue_id`; `jobs` exposes compact `jobs_usage[] {job_id, phase, model, model_version, tokens, tokens_source: official|estimated|none, tokens_method, link_provenance}`. Use `include: ["rollup"]` only for an aggregate comparison. `trail[]` steps are `{cycle, step: first_fail|root_cause|fix_verified|regressed, status: done|pending, ts, run_id, evidence_url, provenance: recorded|derived|missing, field_provenance, source, what, note}`; `timing[]` is `{ttr, ttv, fix_to_verify}`. `pending` = not happened; `missing` = happened, not stored. Never add official and estimated tokens. Field contract: `docs/trail-emitter-contract.md`. Round and run views cut the trail at their end. Failures from earlier PRs carry into `events` (`carried: true`), `attempts` and first fail; state and counts do not move. Lane credit (`link_provenance: derived`) uses the job's own lane. MCP issue details omit raw tracker and job payloads; `GET /api/issues/<id>` remains the dashboard's full drawer. A stopped, superseded or still-active verify run is no verdict; regressed needs a later real failing check or owner rejection.

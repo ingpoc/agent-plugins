@@ -595,7 +595,7 @@ COMPACT_BUDGET = 2999  # strictly < 3000 UTF-8 bytes
 ERROR_ALLOWLIST = frozenset({
     "tracker_unavailable", "findings_missing", "findings_unreadable",
     "invalid_project", "inbox_unavailable", "backend_unavailable",
-    "snapshot_changed", "invalid_cursor", "compact_overflow",
+    "snapshot_changed", "invalid_cursor", "invalid_sort", "compact_overflow",
     "missing_state", "findings_invalid", "issue_not_found", "invalid_issue",
     "page_empty_overflow",
 })
@@ -769,6 +769,12 @@ def _bcl_available(ranked: list[RankedIssue]) -> bool:
 def _title_for(row: RankedIssue) -> str:
     """Meaningful title from why/impact — never the bare public id alone."""
     from .inbox_domain import Known
+    if row.issue.identity.family == "collector":
+        for ev in row.issue.evidence.events:
+            if isinstance(ev.scope.check, Known):
+                step = _clip_text(str(ev.scope.check.value), 40)
+                if step not in {"", "unknown", "[redacted]"}:
+                    return step
     why = (row.why or "").strip()
     if why and not why.startswith("I="):
         return _clip_text(why, 40)
@@ -968,6 +974,7 @@ def build_snapshot_page(
     limit: int = 40,
     cursor: str | None = None,
     format: str = "full",  # full | compact
+    sort: str = "priority",
 ) -> dict:
     """HTTP/MCP page: closed inbox-snapshot/v1 wire + snapshot-bound cursor."""
     cadence = cadence or CadencePolicy()
@@ -977,7 +984,10 @@ def build_snapshot_page(
         ranked, reconciled, now=now, cadence=cadence, project=project,
     )
     snapshot_id = snap.compute_snapshot_id(material)
-    scope_def = {"project": project, "sort": "inbox-default", "format": format}
+    scope_def = {"project": project, "sort": sort if sort == "latest" else "inbox-default", "format": format}
+    if sort == "latest":
+        ranked = sorted(ranked, key=lambda row: row.latest_support_at.timestamp()
+                        if row.latest_support_at is not None else float("-inf"), reverse=True)
     digest = snap.scope_digest(scope_def)
     start = snap.decode_cursor(cursor, snapshot_id=snapshot_id, scope_digest_value=digest)
 
@@ -1284,4 +1294,6 @@ def project_evidence(row: RankedIssue, *, limit: int = 10) -> dict:
         "id": row.issue.identity.key,
         "project": redact(str(row.issue.identity.project), 64),
         "events": events,
+        "title": _title_for(row),
+        "state": _public_state(row),
     }

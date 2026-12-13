@@ -20,7 +20,7 @@ def main():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     allowed = {'observability_dashboard','observability_projects','observability_issues',
-               'observability_inspect_issue','observability_recommendation','observability_decide'}
+               'observability_inbox','observability_inspect_issue','observability_recommendation','observability_decide'}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):

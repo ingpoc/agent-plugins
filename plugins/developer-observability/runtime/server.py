@@ -27,7 +27,7 @@ class AppsExtension(Extension):
         return {'mimeTypes': ['text/html;profile=mcp-app']}
 
 
-server = MCPServer('developer-observability', extensions=[AppsExtension()], version='0.1.56', instructions=(
+server = MCPServer('developer-observability', extensions=[AppsExtension()], version='0.1.57', instructions=(
     'Prefer compact, high-signal reads: diagnose for triage, tasks → one task → one needed step, '
     'and PR issues → one selected issue or evidence facet. '
     'Expand only for a named gap; do not relay full payloads or raw logs. '
@@ -188,11 +188,12 @@ def observability_issues(project_id: str, status: str = 'all', cursor: str | Non
 @server.tool(annotations=READ)
 @track
 def observability_inbox(project_id: str | None = None, limit: int = 20,
-                        cursor: str | None = None, format: str = 'compact') -> CallToolResult:
+                        cursor: str | None = None, format: str = 'compact',
+                        sort: str = 'priority') -> CallToolResult:
     """Ranked Inbox page via load_inventory → reconcile → rank → public projection (PR 3).
 
     Default format=compact enforces the <3000-byte agent JSON contract with cursors.
-    Pass format=full for the UI page envelope. Never dispatches by identifier spelling.
+    Pass format=full for the UI page envelope, or sort=latest for most recent first.
     """
     from backend.unified_issues import build_inbox
     try:
@@ -202,6 +203,7 @@ def observability_inbox(project_id: str | None = None, limit: int = 20,
             limit=max(1, min(int(limit or 20), 100)),
             cursor=cursor,
             format=fmt,
+            sort=sort,
         )
         from backend.inbox_public import public_error, wire_snapshot
         # Serialize closed wire only — never transport extras the validator rejects (P1).

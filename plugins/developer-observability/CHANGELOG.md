@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.57
+
+- Give the browser and MCP App an Inbox backed by the same list/evidence tools, including a Latest sort and visible coverage gaps.
+- Honor snapshot scope during evidence lookup and distinguish declared closure from an observed pass.
+- Retain bounded JUnit check history across report replacement and flag later failures on the same check as regressions.
+
 ## 0.1.56
 
 - Inbox ranking PR 3b (`inbox-priority-v2`): priority score is the PRIMARY sort key (band = f(score)); `needs_recheck` preference applies only on exact score ties. Public snapshot wire carries `ranking_version`. Fixes live Mini first-glance (recheck tier stole hero from Critical actives).
