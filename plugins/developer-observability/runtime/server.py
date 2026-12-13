@@ -17,6 +17,7 @@ if str(RUNTIME) not in sys.path:
 import island  # noqa: E402  (runtime/ on sys.path above)
 
 UI_URI = 'ui://developer-observability/dashboard'
+INBOX_URI = 'ui://developer-observability/inbox'
 READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
 COLLECT = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False, idempotentHint=True)
 MODEL = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False, idempotentHint=False)
@@ -138,7 +139,7 @@ def observability_sessions(project_id: str, session_ref: str | None = None,
     return invoke('sessions', project_id, session_ref, include_diagnostics, cursor, limit, summary_only, run_ref, version, attribution, include_coverage)
 
 
-@server.tool(annotations=READ)
+@server.tool(annotations=READ, meta={'ui': {'resourceUri': INBOX_URI}})
 @track
 def observability_inbox(project: str = 'all', limit: int = 8, compact: bool = True,
                         cursor: str | None = None) -> CallToolResult:
@@ -160,9 +161,13 @@ def observability_inbox(project: str = 'all', limit: int = 8, compact: bool = Tr
             )
             structured = packed['structured']
             text = packed['text']
-            # Prove final serialization stays under budget
-            raw = json.dumps(structured, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
-            if len(raw) >= 3000:
+            # Exact budgeted UTF-8 bytes (same compact separators as HTTP wire)
+            raw = packed.get('json')
+            if isinstance(raw, str):
+                raw_bytes = raw.encode('utf-8')
+            else:
+                raw_bytes = unified_issues._compact_serialize(structured)
+            if len(raw_bytes) >= 3000:
                 packed = unified_issues.compact_inbox(payload, limit=3, cursor=cursor)
                 structured, text = packed['structured'], packed['text']
             return CallToolResult(
@@ -446,6 +451,13 @@ def observability_usage_efficiency() -> CallToolResult:
 @server.resource(UI_URI, name='Observability dashboard', mime_type='text/html;profile=mcp-app',
                  meta={'ui': {'csp': {'connectDomains': [], 'resourceDomains': []}, 'prefersBorder': True}})
 def dashboard_resource() -> str:
+    return (ROOT / 'ui/dashboard.html').read_text()
+
+
+@server.resource(INBOX_URI, name='Observability inbox', mime_type='text/html;profile=mcp-app',
+                 meta={'ui': {'csp': {'connectDomains': [], 'resourceDomains': []}, 'prefersBorder': True}})
+def inbox_resource() -> str:
+    """Same dashboard shell; client opens the Inbox view for the ranked projection."""
     return (ROOT / 'ui/dashboard.html').read_text()
 
 

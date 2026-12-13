@@ -249,6 +249,7 @@ def _slug_variants(value):
 
 
 def _tracker_aliases(path, data):
+    """Ownership aliases only — free-form titles must not cross-match other projects."""
     tracking = data.get("tracking") if isinstance(data.get("tracking"), dict) else {}
     aliases = {path.parent.name, path.stem}
     if "--" in path.parent.name:
@@ -264,14 +265,10 @@ def _tracker_aliases(path, data):
         aliases.add(Path(worktree.rstrip("/")).name)
     if tracking.get("project_id"):
         aliases.add(str(tracking["project_id"]))
+    if tracking.get("project"):
+        aliases.add(str(tracking["project"]))
     if tracking.get("list_id"):
         aliases.add(str(tracking["list_id"]))
-    title = data.get("title")
-    if isinstance(title, str) and title.strip():
-        aliases.add(title.strip())
-        first = re.split(r"[^A-Za-z0-9]+", title.strip(), maxsplit=1)[0]
-        if first:
-            aliases.add(first)
     return {alias for alias in aliases if alias}
 
 
@@ -522,17 +519,33 @@ _TRAIL_EVENT_NAMES = frozenset({"issue_failed_first", "root_cause_identified", "
 
 
 def _fold_jobs(state_dir=None):
-    """Fold every job in events.jsonl by job_id. Includes incomplete jobs. Read only."""
+    """Fold every job in events.jsonl by job_id. Includes incomplete jobs. Read only.
+
+    Each job is annotated with `_owning_project` from the events path so callers can
+    partition by canonical ownership and avoid cross-project finding-id collisions.
+    """
     root = _state_root(state_dir)
     jobs = []
     if not root.exists():
         return jobs
+    configured = _configured_projects()
     for path in sorted(root.glob("**/events.jsonl")):
         folded = {}
         try:
             lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
             continue
+        # events.jsonl lives under <state>/<project-folder>/... — first relative part owns it
+        try:
+            rel = path.relative_to(root)
+            folder = rel.parts[0] if rel.parts else path.parent.name
+        except ValueError:
+            folder = path.parent.name
+        owning = folder.split("--", 1)[-1] if "--" in folder else folder
+        if owning in configured:
+            pass
+        elif folder in configured:
+            owning = folder
         for line in lines:
             try:
                 item = json.loads(line)
@@ -547,7 +560,7 @@ def _fold_jobs(state_dir=None):
         for item in folded.values():
             if item.get("event") == "start" and "finished_at" not in item:
                 item = {**item, "event": "incomplete"}
-            jobs.append(item)
+            jobs.append({**item, "_owning_project": owning})
     return jobs
 
 

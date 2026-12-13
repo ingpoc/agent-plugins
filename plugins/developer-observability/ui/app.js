@@ -18,6 +18,7 @@ const PRESET_FROM = {'1 h': 'now-1h', '6 h': 'now-6h', '24 h': 'now-24h', '7 d':
 
 let data = {issues: [], rounds: [], runs: [], lists: {projects: [], prs: []}};
 let inboxData = {issues: [], coverage: {}, counts: {}, accounting: {}};
+let inboxEvidenceId = null;
 let project = 'agent-plugins', pr = 'current', round = null, scope = 'now';
 let from = null, to = null, run = null, openGroup = null, showAll = false, drawer = null;
 let keyOn = false, jobsOn = false, cycAll = false, statsOn = false;
@@ -496,17 +497,19 @@ function renderInbox() {
       const why = r.why || '';
       const consequence = r.consequence || 'See priority breakdown';
       const rec = labels.R === 'unknown' ? 'recurrence unknown' : `${r.failed_runs_30d ?? 0} fails / 30d`;
-      const fresh = labels.F === 'unknown' || r.freshness === 'unknown' ? 'evidence age unknown' : esc(r.freshness || '');
-      return `<div class="inbox-row" tabindex="0" data-inbox-id="${esc(r.issue_id)}" role="button" aria-label="Open ${esc(r.title)}">
+      const fresh = labels.F === 'unknown' || r.freshness === 'unknown' ? 'evidence age unknown' : `evidence age ${esc(r.freshness || '')}`;
+      const next = r.next_action || 'inspect';
+      const ranking = r.ranking_version || inboxData.ranking_version || 'inbox-priority-v1';
+      return `<button type="button" class="inbox-row" data-inbox-id="${esc(r.issue_id)}" data-inbox-open="${esc(r.issue_id)}" aria-label="Open evidence for ${esc(r.title)}">
         <div class="score">${esc(r.score)}<div class="inbox-band">${esc(r.band || '')}</div></div>
         <div class="inbox-main">
           <div class="title">${esc(r.title)}</div>
           <div class="consequence">${esc(consequence)}</div>
-          <div class="meta">${esc(r.workflow_state || r.triage_state || '')} · ${esc(rec)} · ${fresh} · ${esc(r.project_id || '')}</div>
+          <div class="meta">${esc(r.workflow_state || r.triage_state || '')} · ${esc(rec)} · ${fresh} · next ${esc(next)} · ${esc(ranking)} · ${esc(r.project_id || '')}</div>
           <details class="why-details"><summary>Why this priority?</summary><div class="why">${esc(why)} · I ${fmtComponent(c.I, labels.I)} (${esc(labels.I || '')}) · R ${fmtComponent(c.R, labels.R)} · G ${fmtComponent(c.G, labels.G)} · A ${fmtComponent(c.A, labels.A)} · B ${fmtComponent(c.B, labels.B)} · F ${fmtComponent(c.F, labels.F)}</div></details>
         </div>
         <div class="meta mono">${esc(r.issue_id)}</div>
-      </div>`;
+      </button>`;
     }).join('');
   };
   h += block(active, 'Active');
@@ -516,6 +519,20 @@ function renderInbox() {
     h += `<div class="inbox-more"><button type="button" data-inbox-more>Show more</button></div>`;
   }
   return h;
+}
+
+function openInboxEvidence(id) {
+  if (!id) return;
+  inboxEvidenceId = id;
+  // Prefer the shared drawer when issue rows exist; otherwise request evidence via tool/HTTP.
+  if (typeof openDrawer === 'function') {
+    try { openDrawer(id); } catch {}
+  }
+  if (http) {
+    fetch(`/api/issues/${encodeURIComponent(id)}`).catch(() => {});
+  } else if (app?.callServerTool) {
+    app.callServerTool({name: 'observability_inspect_issue', arguments: {issue_id: id}}).catch(() => {});
+  }
 }
 
 function isWindow() {
@@ -1021,6 +1038,7 @@ document.addEventListener('click', event => {
   }
   if (b.id === 'view-inbox') { setViewMode('inbox'); return; }
   if (b.id === 'view-issues') { setViewMode('issues'); return; }
+  if (b.dataset.inboxOpen) { openInboxEvidence(b.dataset.inboxOpen); return; }
   if (b.dataset.inboxMore !== undefined) { loadInbox(true); return; }
   if (b.id === 'time') { toggle('time-pop'); return; }
   if (b.id === 'round') { toggle('round-pop'); return; }
@@ -1135,6 +1153,12 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Escape') {
     if (drawer) { closeDrawer(); event.preventDefault(); return; }
     closePops();
+  }
+  const inboxRow = event.target.closest?.('[data-inbox-open]');
+  if (inboxRow && (event.key === 'Enter' || event.key === ' ')) {
+    event.preventDefault();
+    openInboxEvidence(inboxRow.dataset.inboxOpen);
+    return;
   }
   trapFocus(event);
 });

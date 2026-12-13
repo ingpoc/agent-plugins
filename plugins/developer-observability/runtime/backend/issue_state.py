@@ -595,6 +595,21 @@ def _pr_key(value):
         return 0
 
 
+def _issue_authority_key(issue):
+    """Latest authoritative rollover wins: unresolved live list beats older resolved numeric PR."""
+    state = str(issue.get("state") or "").lower()
+    resolved = state in {"resolved", "parked", "verified_fixed"}
+    # Prefer unresolved; then freshest observation; then non-zero (numeric) PR only as tie-break among equals
+    last = instant(issue.get("last_seen_at") or (issue.get("last_evidence") or {}).get("at")
+                   or (issue.get("first_seen") or {}).get("at"))
+    stamp = last.timestamp() if last else 0.0
+    pr = str(issue.get("pr") or "")
+    live_list = 0 if pr.isdigit() and resolved else 1
+    # Non-numeric live lists (bcl-r1) outrank older resolved numeric PRs
+    non_numeric_live = 1 if (not pr.isdigit() and not resolved) else 0
+    return (0 if resolved else 1, non_numeric_live, live_list, stamp, _pr_key(pr))
+
+
 def _dedupe_latest_pr(issues):
     chosen = {}
     order = []
@@ -604,7 +619,7 @@ def _dedupe_latest_pr(issues):
         if previous is None:
             chosen[identifier] = issue
             order.append(identifier)
-        elif _pr_key(issue.get("pr")) >= _pr_key(previous.get("pr")):
+        elif _issue_authority_key(issue) >= _issue_authority_key(previous):
             chosen[identifier] = issue
     return [chosen[identifier] for identifier in order if identifier in chosen]
 
@@ -932,6 +947,38 @@ def build_issues(project, pr="current", scope="now", from_time=None, to_time=Non
     source_trackers = all_trackers
 
     jobs = _fold_jobs(state_dir)
+    # Partition jobs by owning project so same finding IDs in different projects never share outcomes
+    try:
+        from .round_view import _canonical_project as _canon_proj, _configured_projects as _cfg_proj
+    except ImportError:
+        from round_view import _canonical_project as _canon_proj, _configured_projects as _cfg_proj  # type: ignore
+    _cfg = _cfg_proj()
+    tracker_projects = {
+        str(item[2]): _canon_proj(item[0], item[1], _cfg) for item in source_trackers
+    }
+    current_project = _canon_proj(latest_path, latest, _cfg) if latest_path else project
+
+    def _job_matches_tracker(job, tracker_pr, tracker_path=None):
+        owning = job.get("_owning_project") or job.get("project") or job.get("project_id")
+        wanted = tracker_projects.get(str(tracker_pr)) or current_project
+        if owning and wanted and str(owning) != str(wanted):
+            # Also accept folder/repo suffix match
+            repo = str(job.get("repo") or "")
+            if wanted not in repo and not repo.endswith(f"--{wanted}") and Path(repo).name != wanted:
+                return False
+        elif owning and wanted and str(owning) == str(wanted):
+            return True
+        elif owning and wanted:
+            return False
+        # No owning annotation: fall back to repo path heuristics only within this project's trackers
+        repo = str(job.get("repo") or "")
+        if wanted and repo and wanted not in repo and Path(repo).name != wanted and not repo.endswith(f"--{wanted}"):
+            # If another known project owns this repo, reject
+            for other in set(tracker_projects.values()):
+                if other != wanted and (other in repo or Path(repo).name == other):
+                    return False
+        return True
+
     prior_findings = {}
     built = []
     all_rounds = []
@@ -952,7 +999,7 @@ def build_issues(project, pr="current", scope="now", from_time=None, to_time=Non
     filled_rounds = _fill_round_starts(prelim_rounds, opened_by_pr)
     filled_by_key = {(str(row.get("pr")), row.get("round")): row for row in filled_rounds
                      if isinstance(row, dict)}
-    for _, document, tracker_pr in sorted(source_trackers, key=_tracker_sort_key):
+    for tracker_path, document, tracker_pr in sorted(source_trackers, key=_tracker_sort_key):
         tracking, plan, round_number, cycle = _meta(document)
         rollover = tracking.get("rollover") if isinstance(tracking.get("rollover"), dict) else {}
         unresolved_ids = _as_ids(rollover.get("unresolved_ids"))
@@ -992,7 +1039,11 @@ def build_issues(project, pr="current", scope="now", from_time=None, to_time=Non
                 continue
             identifier = str(finding["id"])
             group = by_finding.get(identifier)
-            issue_jobs = [job for job in jobs if identifier in (job.get("finding_ids") or [])]
+            issue_jobs = [
+                job for job in jobs
+                if identifier in (job.get("finding_ids") or [])
+                and _job_matches_tracker(job, tracker_pr, tracker_path)
+            ]
             first = first_seen_for(finding, tracker_pr, round_number, unresolved_ids, source_pr)
             finding_for_events = {**finding, "first_seen": first}
             events = _events_for(finding_for_events, group, issue_jobs)
@@ -1043,6 +1094,9 @@ def build_issues(project, pr="current", scope="now", from_time=None, to_time=Non
             latest_evidence = max(evidence, key=lambda row: row["at"], default=None)
             if latest_evidence:
                 latest_evidence = {**latest_evidence, "summary": strip_paths(latest_evidence.get("summary") or "")}
+            verification_evidence = finding.get("verification_evidence")
+            if not isinstance(verification_evidence, list):
+                verification_evidence = []
             built.append({"id": identifier, "title": finding.get("title") or finding.get("summary") or identifier,
                           "area": finding.get("area") or finding.get("category"), "area_source": finding.get("area_source") or "derived",
                           "origin": origin(first, tracker_pr, identifier, unresolved_ids, finding.get("carried_from") or carried_from),
@@ -1054,6 +1108,7 @@ def build_issues(project, pr="current", scope="now", from_time=None, to_time=Non
                           "lane": lane, "needs_you": computed in {"blocked", "regressed"}, "events": events,
                           "summary": strip_paths(finding.get("summary") or finding.get("description") or "No summary recorded."),
                           "impact": finding.get("impact"), "done_when": finding.get("done_when"),
+                          "verification_evidence": list(verification_evidence),
                           "jobs": issue_jobs, "raw": finding, "pr": tracker_pr,
                           "_lane_plan": ({"lane": group.get("id"),
                                           "at": group.get("plan_recorded_at") or group.get("recorded_at") or plan.get("recorded_at"),
@@ -1388,6 +1443,11 @@ def build_issues(project, pr="current", scope="now", from_time=None, to_time=Non
         issue.pop("_inherited", None)
         if not detail or compact_detail:
             # Heavy fields are served only by /api/issues/<id> (the drawer's Raw data box fetches them).
+            # Keep verification_evidence dates for freshness; only drop the full raw blob.
+            if not issue.get("verification_evidence") and isinstance(issue.get("raw"), dict):
+                evidence = issue["raw"].get("verification_evidence")
+                if isinstance(evidence, list):
+                    issue["verification_evidence"] = list(evidence)
             issue.pop("raw", None)
             issue.pop("jobs", None)
         if compact_detail:

@@ -165,8 +165,12 @@ def issues_payload(query):
                         issue_id=value('issue'), include=value('include'))
 
 
-def inbox_payload(query):
-    """Global read-only Inbox (BCL + findings), same ranking as observability_inbox."""
+def inbox_payload(query, *, wire: bool = False):
+    """Global read-only Inbox (BCL + findings), same ranking as observability_inbox.
+
+    When compact=1 and wire=True, returns the exact budgeted UTF-8 JSON string so the
+    HTTP handler can send those bytes without re-dumping with default separators.
+    """
     if str(ROOT / 'runtime') not in __import__('sys').path:
         __import__('sys').path.insert(0, str(ROOT / 'runtime'))
     from backend import unified_issues
@@ -186,13 +190,16 @@ def inbox_payload(query):
         packed = unified_issues.compact_inbox(
             payload, limit=max(1, min(limit, 20)), cursor=cursor,
         )
-        structured = packed['structured']
-        # Final HTTP serialization must stay strictly under 3000 bytes
-        raw = __import__('json').dumps(structured, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
-        if len(raw) >= 3000:
+        # Exact budgeted serialization — same bytes counted by compact_inbox
+        raw = packed.get('json')
+        if not isinstance(raw, str):
+            raw = unified_issues._compact_serialize(packed['structured']).decode('utf-8')
+        if len(raw.encode('utf-8')) >= 3000:
             packed = unified_issues.compact_inbox(payload, limit=3, cursor=cursor)
-            structured = packed['structured']
-        return structured
+            raw = packed.get('json') or unified_issues._compact_serialize(packed['structured']).decode('utf-8')
+        if wire:
+            return raw
+        return packed['structured'] if isinstance(packed.get('structured'), dict) else __import__('json').loads(raw)
     return unified_issues.paginate_inbox(
         payload, limit=max(1, min(limit, 100)), cursor=cursor,
     )
@@ -297,10 +304,20 @@ class ViewerHandler(BaseHTTPRequestHandler):
         if path == "/api/inbox":
             query = parse_qs(request.query, keep_blank_values=False)
             try:
-                payload = inbox_payload(query)
-                self._send(json.dumps(payload), "application/json; charset=utf-8")
+                compact = str((query.get('compact') or ['0'])[0]).lower() in {'1', 'true', 'yes'}
+                if compact:
+                    # Send the exact budgeted UTF-8 body — do not re-dump with default separators
+                    body = inbox_payload(query, wire=True)
+                    self._send(body if isinstance(body, str) else json.dumps(body, separators=(',', ':'), ensure_ascii=False),
+                               "application/json; charset=utf-8")
+                else:
+                    payload = inbox_payload(query)
+                    self._send(json.dumps(payload), "application/json; charset=utf-8")
             except (ValueError, OSError) as error:
                 code = str(error).split(':', 1)[0]
+                from backend.unified_issues import ERROR_ALLOWLIST
+                if code not in ERROR_ALLOWLIST and not str(code).startswith('invalid_'):
+                    code = 'inbox_unavailable'
                 status = 400 if str(code).startswith('invalid_') else 500
                 self._send(json.dumps({"error": code}), "application/json; charset=utf-8", status)
             return

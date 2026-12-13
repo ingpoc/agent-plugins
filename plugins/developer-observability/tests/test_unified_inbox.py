@@ -146,10 +146,11 @@ class AccountingAndIdentityTests(unittest.TestCase):
         self.assertIn(unified_issues.SCRATCH_REASON, acc["excluded_by_reason"])
 
     def test_explicit_collector_merge_receipt(self):
-        findings = [_finding(finding_key="col-fixture00merge1", status="active")]
+        key = "col-abcdef0123456789"
+        findings = [_finding(finding_key=key, status="active")]
         bcl = [_bcl(
             id="OBS-23",
-            _collector_refs=["col-fixture00merge1"],
+            _collector_refs=[key],
             title="Voice latency",
         )]
         doc = {"generated_at": "2026-12-12T18:00:00Z", "findings": findings, "snapshot_id": "m1"}
@@ -160,10 +161,10 @@ class AccountingAndIdentityTests(unittest.TestCase):
         )
         ids = [r["issue_id"] for r in payload["issues"]]
         self.assertEqual(ids.count("agent-plugins:OBS-23"), 1)
-        self.assertNotIn("col-fixture00merge1", ids)
+        self.assertNotIn(key, ids)
         self.assertTrue(any(r.get("basis") == "explicit_observability_issue_ref" for r in payload["merge_receipts"]))
         survivor = next(r for r in payload["issues"] if r["issue_id"] == "agent-plugins:OBS-23")
-        self.assertIn("col-fixture00merge1", survivor["aliases"])
+        self.assertIn(key, survivor["aliases"])
 
 
 class FreshnessAndRankingTests(unittest.TestCase):
@@ -197,12 +198,23 @@ class FreshnessAndRankingTests(unittest.TestCase):
     def test_recurrence_uses_30d_not_lifetime_and_breadth_unknown(self):
         finding = _finding(
             failed_attempt_count=96,
-            failure_attempt_times=["2026-12-12T00:00:00Z"] * 3,
+            # Distinct execution times — identical stamps are one mirrored failure (P1-7)
+            failure_attempt_times=[
+                "2026-12-10T00:00:00Z",
+                "2026-12-11T00:00:00Z",
+                "2026-12-12T00:00:00Z",
+            ],
             failure_attempt_times_complete=True,
             confirmed_recovery_count=5,  # alone must not force regression
         )
         record = unified_issues.finding_to_record(finding, now=NOW)
         self.assertEqual(record["failed_runs_30d"], 3)
+        mirrored = unified_issues.finding_to_record(
+            _finding(failure_attempt_times=["2026-12-12T00:00:00Z"] * 3,
+                     failure_attempt_times_complete=True, confirmed_recovery_count=0),
+            now=NOW,
+        )
+        self.assertEqual(mirrored["failed_runs_30d"], 1)
         self.assertEqual(record["score_components"]["labels"]["B"], "unknown")
         self.assertEqual(record["score_components"]["B"], 0.0)
         self.assertEqual(record["score_components"]["labels"]["G"], "unknown")
@@ -257,8 +269,9 @@ class CompactTests(unittest.TestCase):
         final = json.dumps(packed["structured"], separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         self.assertLess(len(final), 3000, len(final))
         self.assertEqual(packed["bytes"], len(final))
-        self.assertEqual(len(packed["structured"]["issues"]), packed["structured"].get("counts") and
-                         len(packed["structured"]["issues"]))
+        # Behavior: compact page is bounded by limit and total rows stay in counts
+        self.assertLessEqual(len(packed["structured"]["issues"]), 12)
+        self.assertEqual(packed["structured"]["counts"]["rows"], len(payload["issues"]))
 
     def test_compact_progress_on_oversized_metadata_and_empty(self):
         payload = {
@@ -325,7 +338,11 @@ class ReadOnlyAndLoaderTests(unittest.TestCase):
             before = hashlib.sha256(path.read_bytes()).hexdigest()
             with mock.patch.object(unified_issues, "load_bcl_issues_safe", return_value=([], [], [])):
                 payload = unified_issues.build_inbox(findings_path=path, now=NOW)
-            self.assertTrue(payload["accounting"]["balanced"] or payload["accounting"]["input"] >= 1)
+            self.assertTrue(payload["accounting"]["balanced"], payload["accounting"])
+            self.assertEqual(
+                payload["accounting"]["input"],
+                payload["accounting"]["rows"] + payload["accounting"]["excluded_ingested"],
+            )
             self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), before)
 
     def test_loader_discovers_projects_and_namespaces_collisions(self):

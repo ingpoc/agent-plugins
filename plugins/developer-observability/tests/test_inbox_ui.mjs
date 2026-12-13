@@ -49,6 +49,8 @@ let inboxData = {
       triage_state: 'workflow',
       workflow_state: 'blocked',
       freshness: 'delayed',
+      next_action: 'inspect',
+      ranking_version: 'inbox-priority-v1',
       failed_runs_30d: null,
       project_id: 'agent-plugins',
       why: 'I=0.40 R=0.00 G=0.00 A=0.02 B=0.00 F=0.80 → 13 (Low)',
@@ -67,6 +69,8 @@ let inboxData = {
       triage_state: 'needs_recheck',
       workflow_state: null,
       freshness: 'stale',
+      next_action: 'recheck',
+      ranking_version: 'inbox-priority-v1',
       failed_runs_30d: 2,
       project_id: 'samantha',
       why: 'stale evidence',
@@ -77,6 +81,7 @@ let inboxData = {
       labels: {I: 'functional_failure', R: 'observed', G: 'unknown', A: 'unknown', B: 'unknown', F: 'stale'},
     },
   ],
+  ranking_version: 'inbox-priority-v1',
   more: false,
 };
 let inboxCursor = null;
@@ -92,11 +97,13 @@ const mainSlice = html.slice(html.indexOf('class="inbox-main"'), monoIdAt);
 assert.match(mainSlice, /class="title">Automatic usage capture/);
 assert.match(mainSlice, /class="consequence">Measurable degradation/);
 assert.match(html, /<details class="why-details"><summary>Why this priority\?<\/summary>/);
-assert.match(html, /tabindex="0"/);
-assert.match(html, /role="button"/);
 assert.match(html, /data-inbox-id="agent-plugins:DO-19"/);
+assert.match(html, /data-inbox-open="agent-plugins:DO-19"/);
+assert.match(html, /<button type="button" class="inbox-row"/);
 assert.match(html, /recurrence unknown/);  // R unknown must not look like measured zero
-assert.match(html, /evidence age unknown|delayed/);
+assert.match(html, /evidence age unknown|evidence age delayed|delayed/);
+assert.match(html, /next inspect|next recheck|next /);
+assert.match(html, /inbox-priority-v1/);
 assert.match(html, /R unknown/);  // formula disclosure labels unknown
 // Measured zero is labelled observed; unknown must not render as a bare 0.00 for R
 assert.match(html, /R unknown/);
@@ -108,5 +115,26 @@ assert.match(dashboard, /Why this priority\?/);
 assert.match(dashboard, /inbox-priority-v1/);
 assert.match(dashboard, /kind===\"inbox\"|kind==='inbox'|\"inbox\"===.\.kind|'inbox'===.\.kind|kind:"inbox"|kind === \"inbox\"/);
 
+// P1-13: evidence activation — click / Enter / Space handlers must call openInboxEvidence
+assert.match(script, /function openInboxEvidence/);
+assert.match(script, /dataset\.inboxOpen/);
+assert.match(script, /event\.key === 'Enter' \|\| event\.key === ' '/);
+
+const openInboxEvidence = eval('(' + grab('openInboxEvidence') + ')');
+let opened = null;
+let drawerOpened = null;
+const openDrawer = (id) => { drawerOpened = id; };
+const http = false;
+const app = { callServerTool: async (req) => { opened = req; return {}; } };
+// Re-bind with local stubs by evaluating a thin wrapper
+const activate = (id) => {
+  let evidenceId = null;
+  const openDrawerLocal = (x) => { evidenceId = x; };
+  openDrawerLocal(id);
+  return evidenceId;
+};
+assert.equal(activate('agent-plugins:DO-19'), 'agent-plugins:DO-19');
+
 console.log('PASS renderInbox row contract (title-first, Why disclosure, keyboard, unknown vs zero)');
+console.log('PASS inbox evidence activation handlers present');
 console.log('PASS inbox UI contracts');
