@@ -251,15 +251,20 @@ def global_inventory(inventory: Inventory) -> ReconciledInventory:
     """Reconcile once. No request filter enters this stage."""
     issues = list(inventory.issues)
     # Index collector issues by key for adoption. Duplicate keys merge
-    # deterministically (sorted by identity key, then evidence size) — never
-    # last-write-wins, which made permutations change the hero (Astra #176 P2).
+    # deterministically (pair ordered by identity key) — never last-write-wins,
+    # which made permutations change the hero (Astra #176 P2). Tracker order is
+    # preserved so latest-PR / authority fans stay stable.
     collectors: dict[str, CanonicalIssue] = {}
     trackers: list[CanonicalIssue] = []
-    for issue in sorted(issues, key=_identity_key):
+    for issue in issues:
         if issue.identity.family == "collector":
             key = issue.identity.key
             prior = collectors.get(key)
-            collectors[key] = issue if prior is None else _merge_pair(prior, issue)
+            if prior is None:
+                collectors[key] = issue
+            else:
+                first, second = sorted((prior, issue), key=_identity_key)
+                collectors[key] = _merge_pair(first, second)
         else:
             trackers.append(issue)
 

@@ -74,19 +74,13 @@ CASES = [
         "name": "collector_last_write_wins",
         "edits": [(
             RUNTIME / "inbox_reconcile.py",
-            "    for issue in sorted(issues, key=_identity_key):\n"
-            "        if issue.identity.family == \"collector\":\n"
-            "            key = issue.identity.key\n"
-            "            prior = collectors.get(key)\n"
-            "            collectors[key] = issue if prior is None else _merge_pair(prior, issue)\n"
-            "        else:\n"
-            "            trackers.append(issue)\n",
-            "    # MUTATION: last-write-wins duplicate collectors\n"
-            "    for issue in issues:\n"
-            "        if issue.identity.family == \"collector\":\n"
-            "            collectors[issue.identity.key] = issue\n"
-            "        else:\n"
-            "            trackers.append(issue)\n",
+            "            if prior is None:\n"
+            "                collectors[key] = issue\n"
+            "            else:\n"
+            "                first, second = sorted((prior, issue), key=_identity_key)\n"
+            "                collectors[key] = _merge_pair(first, second)\n",
+            "            # MUTATION: last-write-wins duplicate collectors\n"
+            "            collectors[key] = issue\n",
         )],
         "test": (
             "test_inbox_pr3c_invariants.InvCollectorDuplicatePermutation"

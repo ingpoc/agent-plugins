@@ -611,19 +611,21 @@ def _issue_authority_key(issue):
 
 
 def _dedupe_latest_pr(issues):
-    """Keep first-seen row per issue id — never re-pick authority by chronology.
+    """Keep one row per issue id using write chronology (no numeric-PR primary).
 
-    Ingest already persisted the authoritative revision. Re-ranking here reversed
-    winners (F3 residue / Astra deletes). Legacy callers still get one row per id.
+    Legacy issues API only (timeframe / carry). Inbox authority stays in ingest —
+    do not call this to re-pick inbox winners (F3 residue / Astra deletes).
     """
     chosen = {}
     order = []
     for issue in issues:
         identifier = issue.get("id")
-        if identifier in chosen:
-            continue
-        chosen[identifier] = issue
-        order.append(identifier)
+        previous = chosen.get(identifier)
+        if previous is None:
+            chosen[identifier] = issue
+            order.append(identifier)
+        elif _issue_authority_key(issue) > _issue_authority_key(previous):
+            chosen[identifier] = issue
     return [chosen[identifier] for identifier in order if identifier in chosen]
 
 
