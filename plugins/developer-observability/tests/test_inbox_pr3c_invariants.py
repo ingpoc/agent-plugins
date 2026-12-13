@@ -28,6 +28,7 @@ from backend.inbox_public import (
     validate_inbox_snapshot,
     wire_snapshot,
 )
+from backend.inbox_ranking import RANKING_VERSION
 
 HERE = Path(__file__).resolve().parent
 CORPUS = HERE / "inbox_corpus" / "fixtures"
@@ -473,6 +474,55 @@ class InvCorpusMiniDistribution(unittest.TestCase):
         self.assertEqual(str_refs, 491)
         self.assertEqual(null_refs, 612)
         self.assertEqual(absent, 0)
+
+
+class InvRankingVersionV2(unittest.TestCase):
+    def test_wire_carries_priority_v2_and_score_primary_order(self):
+        """Blast-radius with 3b: property pages use inbox-priority-v2 score-primary."""
+        self.assertEqual(RANKING_VERSION, "inbox-priority-v2")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_tracker(
+                root, "agent-plugins", "3",
+                findings=[
+                    {
+                        "id": "ACT-HI",
+                        "status": "blocked",
+                        "event_timeline": [{
+                            "event_id": "e1", "outcome": "failure",
+                            "event_at": "2026-12-13T01:00:00Z",
+                            "safe_evidence": {"run_ref": "r1"},
+                        }],
+                    },
+                    {
+                        "id": "REC-LO",
+                        "status": "verified_fixed",
+                        "verification_evidence": [],
+                    },
+                ],
+                written="2026-12-13T00:00:00Z",
+            )
+            (root / "config.json").write_text(json.dumps({
+                "projects": {"agent-plugins": {"owners": ["agent-plugins"]}},
+            }))
+            page = unified_issues.build_inbox(
+                state_dir=root, config_path=root / "config.json",
+                now=NOW, limit=8, format="full", project="agent-plugins",
+            )
+            snap = validate_inbox_snapshot(wire_snapshot(page))
+            self.assertEqual(snap.ranking_version, "inbox-priority-v2")
+            ranked = page["_ranked"]
+            self.assertGreaterEqual(len(ranked), 2)
+            # Score-primary: higher score precedes lower even when latter is needs_recheck.
+            for earlier, later in zip(ranked, ranked[1:]):
+                if earlier.score != later.score:
+                    self.assertGreaterEqual(earlier.score, later.score)
+            act = next(r for r in ranked if r.issue.identity.key == "ACT-HI")
+            rec = next(r for r in ranked if r.issue.identity.key == "REC-LO")
+            self.assertGreaterEqual(act.score, rec.score)
+            self.assertFalse(act.needs_recheck)
+            self.assertTrue(rec.needs_recheck)
+            self.assertLess(ranked.index(act), ranked.index(rec))
 
 
 class InvGlobalSnapshotKeepsProjectInspect(unittest.TestCase):
