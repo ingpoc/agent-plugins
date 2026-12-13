@@ -27,8 +27,9 @@ class AppsExtension(Extension):
         return {'mimeTypes': ['text/html;profile=mcp-app']}
 
 
-server = MCPServer('developer-observability', extensions=[AppsExtension()], version='0.1.48', instructions=(
-    'Prefer compact, high-signal reads: diagnose for triage, tasks → one task → one needed step, '
+server = MCPServer('developer-observability', extensions=[AppsExtension()], version='0.1.49', instructions=(
+    'Prefer compact, high-signal reads: observability_inbox for the global ranked Inbox, '
+    'diagnose for triage, tasks → one task → one needed step, '
     'and PR issues → one selected issue or evidence facet. '
     'Expand only for a named gap; do not relay full payloads or raw logs. '
     'If findings are missing or stale, call observability_collect once, then repeat diagnosis. '
@@ -135,6 +136,57 @@ def observability_sessions(project_id: str, session_ref: str | None = None,
                            include_coverage: bool = False) -> CallToolResult:
     """List or inspect session timelines. Version-scoped requests require version and attribution from observability_version_scopes; pass the same scope for every page."""
     return invoke('sessions', project_id, session_ref, include_diagnostics, cursor, limit, summary_only, run_ref, version, attribution, include_coverage)
+
+
+@server.tool(annotations=READ)
+@track
+def observability_inbox(project: str = 'all', limit: int = 8, compact: bool = True) -> CallToolResult:
+    """Global read-only Inbox merging BCL tracker issues and collector findings, ranked by inbox-priority-v1. Default compact JSON stays under 3 KB. Automatic findings stay in triage and do not enter BCL. Does not write trackers or findings.json."""
+    from backend import unified_issues
+    try:
+        payload = unified_issues.build_inbox(project=project or 'all')
+        if compact:
+            packed = unified_issues.compact_inbox(payload, limit=max(1, min(int(limit or 8), 20)))
+            structured = packed['structured']
+            text = packed['text']
+            return CallToolResult(
+                content=[TextContent(type='text', text=text)],
+                structuredContent=structured,
+            )
+        # Full payload for UI; still omit heavy exclusion detail beyond counts when huge
+        slim = {
+            'snapshot_id': payload.get('snapshot_id'),
+            'scope': payload.get('scope'),
+            'coverage': payload.get('coverage'),
+            'accounting': payload.get('accounting'),
+            'counts': payload.get('counts'),
+            'ranking_version': payload.get('ranking_version'),
+            'issues': [
+                {
+                    'issue_id': r.get('issue_id'),
+                    'title': r.get('title'),
+                    'project_id': r.get('project_id'),
+                    'score': r.get('score'),
+                    'band': r.get('band'),
+                    'why': r.get('why'),
+                    'triage_state': r.get('triage_state'),
+                    'workflow_state': r.get('workflow_state'),
+                    'freshness': r.get('freshness'),
+                    'source_family': r.get('source_family'),
+                    'score_components': r.get('score_components'),
+                }
+                for r in (payload.get('issues') or [])
+            ],
+        }
+        return CallToolResult(
+            content=[TextContent(type='text', text=json.dumps({'snapshot_id': slim['snapshot_id'], 'rows': slim['counts']['rows']}))],
+            structuredContent=slim,
+        )
+    except Exception as error:
+        code = str(error).split(':', 1)[0]
+        payload = {'error': code, 'next_step': 'Check findings.json and BCL trackers; Inbox is read-only.'}
+        return CallToolResult(isError=True, content=[TextContent(type='text', text=json.dumps(payload))],
+                              structuredContent=payload)
 
 
 @server.tool(annotations=READ)

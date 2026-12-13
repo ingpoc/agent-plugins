@@ -1,3 +1,7 @@
+## 0.1.49
+
+- Phase-1 unified read-only Inbox: merges BCL `/api/issues` with collector `findings.json`, ranks with `inbox-priority-v1`, exposes MCP `observability_inbox` and HTTP `GET /api/inbox`, and lands the dashboard on a global Inbox with stale-source warnings and score breakdowns. Automatic findings stay in triage and do not enter BCL. Compact agent JSON stays under 3 KB.
+
 # Changelog
 
 ## 0.1.48

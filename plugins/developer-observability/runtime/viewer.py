@@ -20,6 +20,7 @@ ALLOWED_TOOLS = {
     "observability_dashboard",
     "observability_projects",
     "observability_issues",
+    "observability_inbox",
     "observability_hotfix",
     "observability_inspect_issue",
     "observability_version_scopes",
@@ -164,6 +165,49 @@ def issues_payload(query):
                         issue_id=value('issue'), include=value('include'))
 
 
+def inbox_payload(query):
+    """Global read-only Inbox (BCL + findings), same ranking as observability_inbox."""
+    if str(ROOT / 'runtime') not in __import__('sys').path:
+        __import__('sys').path.insert(0, str(ROOT / 'runtime'))
+    from backend import unified_issues
+    value = lambda key, default=None: query.get(key, [default])[0]
+    project = value('project', 'all') or 'all'
+    compact = str(value('compact', '0')).lower() in {'1', 'true', 'yes'}
+    limit = value('limit', '40')
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        limit = 40
+    payload = unified_issues.build_inbox(project=project)
+    if compact:
+        packed = unified_issues.compact_inbox(payload, limit=max(1, min(limit, 20)))
+        return packed['structured']
+    return {
+        'snapshot_id': payload.get('snapshot_id'),
+        'scope': payload.get('scope'),
+        'coverage': payload.get('coverage'),
+        'accounting': payload.get('accounting'),
+        'counts': payload.get('counts'),
+        'ranking_version': payload.get('ranking_version'),
+        'issues': [
+            {
+                'issue_id': r.get('issue_id'),
+                'title': r.get('title'),
+                'project_id': r.get('project_id'),
+                'score': r.get('score'),
+                'band': r.get('band'),
+                'why': r.get('why'),
+                'triage_state': r.get('triage_state'),
+                'workflow_state': r.get('workflow_state'),
+                'freshness': r.get('freshness'),
+                'source_family': r.get('source_family'),
+                'score_components': r.get('score_components'),
+            }
+            for r in (payload.get('issues') or [])[: max(1, min(limit, 200))]
+        ],
+    }
+
+
 def tool_payload(name, arguments):
     if str(ROOT / 'runtime') not in __import__('sys').path:
         __import__('sys').path.insert(0, str(ROOT / 'runtime'))
@@ -258,6 +302,16 @@ class ViewerHandler(BaseHTTPRequestHandler):
             except (ValueError, OSError) as error:
                 code = str(error).split(":", 1)[0]
                 status = 400 if str(code).startswith("invalid_") else 500
+                self._send(json.dumps({"error": code}), "application/json; charset=utf-8", status)
+            return
+        if path == "/api/inbox":
+            query = parse_qs(request.query, keep_blank_values=False)
+            try:
+                payload = inbox_payload(query)
+                self._send(json.dumps(payload), "application/json; charset=utf-8")
+            except (ValueError, OSError) as error:
+                code = str(error).split(':', 1)[0]
+                status = 400 if str(code).startswith('invalid_') else 500
                 self._send(json.dumps({"error": code}), "application/json; charset=utf-8", status)
             return
         if path == "/api/issues" or path.startswith("/api/issues/"):

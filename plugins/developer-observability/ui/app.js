@@ -17,10 +17,17 @@ const PRESETS = ['Now', 'Last test run', '1 h', '6 h', '24 h', '7 d', 'This PR']
 const PRESET_FROM = {'1 h': 'now-1h', '6 h': 'now-6h', '24 h': 'now-24h', '7 d': 'now-7d'};
 
 let data = {issues: [], rounds: [], runs: [], lists: {projects: [], prs: []}};
+let inboxData = {issues: [], coverage: {}, counts: {}, accounting: {}};
 let project = 'agent-plugins', pr = 'current', round = null, scope = 'now';
 let from = null, to = null, run = null, openGroup = null, showAll = false, drawer = null;
 let keyOn = false, jobsOn = false, cycAll = false, statsOn = false;
 let timeLabel = 'Now', generation = 0, lastFocus = null, openerSelector = null, dragging = null;
+let viewMode = 'inbox';
+let inboxProject = 'all';
+try {
+  const remembered = localStorage.getItem('devobs-inbox-project');
+  if (remembered) inboxProject = remembered;
+} catch {}
 
 function prUnset(value) {
   return !value || value === 'current';
@@ -154,6 +161,8 @@ function applyCascade(change) {
 
 function urlState() {
   const q = new URL(location.href).searchParams;
+  if (q.has('view')) viewMode = q.get('view') === 'issues' ? 'issues' : 'inbox';
+  if (q.has('inbox_project')) inboxProject = q.get('inbox_project') || 'all';
   if (q.has('project')) project = q.get('project');
   if (q.has('pr')) pr = q.get('pr').replace(/^#/, '');
   if (q.has('round')) {
@@ -182,9 +191,11 @@ function urlState() {
 
 function updateUrl() {
   const u = new URL(location.href);
-  for (const key of ['project', 'pr', 'round', 'scope', 'from', 'to', 'run', 'group', 'drawer', 'key', 'jobs', 'cycles', 'stats']) {
+  for (const key of ['project', 'pr', 'round', 'scope', 'from', 'to', 'run', 'group', 'drawer', 'key', 'jobs', 'cycles', 'stats', 'view', 'inbox_project']) {
     u.searchParams.delete(key);
   }
+  u.searchParams.set('view', viewMode);
+  if (viewMode === 'inbox') u.searchParams.set('inbox_project', inboxProject || 'all');
   if (project) u.searchParams.set('project', project);
   if (pr) u.searchParams.set('pr', pr);
   if (run) {
@@ -219,7 +230,32 @@ function issuesQuery() {
   return q;
 }
 
+async function loadInbox() {
+  const request = ++generation;
+  try {
+    $('error').hidden = true;
+    const q = new URLSearchParams({project: inboxProject || 'all', limit: '80'});
+    const result = http
+      ? await (await fetch(`/api/inbox?${q}`)).json()
+      : await tool('observability_inbox', {project: inboxProject || 'all', limit: 40, compact: false});
+    if (request !== generation) return;
+    if (result.error) throw Error(result.error);
+    inboxData = result;
+    const ids = [...new Set((result.issues || []).map(r => r.project_id).filter(Boolean))];
+    if (!data.lists) data.lists = {projects: [], prs: []};
+    if (!(data.lists.projects || []).length) {
+      data.lists.projects = ids.map(id => ({id, label: id}));
+    }
+    render();
+  } catch (e) {
+    if (request !== generation) return;
+    $('error').hidden = false;
+    $('error').textContent = `Unable to load Inbox · ${e.message}`;
+  }
+}
+
 async function load() {
+  if (viewMode === 'inbox') return loadInbox();
   const request=++generation;
   try {
     $('error').hidden = true;
@@ -245,6 +281,20 @@ async function load() {
     $('error').hidden = false;
     $('error').textContent = `Unable to load issues · ${e.message}`;
   }
+}
+
+function setViewMode(mode) {
+  viewMode = mode === 'issues' ? 'issues' : 'inbox';
+  document.body.classList.toggle('inbox-mode', viewMode === 'inbox');
+  $('view-inbox')?.setAttribute('aria-pressed', String(viewMode === 'inbox'));
+  $('view-issues')?.setAttribute('aria-pressed', String(viewMode === 'issues'));
+  updateUrl();
+  load();
+}
+
+function rememberInboxProject(id) {
+  inboxProject = id || 'all';
+  try { localStorage.setItem('devobs-inbox-project', inboxProject); } catch {}
 }
 
 function runLabel(row, fallback = 'run time not recorded') {
@@ -387,12 +437,44 @@ function breadcrumbRound(selectedRound, selectedRun, runRecord, windowView) {
 }
 
 function scopeBar() {
+  document.body.classList.toggle('inbox-mode', viewMode === 'inbox');
+  $('view-inbox')?.setAttribute('aria-pressed', String(viewMode === 'inbox'));
+  $('view-issues')?.setAttribute('aria-pressed', String(viewMode === 'issues'));
+  if (viewMode === 'inbox') {
+    const label = inboxProject === 'all'
+      ? 'All projects'
+      : ((data.lists?.projects || []).find(row => row.id === inboxProject)?.label || inboxProject);
+    $('project-label').textContent = label;
+    return;
+  }
   $('project-label').textContent = (data.lists?.projects || []).find(row => row.id === project)?.label || 'Agent Plugins';
   const row = currentPrRow();
   $('pr-label').textContent = row ? `#${row.pr}` : (pr && pr !== 'current' ? `#${pr}` : '');
   const shown = breadcrumbRound(round, run, data.run, Boolean((from && to) || scope === 'window'));
   $('round-label').textContent = shown != null ? `R${shown}` : 'R—';
   $('time-label').textContent = timeLabel;
+}
+
+function renderInbox() {
+  const rows = inboxData.issues || [];
+  const warn = inboxData.coverage?.warning;
+  const counts = inboxData.counts || {};
+  let h = `<div class="headline">Inbox · ${counts.rows ?? rows.length} ranked · ${counts.active_incidents ?? 0} active · ${counts.needs_recheck ?? 0} need recheck</div>`;
+  if (warn) h += `<div class="inbox-warn" role="status">${esc(warn)}</div>`;
+  const active = rows.filter(r => r.triage_state !== 'needs_recheck');
+  const recheck = rows.filter(r => r.triage_state === 'needs_recheck');
+  const block = (list, title) => {
+    if (!list.length) return '';
+    return `<h2 class="section-title">${title} · ${list.length}</h2>` + list.map(r => {
+      const c = r.score_components || {};
+      const why = r.why || `I=${c.I} R=${c.R} G=${c.G} A=${c.A} B=${c.B} F=${c.F}`;
+      return `<div class="inbox-row"><div class="score">${esc(r.score)}<div class="inbox-band">${esc(r.band || '')}</div></div><div><div class="mono">${esc(r.issue_id)}</div><div class="title">${esc(r.title)}</div></div><div class="meta">${esc(r.project_id || '')} · ${esc(r.source_family || '')}</div><div class="why" title="Why this priority?">${esc(why)}</div></div>`;
+    }).join('');
+  };
+  h += block(active, 'Active');
+  h += block(recheck, 'Needs recheck');
+  if (!rows.length) h += '<div class="empty">Inbox is empty for this scope</div>';
+  return h;
 }
 
 function isWindow() {
@@ -691,7 +773,12 @@ function recentRuns() {
 }
 
 function setupPopovers() {
-  const projects = data.lists?.projects || [{id: project, label: 'Agent Plugins'}];
+  const projects = data.lists?.projects || [{id: 'agent-plugins', label: 'Agent Plugins'}];
+  if (viewMode === 'inbox') {
+    const choices = [{id: 'all', label: 'All projects'}, ...projects];
+    $('project-choices').innerHTML = choices.map(row => `<button class="chip" data-inbox-project="${esc(row.id)}" aria-current="${row.id === inboxProject}">${esc(row.label)}</button>`).join('');
+    return;
+  }
   $('project-choices').innerHTML = projects.map(row => `<button class="chip" data-project="${esc(row.id)}" aria-current="${row.id === project}">${esc(row.label)}</button>`).join('');
   $('pr-choices').innerHTML = currentPrs().map(row => {
     const detail = row.status === 'merged' ? 'merged' : `${row.open ?? 0} open`;
@@ -864,10 +951,10 @@ function closeDrawer() {
 
 function render() {
   scopeBar();
-  $('content').innerHTML = renderNow();
-  $('layer').innerHTML = drawer ? drawerHTML() : '';
+  $('content').innerHTML = viewMode === 'inbox' ? renderInbox() : renderNow();
+  $('layer').innerHTML = viewMode === 'issues' && drawer ? drawerHTML() : '';
   setupPopovers();
-  bindHist();
+  if (viewMode === 'issues') bindHist();
 }
 
 function scale(delta) {
@@ -891,12 +978,21 @@ document.addEventListener('click', event => {
     if (!event.target.closest('.popover')) closePops();
     return;
   }
+  if (b.id === 'view-inbox') { setViewMode('inbox'); return; }
+  if (b.id === 'view-issues') { setViewMode('issues'); return; }
   if (b.id === 'time') { toggle('time-pop'); return; }
   if (b.id === 'round') { toggle('round-pop'); return; }
   if (b.id === 'pr') { toggle('pr-pop'); return; }
   if (b.id === 'project') { toggle('project-pop'); return; }
   if (b.id === 'smaller') { scale(-0.0625); return; }
   if (b.id === 'larger') { scale(0.0625); return; }
+  if (b.dataset.inboxProject) {
+    rememberInboxProject(b.dataset.inboxProject);
+    closePops();
+    updateUrl();
+    loadInbox();
+    return;
+  }
   if (b.dataset.project) {
     applyCascade({project: b.dataset.project});
     run = from = to = null;
@@ -1012,11 +1108,14 @@ function init() {
     if (stored) document.documentElement.style.setProperty('--scale', stored);
   } catch {}
   urlState();
+  document.body.classList.toggle('inbox-mode', viewMode === 'inbox');
   $('time-label').textContent = timeLabel;
   if (http) load();
   else {
     app.ontoolresult = result => {
-      data = result.structuredContent ?? JSON.parse(result.content?.find(x => x.type === 'text')?.text ?? '{}');
+      const payload = result.structuredContent ?? JSON.parse(result.content?.find(x => x.type === 'text')?.text ?? '{}');
+      if (viewMode === 'inbox') inboxData = payload;
+      else data = payload;
       render();
     };
     app.connect().then(() => load()).catch(e => {

@@ -145,15 +145,26 @@ main{max-width:880px;margin:0 auto;padding:0 32px 72px}
 .stats{padding-left:4px}.stg{grid-template-columns:1fr 1fr 1fr}.stg .hd:first-child{display:none}.stg .sc{grid-column:1/-1;font-weight:500;padding-bottom:0}.stg .sc+span,.stg .sc+span+span,.stg .sc+span+span+span{border-top:0;padding-top:2px}
 .tt{gap:20px}
 }
+body.inbox-mode .inbox-hide{display:none}
+.seg[aria-pressed=true]{background:var(--ink);color:#fff;border-color:var(--ink)}
+.inbox-warn{margin:8px 22px 0;padding:10px 14px;border:1px solid var(--line);color:var(--mute);font-size:1rem}
+.inbox-row{display:grid;grid-template-columns:56px 1fr auto;gap:10px 14px;padding:12px 22px;border-bottom:1px solid var(--line);align-items:start}
+.inbox-row .score{font-variant-numeric:tabular-nums;font-weight:600;font-size:1.125rem}
+.inbox-row .why{color:var(--mute);font-size:1rem;grid-column:2/-1}
+.inbox-row .meta{color:var(--faint);font-size:1rem;white-space:nowrap}
+.inbox-band{display:inline-block;min-width:4.5rem;font-size:1rem;color:var(--mute)}
 </style></head>
 <body><!--DEVOBS_VIEWER-->
 <nav class="scope"><div class="wrap">
-<button class="seg" id="project" aria-expanded="false" aria-haspopup="listbox" aria-controls="project-pop"><span id="project-label">Agent Plugins</span></button>
+<button class="seg" id="view-inbox" aria-pressed="true">Inbox</button>
+<button class="seg" id="view-issues" aria-pressed="false">Issues</button>
 <span class="sep">›</span>
-<button class="seg" id="pr" aria-expanded="false" aria-haspopup="listbox" aria-controls="pr-pop"><span id="pr-label">#121</span></button>
-<span class="sep">›</span>
-<button class="seg" id="round" aria-expanded="false" aria-haspopup="listbox" aria-controls="round-pop"><span id="round-label">R2</span></button>
-<button class="seg" id="time" aria-expanded="false" aria-haspopup="dialog" aria-controls="time-pop">🕒 <span id="time-label">Now</span></button>
+<button class="seg" id="project" aria-expanded="false" aria-haspopup="listbox" aria-controls="project-pop"><span id="project-label">All projects</span></button>
+<span class="sep inbox-hide">›</span>
+<button class="seg inbox-hide" id="pr" aria-expanded="false" aria-haspopup="listbox" aria-controls="pr-pop"><span id="pr-label">#121</span></button>
+<span class="sep inbox-hide">›</span>
+<button class="seg inbox-hide" id="round" aria-expanded="false" aria-haspopup="listbox" aria-controls="round-pop"><span id="round-label">R2</span></button>
+<button class="seg inbox-hide" id="time" aria-expanded="false" aria-haspopup="dialog" aria-controls="time-pop">🕒 <span id="time-label">Now</span></button>
 <span class="sp"></span>
 <div class="ts"><button id="smaller" aria-label="Decrease text size" title="Decrease text size">A−</button><button id="larger" aria-label="Increase text size" title="Increase text size">A+</button></div>
 </div></nav>

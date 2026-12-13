@@ -44,7 +44,13 @@ it never writes another producer's file.
    `text/html;profile=mcp-app`). Hosts without Apps still receive structured
    tools. A plugin listing does not prove host rendering; test it separately.
    The loopback viewer also serves GET `/api/health`, `/api/projects`,
-   `/api/tasks`, `/api/issues`, and `/api/usage`. Health ok is not freshness.
+   `/api/tasks`, `/api/issues`, `/api/inbox`, and `/api/usage`. Health ok is not freshness.
+   Inbox (`observability_inbox` / `/api/inbox`) is the global read-only merge of BCL
+   tracker issues and collector findings. Findings often have `project=null`; the
+   backend derives `project_id` from `source`, then `workflow_id`, then `owner_ref`
+   (see `runtime/backend/unified_issues.py`). Ranking uses one formula
+   (`inbox-priority-v1`) for MCP and HTTP. Stale-source warnings use each source's
+   real data time, not request `snapshot_at`.
 
 Build UI only after edits: `npm ci --ignore-scripts && npm run build`.
 The prebuilt self-contained `ui/dashboard.html` ships; runtime needs no Node or
