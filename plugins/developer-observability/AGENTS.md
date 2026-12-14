@@ -22,6 +22,9 @@ it never writes another producer's file.
    the first install, or edit the config by hand. `OBSERVABILITY_CONFIG` selects
    another config. No secrets belong in it. Known producer paths (the Kindle
    snapshot runtime, the Mac Decider skill) are detected when present.
+   To add a project log to an existing config, run
+   `bin/developer-observability register-log PROJECT /absolute/path/events.jsonl`.
+   Use a stable local file outside protected macOS folders. The command does not start the app or a new collector; check the project source in Coverage after the next run. Log enrollment does not continuously probe HTTP health.
 3. Project discovery names projects from each finding's reported project label,
    else its `owner:` ref; configured IDs win. Unassigned findings are counted,
    not guessed. Default coverage includes brandgpt, hisab-pune, and

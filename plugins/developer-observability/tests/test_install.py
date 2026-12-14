@@ -90,6 +90,38 @@ class InstallTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 configure.parse_project(bad)
 
+    def test_register_log_extends_config_once_and_preserves_owner_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            cfg = home / 'collector.json'
+            meta = {'label': 'Example App', 'owners': ['owner:sample'], 'labels': ['alias']}
+            self.assertTrue(configure.write_config(cfg, {'projects': {'sample': meta}, 'other': 5,
+                                                         'collector': {'known_sources': False}}))
+            src = home / 'app logs' / 'new.jsonl'
+            cmd = [str(ROOT / 'bin' / 'developer-observability'), 'register-log', 'sample', str(src),
+                   '--config', str(cfg)]
+            env = {**os.environ, 'HOME': str(home), 'OBSERVABILITY_PYTHON': sys.executable}
+            one = subprocess.run(cmd, env=env, capture_output=True, text=True)
+            self.assertEqual(one.returncode, 0, one.stderr)
+            self.assertIn('Registered JSONL log', one.stdout)
+            before = cfg.read_bytes()
+            data = json.loads(before)
+            self.assertEqual(data['projects']['sample'], meta)
+            self.assertEqual(data['other'], 5)
+            self.assertEqual(data['collector'], {'known_sources': False, 'sources': [
+                {'type': 'jsonl', 'project': 'sample', 'path': '~/app logs/new.jsonl'},
+            ]})
+            self.assertEqual(stat.S_IMODE(cfg.stat().st_mode), 0o600)
+            two = subprocess.run(cmd, env=env, capture_output=True, text=True)
+            self.assertEqual(two.returncode, 0, two.stderr)
+            self.assertIn('Already registered', two.stdout)
+            for bad_project, bad_path in [('other', src), ('Bad Project', src), ('sample', Path('relative.jsonl')),
+                                          ('sample', home)]:
+                run = subprocess.run([*cmd[:2], bad_project, str(bad_path), *cmd[4:]], env=env,
+                                     capture_output=True, text=True)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertEqual(cfg.read_bytes(), before)
+
 
 if __name__ == '__main__':
     unittest.main()
