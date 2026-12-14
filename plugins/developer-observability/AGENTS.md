@@ -12,7 +12,7 @@ it never writes another producer's file.
    folder. It installs pinned requirements in
    `~/.local/share/developer-observability/runtime` without changing global
    Python, writes a default `~/.config/developer-observability/config.json`
-   only if none exists, and installs a hourly no-LLM collect LaunchAgent
+   only if none exists, and installs a twice-hourly no-LLM collect LaunchAgent
    (`com.ingpoc.developer-observability.collect`). Scheduled runs scan background-safe application sources without pruning. Project checkout and storage scans run in the foreground and are marked deferred otherwise. It never overwrites a
    config. `OBSERVABILITY_PYTHON` may select another interpreter with the
    same dependencies; the launcher fails loud when the runtime is absent.
