@@ -53,6 +53,7 @@ const sid=id=>id?id.slice(0,8):"–";
 const OKIND={helped:"helped",unmarked:"neutral",not_helped:"not_helped",misled:"misled"};
 function usefulText(x){ const u=x.useful; return u&&u.n?"helped "+u.helped+"/"+u.n:""; }
 let DECISIONS=[], EVENTS=[], RAW=[], AGENTS=[], STATS=null, ENTS=[], LOADED=false;
+let decisionPage=null, activityPage=null, activityState="loading";
 const byId={};
 const WEEKS=8, wkStart=i=>NOW-(WEEKS-i)*7*DAY;
 function projText(x){ return x.project?"project "+x.project:(x.scope==="fleet"?"fleet · every project":x.scope); }
@@ -144,6 +145,7 @@ function highlight(text,q){
 function fillSelects(){
   const ent=$("#f-entity"); ent.replaceChildren(h("option",{value:"",text:"Any entity"})); ENTS.forEach(e=>ent.append(h("option",{value:e,text:e})));
   const bot=$("#f-bot"); bot.replaceChildren(h("option",{value:"",text:"Any agent"})); AGENTS.forEach(a=>bot.append(h("option",{value:a,text:a})));
+  ent.value=st.entity; bot.value=st.bot;
 }
 function applyFilters(){
   const terms=st.q.toLowerCase().split(/\s+/).filter(Boolean);
@@ -155,13 +157,14 @@ function applyFilters(){
     if(st.bot&&!x.agents.has(st.bot)) return false;
     if(from&&x.t<from) return false; if(to&&x.t>to) return false;
     if(st.status&&x.status!==st.status) return false;
-    if(st.outcome){ const m=x.mix; if(st.outcome==="none"?x.nOut>0:st.outcome==="failed"?(m.misled+m.not_helped)===0:m[st.outcome]===0) return false; }
+    if(activityPage&&st.outcome){ const m=x.mix; if(st.outcome==="none"?x.nOut>0:st.outcome==="failed"?(m.misled+m.not_helped)===0:m[st.outcome]===0) return false; }
     if(terms.length&&st.qIds&&!st.qIds.has(x.id)) return false; /* server search: find's own BM25 + relevance floor */
     return true;
   });
   const by={rank:(a,b)=>(a.type===b.type?0:a.type==="user_decision"?-1:1)||(a.status===b.status?0:a.status==="active"?-1:1)||b.t-a.t,
     recent:(a,b)=>b.t-a.t, search:(a,b)=>st.qRank.get(a.id)-st.qRank.get(b.id), helpful:(a,b)=>(b.helpful??-1)-(a.helpful??-1)||b.nOut-a.nOut, used:(a,b)=>b.lookups-a.lookups};
-  filtered.sort(by[st.q&&st.qRank&&st.sort==="rank"?"search":st.sort]);
+  const sort=!activityPage&&["helpful","used"].includes(st.sort)?"rank":st.sort;
+  filtered.sort(by[st.q&&st.qRank&&sort==="rank"?"search":sort]);
   const nf=["type","entity","bot","date","outcome","status"].filter(k=>st[k]).length;
   $("#fcount").textContent=nf?"("+nf+")":"";
   $("#clearBtn").hidden=!(nf||st.q);
@@ -181,7 +184,7 @@ function renderList(){
       onclick:()=>{select(x.id,{reset:true}); openDetail();}},
       rankMark(x),
       h("span",{class:"dtext"},highlight(x.d,st.q)),
-      h("span",{class:"cit",title:x.marked?`${x.mix.helped} of ${x.marked} marked outcomes helped`:"No helpful marks yet"},citator(x),h("span",{text:x.marked?pct(x.helpful):"n/a"})),
+      h("span",{class:"cit",title:!activityPage?"Activity not loaded":x.marked?`${x.mix.helped} of ${x.marked} marked outcomes helped`:"No helpful marks yet"},citator(x),h("span",{text:!activityPage?"–":x.marked?pct(x.helpful):"n/a"})),
       h("span",{class:"why"},h("i",{text:"why"}),highlight(x.why,st.q)),
       h("span",{class:"meta"},h("span",{class:"id",text:x.sid}),h("span",{class:"proj",text:projText(x)}),h("span",{class:"lk"+(x.last&&x.last.match===false?" miss":""),text:lookupText(x)}),x.entity?h("span",{text:x.entity}):null,h("span",{text:dayStr(x.t)}),h("span",{text:x.conf!=null?"conf "+x.conf.toFixed(2)+" n"+x.nConf:"no outcomes yet"}),usefulText(x)?h("span",{class:"badge ok",text:usefulText(x)}):null,...badges));
     ul.append(h("li",null,b));
@@ -310,7 +313,7 @@ function renderDetail(){
       x.crit?h("dt",{text:"Criticality"}):null, x.crit?h("dd",{class:"mono",text:x.crit+" of 5"}):null,
       h("dt",{text:"Usefulness"}),h("dd",{text:usefulText(x)||"no explicit vote"}),
       h("dt",{text:"Confidence"}),h("dd",null,conf),
-      h("dt",{text:"Helpfulness"}),h("dd",null,x.marked?h("span",{class:"mono",text:pct(x.helpful)+"  ("+x.mix.helped+" of "+x.marked+" marked helped)"}):none("no helpful marks yet")))));
+      h("dt",{text:"Helpfulness"}),h("dd",null,!activityPage?none("activity not loaded"):x.marked?h("span",{class:"mono",text:pct(x.helpful)+"  ("+x.mix.helped+" of "+x.marked+" marked helped)"}):none("no helpful marks yet")))));
   const gbox=h("div",{class:"gbox"});
   const plist=h("ul",{class:"plist"});
   x.prec.forEach(id=>plist.append(h("li",null,h("span",{class:"rel",text:"cites"}),h("span",null,plink(id)))));
@@ -321,6 +324,7 @@ function renderDetail(){
     h("div",{class:"stats"},h("span",null,h("b",{text:x.lookups}),"lookups"),h("span",null,h("b",{text:x.applied}),"applied"),h("span",null,h("b",{text:x.nOut}),"outcomes"),
       h("span",{style:"display:inline-flex;gap:8px;align-items:center"},spark(x.trend,96,22),h("span",{class:"mono",style:"font-size:12px",text:"helped / week"}))),
     x.ev.length?h("ul",{class:"evlist"},x.ev.slice(0,10).map(evRow)):h("p",{class:"none",text:"No lookups, applications or outcomes yet."}));
+  if(!activityPage) sec.replaceChildren(h("h3",null,"Use and outcomes"),activityNotice());
   wrap.append(sec);
   box.replaceChildren(wrap);
   requestAnimationFrame(()=>renderGraph(x,gbox));
@@ -330,6 +334,7 @@ function confBar(v){ const w=120; return s("svg",{width:w,height:8,viewBox:`0 0 
 /* ---------- activity ---------- */
 function renderActivity(){
   const root=$("#activity"); root.replaceChildren(h("h2",{class:"vh",text:"Activity by agent"}));
+  if(!activityPage){ root.append(activityNotice()); return; }
   const days=28, t0=NOW-days*DAY;
   const agentSel=h("select",{id:"a-agent",onchange:e=>{st.actAgent=e.target.value;st.actLimit=40;renderActivity();}},h("option",{value:"",text:"All agents"}),AGENTS.map(a=>h("option",{value:a,text:a,selected:st.actAgent===a})));
   const kindSel=h("select",{id:"a-kind",onchange:e=>{st.actKind=e.target.value;st.actLimit=40;renderActivity();}},[["","Everything"],["lookup","Lookups"],["applied","Applied"],["outcome","Outcomes"],["failed","Misled / not helped"]].map(([v,t])=>h("option",{value:v,text:t,selected:st.actKind===v})));
@@ -380,13 +385,14 @@ function renderActivity(){
 
 function renderFeedback(root){
   const S=STATS; root.append(h("h3",{class:"h",text:"Usefulness"}));
-  if(!S){ root.append(h("p",{class:"empty"},h("strong",{text:"No stats."}))); return; }
+  if(!S){ root.append(h("p",{class:"empty"},h("strong",{text:"Usefulness stats are unavailable."}))); return; }
   const f=S.feedback||{}, a=S.attempts||{};
   root.append(h("p",{class:"lede",text:`${f.with_feedback||0} decisions have an explicit vote (${f.helped||0} helped, ${f.not_helped||0} not). Attempts: ${Object.entries(a).map(([k,v])=>k+" "+v).join(", ")||"none"}.`}));
 }
 function renderOutcomes(){
   const root=$("#outcomes"); root.replaceChildren(h("h2",{class:"vh",text:"Did it help: outcomes"}));
   renderFeedback(root);
+  if(!activityPage){ root.append(activityNotice()); return; }
   const outs=EVENTS.filter(e=>e.k==="outcome"); const n=outs.length; const c=k=>outs.filter(o=>o.outcome===k).length;
   const marked=c("helped")+c("not_helped")+c("misled");
   const lk=EVENTS.filter(e=>e.k==="lookup"&&e.id); const appliedTasks=new Set(EVENTS.filter(e=>e.k==="applied").map(e=>e.task+e.id));
@@ -484,29 +490,75 @@ function failBoot(err){
   $("#resultCount").textContent="";
   const ul=$("#list"); ul.replaceChildren(h("li",{class:"empty"},h("strong",{text:"Couldn't read the ledger."}),"Error "+(err&&err.message||"UNAVAILABLE")+". ",h("button",{class:"linkbtn",type:"button",onclick:load,text:"Retry"})));
 }
-let loadGen=0, PARTIAL="";
+function activityNotice(){
+  const loading=activityState==="loading";
+  return h("p",{class:"lede",role:"status"},loading?"Loading Activity…":"Activity couldn’t load. Decisions are still available. ",
+    loading?null:h("button",{class:"linkbtn",type:"button",onclick:loadActivity,text:"Retry activity"}));
+}
+function refreshView(){
+  const q=decisionPage, a=activityPage;
+  ingest(q.items,a?.items||[],STATS);
+  fillSelects();
+  $("#f-outcome").disabled=!a;
+  for(const option of $("#f-sort").options) if(["helpful","used"].includes(option.value)) option.disabled=!a;
+  const coverage=[q.partial?`first ${q.items.length} of ${q.total} decisions`:null,a?.partial?`first ${a.items.length} of ${a.total} events`:null].filter(Boolean);
+  $("#ledgerCount").textContent=`${DECISIONS.length} decisions${a?` · ${RAW.length} events`:""} · as of ${stamp(NOW)}${coverage.length?` (${coverage.join(", ")})`:""}`;
+  $("#n-dec").textContent=DECISIONS.length;
+  $("#n-act").textContent=a?RAW.filter(e=>e.t>=NOW-28*DAY).length:"";
+  $("#n-out").textContent=a?EVENTS.filter(e=>e.k==="outcome").length:"";
+  const notice=$("#activity-status");
+  notice.replaceChildren(...(a?[]:[activityNotice()]));
+  notice.hidden=Boolean(a);
+  const focused=document.activeElement;
+  const focusedId=focused?.matches(".row")&&focused.dataset.id;
+  const headingFocused=focused?.matches("#dbody h2");
+  applyFilters();
+  if(st.sel) renderDetail();
+  if(focusedId) $(`.row[data-id="${focusedId}"]`)?.focus({preventScroll:true});
+  if(headingFocused) $("#dbody h2")?.focus({preventScroll:true});
+  if(st.tab!=="decisions") setTab(st.tab);
+}
+let loadGen=0, activityGen=0;
+async function loadActivity(){
+  const g=loadGen, a=++activityGen;
+  activityState="loading";
+  if(decisionPage) refreshView();
+  try{
+    const page=await pages("activity",{},200);
+    if(g!==loadGen||a!==activityGen) return;
+    activityPage=page;
+    activityState="ready";
+  }catch{
+    if(g!==loadGen||a!==activityGen) return;
+    activityState="failed";
+  }
+  if(decisionPage) refreshView();
+}
 async function load(){
   const g=++loadGen;
   $("#resultCount").textContent="Loading the ledger…";
+  loadActivity();
+  api("stats",{}).catch(()=>null).then(stats=>{
+    if(g!==loadGen) return;
+    STATS=stats;
+    if(decisionPage&&st.tab==="outcomes") renderOutcomes();
+  });
   try{
-    const [q,a,stats]=await Promise.all([pages("query",{},200),pages("activity",{},200),api("stats",{}).catch(()=>null)]);
-    if(g!==loadGen) return; /* a newer load (Retry) owns the view */
-    PARTIAL=q.partial||a.partial?` (first ${q.items.length} of ${q.total} decisions, ${a.items.length} of ${a.total} events)`:"";
-    ingest(q.items,a.items,stats);
+    const q=await pages("query",{},200);
+    if(g!==loadGen) return;
+    decisionPage=q;
   }catch(err){ if(g===loadGen) failBoot(err); return; }
-  fillSelects();
-  $("#ledgerCount").textContent=`${DECISIONS.length} decisions · ${RAW.length} events · as of ${stamp(NOW)}${PARTIAL}`;
-  $("#n-dec").textContent=DECISIONS.length; $("#n-act").textContent=RAW.filter(e=>e.t>=NOW-28*DAY).length; $("#n-out").textContent=EVENTS.filter(e=>e.k==="outcome").length;
   if(hp.get("status")) { st.status=hp.get("status"); $("#f-status").value=st.status; }
-  applyFilters();
+  refreshView();
   if(hp.get("q")) { st.q=hp.get("q"); $("#q").value=st.q; await runSearch(); }
+  if(g!==loadGen) return;
   const want=hp.get("d")&&DECISIONS.find(x=>x.id.startsWith(hp.get("d")));
   if(want){ select(want.id,{reset:true}); if(hp.get("open")) openDetail(false); }
   if(hp.get("tab")) setTab(hp.get("tab")); else if(st.tab!=="decisions") setTab(st.tab);
   resize();
 }
 if(EMBED){
-  rpc("ui/initialize",{protocolVersion:"2026-01-26",appInfo:{name:"context-ledger",version:"0.1.46"},appCapabilities:{availableDisplayModes:["inline","fullscreen"]}})
+  rpc("ui/initialize",{protocolVersion:"2026-01-26",appInfo:{name:"context-ledger",version:"0.1.47"},appCapabilities:{availableDisplayModes:["inline","fullscreen"]}})
     .then(()=>{ notify("ui/notifications/initialized"); resize(); load(); })
     .catch(()=>{ $("#resultCount").textContent="This view opens in a host that supports MCP Apps."; });
 } else load();

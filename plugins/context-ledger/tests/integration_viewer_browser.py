@@ -80,3 +80,64 @@ class ViewerBrowserTests(ViewerBase):
             server.shutdown()
             server.server_close()
             thread.join()
+
+
+    def test_activity_failure_keeps_decisions_searchable_and_retries_only_activity(self):
+        from playwright.sync_api import expect, sync_playwright
+
+        probe = ThreadingHTTPServer(("127.0.0.1", 0), lambda *a, **k: None)
+        port = probe.server_address[1]
+        probe.server_close()
+        page_bytes = (ROOT / "ui/ledger-v2.html").read_bytes()
+        server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(self.view, port, page_bytes))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with sync_playwright() as p:
+                browser = p.chromium.launch(headless=True, executable_path=os.environ["LEDGER_TEST_BROWSER"])
+                try:
+                    page = browser.new_page(viewport={"width": 390, "height": 660})
+                    page.set_default_timeout(5000)
+                    query_calls = []
+                    page.on("request", lambda r: query_calls.append(r.url) if "/api/query?" in r.url else None)
+                    def outage(route):
+                        route.fulfill(status=503, content_type="application/json",
+                                      body='{"ok":false,"error":{"code":"fixture_unavailable"}}')
+                    page.route("**/api/activity?*", outage)
+                    page.goto(f"http://127.0.0.1:{port}/")
+                    row = page.locator(f'button.row[data-id="{self.kite}"]')
+                    row.wait_for(state="visible")
+                    notice = page.locator("#activity-status")
+                    notice.get_by_text("Activity couldn’t load.", exact=False).wait_for()
+                    page.locator("#filterToggle").click()
+                    self.assertTrue(page.locator("#f-outcome").is_disabled())
+                    page.locator("#q").fill(self.kite)
+                    expect(page.locator("button.row[data-id]")).to_have_count(1)
+                    row.click()
+                    page.locator("#dbody").get_by_text("Activity couldn’t load.", exact=False).wait_for()
+                    page.keyboard.press("Escape")
+                    page.locator("#t-outcomes").click()
+                    page.locator("#outcomes").get_by_text("Activity couldn’t load.", exact=False).wait_for()
+                    self.assertEqual(page.locator("#outcomes .kpis").count(), 0)
+                    n_queries = len(query_calls)
+                    page.unroute("**/api/activity?*", outage)
+                    page.locator("#outcomes").get_by_role("button", name="Retry activity").click()
+                    page.locator("#outcomes .kpis").wait_for()
+                    self.assertTrue(page.locator("#p-decisions").is_hidden())
+                    self.assertLessEqual(page.locator("html").evaluate("e => e.scrollWidth"), 391)
+                    self.assertEqual(len(query_calls), n_queries)
+                    page.locator("#t-decisions").click()
+                    self.assertEqual(page.locator("button.row[data-id]").count(), 1)
+                    self.assertFalse(page.locator("#f-outcome").is_disabled())
+                    self.assertEqual(page.locator("#q").input_value(), self.kite)
+
+                    page.route("**/api/query?*", outage)
+                    page.reload()
+                    page.get_by_text("Couldn't read the ledger.", exact=True).wait_for()
+                    self.assertEqual(page.locator("button.row[data-id]").count(), 0)
+                finally:
+                    browser.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()

@@ -12,4 +12,6 @@ Box Grok Bots and Cursor cloud call MCP `find` on this server. The connector sta
 
 `serve-http` listens on 127.0.0.1, requires `CONTEXT_LEDGER_MCP_TOKEN` (32+ characters), and answers 401 without `Authorization: Bearer`. Owner scripts: `scripts/remote/serve-http.sh` and `scripts/remote/tunnel.sh`.
 
+On a release, update the local client, loopback viewer, and remote listener from the same tagged package. Verify the listener version with an authenticated MCP initialization and compare its read-only card count and stats with the local tool and viewer. The binding and ledger directory must stay unchanged; a successful HTTP response alone does not prove release parity.
+
 Every attempt line has `attempt_id`, `caller`, `ms` (probe included), `outcome`, `path`, `reason`, `spawn`, `doc_tokens`, and `eligible` (the direct-find denominator). `tokens` is bytes/4 of a returned body, or null. A helper line sets `parent_id` to the direct `attempt_id`.
