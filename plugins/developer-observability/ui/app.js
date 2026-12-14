@@ -1126,6 +1126,7 @@ async function loadInbox(cursor) {
     coverageNote.dataset.limited = String(Boolean(stale.length || behind));
     $('inbox-freshness').textContent = `${lastRun}${stamp && behind ? ' Collection is behind.' : ''}`;
     $('inbox-gaps').hidden = !stale.length;
+    $('inbox-manual-help').hidden = !(coverage.sources || []).some(r => r.status === 'deferred');
     $('inbox-gap-count').textContent = `Coverage gaps in ${stale.length} source${stale.length === 1 ? '' : 's'}`;
     $('inbox-gap-list').replaceChildren(...stale.map(line => {
       const li = document.createElement('li');

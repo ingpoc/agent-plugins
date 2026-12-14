@@ -27,7 +27,7 @@ class AppsExtension(Extension):
         return {'mimeTypes': ['text/html;profile=mcp-app']}
 
 
-server = MCPServer('developer-observability', extensions=[AppsExtension()], version='0.1.59', instructions=(
+server = MCPServer('developer-observability', extensions=[AppsExtension()], version='0.1.60', instructions=(
     'Prefer compact, high-signal reads: diagnose for triage, tasks → one task → one needed step, '
     'and PR issues → one selected issue or evidence facet. '
     'Expand only for a named gap; do not relay full payloads or raw logs. '
@@ -258,7 +258,7 @@ def observability_task_detail(project_id: str, run_ref: str, step_ref: str, face
     return invoke('task_detail', project_id, run_ref, step_ref, facet, cursor)
 
 
-def run_collect(project_dir=None, include_known=True, include_tests=None):
+def run_collect(project_dir=None, include_known=True, include_tests=None, preserve_files=True):
     from collector.cli import analysis_settings, collect, configured_specs
 
     config = load_config()
@@ -269,16 +269,17 @@ def run_collect(project_dir=None, include_known=True, include_tests=None):
             raise ValueError('collector_failed: project_dir is not a directory')
         specs.append({'type': 'project_dir', 'path': str(directory)})
     home = os.environ.get('OBSERVABILITY_HOME')  # test hook: keep retention inside a temp home
-    return collect(specs, collected_dir(config), **analysis_settings(config, include_tests), config=config, home=home)
+    return collect(specs, collected_dir(config), **analysis_settings(config, include_tests),
+                   config=config, home=home, prune_expired=not preserve_files)
 
 
 @server.tool(annotations=COLLECT)
 @track
 def observability_collect(project_dir: str | None = None, include_known: bool = True,
-                          include_tests: bool | None = None) -> CallToolResult:
-    """Scan configured/known local logs, test results and git state with the bundled stdlib collector, write findings, return total/active counts and runtime. Test and self-test sessions are excluded unless include_tests (default: config collector.include_tests, else false). Never stores audio or raw transcripts; secrets scrubbed."""
+                          include_tests: bool | None = None, preserve_files: bool = True) -> CallToolResult:
+    """Scan configured/known local logs, test results and git state with the bundled stdlib collector, write findings, return total/active counts and runtime. Test and self-test sessions are excluded unless include_tests (default: config collector.include_tests, else false). Never stores audio or raw transcripts; secrets scrubbed. Preserves existing files by default."""
     try:
-        result = run_collect(project_dir, include_known, include_tests)
+        result = run_collect(project_dir, include_known, include_tests, preserve_files)
     except Exception as error:
         code = 'collector_failed'
         payload = {'error': code, 'next_step': 'Check the collector sources in config.json (collector.sources) and that project_dir exists.'}

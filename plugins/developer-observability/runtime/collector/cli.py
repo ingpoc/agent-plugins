@@ -19,7 +19,7 @@ if str(RUNTIME) not in sys.path:
 
 from collector.analyze import ACTIVE_WINDOW_H, HOTSPOT_MS, TEST_HOTSPOT_MS, _rank, build  # noqa: E402
 from collector import close_lessons  # noqa: E402
-from collector.sources import iso, iter_spec, known_sources, parse_ts, ref  # noqa: E402
+from collector.sources import COVERED_PROJECTS, EXCLUDED_PROJECTS, iso, iter_spec, known_sources, parse_ts, ref  # noqa: E402
 from collector import retention  # noqa: E402
 from collector import bcl_events  # noqa: E402
 
@@ -45,12 +45,23 @@ def out_dir(config, override=None):
     return Path(override or collector_settings(config).get('out') or DEFAULT_OUT).expanduser()
 
 
-def configured_specs(config, include_known=True):
+def configured_specs(config, include_known=True, *, background=False):
     settings = collector_settings(config)
     specs = [s for s in settings.get('sources', []) if isinstance(s, dict)]
     if include_known and settings.get('known_sources', True) is not False:
-        specs.extend(known_sources())
-    return specs
+        specs.extend(known_sources(include_project_dirs=not background))
+    return [s for s in specs if not background or s.get('type') != 'project_dir']
+
+
+def _deferred_projects(config, include_known):
+    settings = collector_settings(config)
+    projects = set()
+    if include_known and settings.get('known_sources', True) is not False:
+        projects.update(project for project, _ in COVERED_PROJECTS if project not in EXCLUDED_PROJECTS)
+    for spec in settings.get('sources', []):
+        if isinstance(spec, dict) and spec.get('type') == 'project_dir' and spec.get('path'):
+            projects.add(spec.get('project') or Path(spec['path']).name)
+    return projects
 
 
 def _peak_rss_mb():
@@ -208,12 +219,18 @@ def _retain_junit_history(current, previous, events, now):
 
 
 def collect(specs, out, now=None, include_tests=False, window_h=ACTIVE_WINDOW_H, threshold_ms=HOTSPOT_MS,
-            test_threshold_ms=TEST_HOTSPOT_MS, config=None, home=None, prune_expired=True):
+            test_threshold_ms=TEST_HOTSPOT_MS, config=None, home=None, prune_expired=True,
+            deferred_projects=None):
     """Write every finding (ranked, never capped) and return counts that match what the read side lists.
 
     0.1.8: with a config, prune expired plugin-owned files afterwards and add `storage` findings."""
     started = time.perf_counter()
     stats = {}
+    # Do not even enumerate protected project directories in launchd.
+    if deferred_projects is not None:
+        for project in sorted(deferred_projects):
+            stats[f'{project}:project checkout (manual scan)'] = {'deferred': True}
+        stats['developer-observability:storage (manual scan)'] = {'deferred': True}
 
     def events():
         for spec in specs:
@@ -234,6 +251,15 @@ def collect(specs, out, now=None, include_tests=False, window_h=ACTIVE_WINDOW_H,
     _retain_junit_history(document['findings'], previous.get('findings', []), collected,
                           parse_ts(document['generated_at']))
     close_lessons.merge_into(document['findings'], close_lessons.load(out))
+    if deferred_projects is not None:
+        current_ids = {row['finding_key'] for row in document['findings']}
+        for row in previous.get('findings', []):
+            project = (row.get('latest_evidence') or {}).get('project')
+            if row.get('finding_key') not in current_ids and (project in deferred_projects or row.get('kind') == 'storage'):
+                document['findings'].append({**row, 'manual_refresh_required': True})
+        document['findings'].sort(key=_rank, reverse=True)
+        for rank, row in enumerate(document['findings'], 1):
+            row['rank'] = rank
     event_count = len(collected)
     del collected
     pruned = storage = None
@@ -314,6 +340,8 @@ def main(argv=None) -> int:
     parser.add_argument('--source', action='append', default=[], help='TYPE:PATH:PROJECT; TYPE jsonl|textlog|junit|checklog|git|hygiene')
     parser.add_argument('--project-dir', action='append', default=[])
     parser.add_argument('--no-known', action='store_true', help='skip the known local sources')
+    parser.add_argument('--background', action='store_true',
+                        help='scan background-safe sources; defer checkout and storage scans')
     parser.add_argument('--config', help='read-only; never written')
     parser.add_argument('--include-tests', action='store_true', help='count test-fixture and self-test sessions as real use')
     parser.add_argument('--json', action='store_true')
@@ -328,13 +356,19 @@ def main(argv=None) -> int:
         print(json.dumps(storage(config, out_dir(config, args.out), dry_run=not args.prune)))
         return 0
     try:
-        specs = configured_specs(config, not args.no_known) + [parse_source(s) for s in args.source]
+        if args.background and (args.source or args.project_dir):
+            raise ValueError('explicit sources require a foreground scan')
+        specs = configured_specs(config, not args.no_known, background=args.background) + [
+            parse_source(s) for s in args.source
+        ]
     except ValueError as error:
         print(f'developer-observability collect: {error}', file=sys.stderr)
         return 2
     specs += [{'type': 'project_dir', 'path': d} for d in args.project_dir]
     summary = collect(specs, out_dir(config, args.out), **analysis_settings(config, True if args.include_tests else None),
-                      config=None if args.no_prune else config, prune_expired=not args.preserve_files)
+                      config=None if (args.no_prune or args.background) else config,
+                      prune_expired=not args.preserve_files,
+                      deferred_projects=_deferred_projects(config, not args.no_known) if args.background else None)
     if args.json:
         print(json.dumps(summary))
     else:

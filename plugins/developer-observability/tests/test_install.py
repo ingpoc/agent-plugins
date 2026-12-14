@@ -52,7 +52,7 @@ class InstallTests(unittest.TestCase):
             self.assertIn(b'collect', body)
             job = plistlib.loads(body)
             self.assertEqual(job['StartCalendarInterval'], [{'Minute': 10}, {'Minute': 40}])
-            self.assertIn('--preserve-files', job['ProgramArguments'])
+            self.assertIn('--background', job['ProgramArguments'])
             second = subprocess.run(
                 [sys.executable, str(ROOT / 'runtime' / 'install.py'), '--skip-deps', '--config', str(cfg)],
                 env=env_home, capture_output=True, text=True, check=False)

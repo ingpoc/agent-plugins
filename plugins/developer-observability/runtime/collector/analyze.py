@@ -1125,7 +1125,9 @@ def build(events, stats, now=None, include_tests=False, window_h=ACTIVE_WINDOW_H
         skipped = int(item.get('skipped') or 0)
         io_errors = int(item.get('io_errors') or 0)
         # Preserve distinct failure classes — never compress skipped/io into stale.
-        if missing:
+        if item.get('deferred'):
+            status = 'deferred'
+        elif missing:
             status = 'missing'
         elif io_errors:
             status = 'io_error'

@@ -402,6 +402,15 @@ def _collector_triage(finding: dict) -> tuple[str, str]:
             return (f"An observability storage category uses {used / 2**30:.1f} GiB "
                     f"against a {limit / 2**30:.1f} GiB warning threshold.",
                     "Inspect storage by category before clearing any files.")
+    if finding.get("error_class") == "collector_failure":
+        return ("The collector could not fully read this source.",
+                "Check Coverage gaps for the source, then rescan it after fixing access or the file.")
+    if finding.get("kind") == "latency_hotspot":
+        latency = finding.get("latency")
+        measured = latency.get("p95_ms") if isinstance(latency, dict) else None
+        if type(measured) in (int, float) and 0 <= measured < 10**8:
+            return (f"The measured 95th-percentile step time was {measured:,.0f} ms.",
+                    "Compare a current trace with a known-good run before attributing the slowdown.")
     if finding.get("junit_check"):
         return ("A test run recorded a failure for this check.",
                 "Inspect the failing test output and verify with a new run of the same test.")
@@ -584,7 +593,9 @@ def _classify_coverage(stats: dict, source: str, now: datetime) -> CoverageHealt
         if at is not None:
             age = max(0, int((now - at).total_seconds()))
     stale_after = int(item.get("stale_after_s") or 86400)
-    if missing:
+    if item.get("status") == "deferred" or item.get("deferred"):
+        status = CoverageStatus.DEFERRED
+    elif missing:
         status = CoverageStatus.MISSING
     elif io_errors:
         status = CoverageStatus.IO_ERROR
@@ -1029,6 +1040,11 @@ def load_inventory(paths: SourcePaths, *, now: datetime | None = None) -> Invent
                 declaration = (Declaration.CLOSED if proof or finding.get("status") == "recovered"
                                else Declaration.OPEN)
                 summary, next_step = _collector_triage(finding)
+                closure = Closure.from_declaration(declaration, recovery=proof)
+                if finding.get("manual_refresh_required") and declaration == Declaration.OPEN:
+                    closure = replace(closure, triage_hint=TriageHint.NEEDS_RECHECK)
+                    summary = ("Last observed in a foreground scan. " + summary).strip()
+                    next_step = "Run a foreground scan to refresh this source."
                 inv.issues.append(CanonicalIssue(
                     identity=identity,
                     aliases=frozenset(),
@@ -1036,7 +1052,7 @@ def load_inventory(paths: SourcePaths, *, now: datetime | None = None) -> Invent
                     workflow_state=str(finding.get("status") or "active"),
                     triage_summary=summary,
                     triage_next_step=next_step,
-                    closure=Closure.from_declaration(declaration, recovery=proof),
+                    closure=closure,
                     evidence=EvidenceSet(
                         events=events,
                         first_seen=_first_seen(finding),
