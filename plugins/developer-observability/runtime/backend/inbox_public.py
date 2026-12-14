@@ -144,6 +144,7 @@ class CoverageSource:
 class CoverageStaleness:
     stale: bool
     sources: tuple[CoverageSource, ...]
+    last_collection_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -424,7 +425,10 @@ def _timeline(raw: Any) -> tuple[DayCount, ...]:
 
 def _coverage(raw: Any) -> CoverageStaleness:
     obj = _object(raw, "coverage")
-    _exact_keys(obj, {"stale", "sources"}, "coverage")
+    fields = {"stale", "sources"} | ({"last_collection_at"} if "last_collection_at" in obj else set())
+    _exact_keys(obj, fields, "coverage")
+    last_collection = (_timestamp(obj["last_collection_at"], "coverage.last_collection_at")
+                       if "last_collection_at" in obj else None)
     sources_raw = obj["sources"]
     if not isinstance(sources_raw, list):
         raise InboxPublicError("invalid_coverage_sources")
@@ -438,7 +442,8 @@ def _coverage(raw: Any) -> CoverageStaleness:
                 status=_text(src["status"], f"coverage.sources[{index}].status", max_len=32),
             )
         )
-    return CoverageStaleness(stale=_bool(obj["stale"], "coverage.stale"), sources=tuple(sources))
+    return CoverageStaleness(stale=_bool(obj["stale"], "coverage.stale"), sources=tuple(sources),
+                             last_collection_at=last_collection)
 
 
 def _paging(raw: Any, *, returned: int) -> InboxPaging:
@@ -595,7 +600,7 @@ COMPACT_BUDGET = 2999  # strictly < 3000 UTF-8 bytes
 ERROR_ALLOWLIST = frozenset({
     "tracker_unavailable", "findings_missing", "findings_unreadable",
     "invalid_project", "inbox_unavailable", "backend_unavailable",
-    "snapshot_changed", "invalid_cursor", "invalid_sort", "compact_overflow",
+    "snapshot_changed", "invalid_cursor", "invalid_sort", "invalid_view", "compact_overflow",
     "missing_state", "findings_invalid", "issue_not_found", "invalid_issue",
     "page_empty_overflow",
 })
@@ -943,7 +948,9 @@ def _coverage_contract(reconciled: ReconciledInventory) -> dict:
         for c in reconciled.coverage
     ]
     stale = any(s["status"] == "stale" for s in sources)
-    return {"stale": bool(stale), "sources": sources}
+    stamp = _ts(reconciled.last_collection_at)
+    return {"stale": bool(stale), "sources": sources,
+            **({"last_collection_at": stamp} if stamp else {})}
 
 
 def _projects_contract(ranked: list[RankedIssue], project: str | None) -> list[str]:
@@ -975,6 +982,7 @@ def build_snapshot_page(
     cursor: str | None = None,
     format: str = "full",  # full | compact
     sort: str = "priority",
+    recovered_view: bool = False,
 ) -> dict:
     """HTTP/MCP page: closed inbox-snapshot/v1 wire + snapshot-bound cursor."""
     cadence = cadence or CadencePolicy()
@@ -985,7 +993,17 @@ def build_snapshot_page(
     )
     snapshot_id = snap.compute_snapshot_id(material)
     scope_def = {"project": project, "sort": sort if sort == "latest" else "inbox-default", "format": format}
-    if sort == "latest":
+    if recovered_view:
+        from .inbox_ranking import rank_inventory
+        from .inbox_domain import VerifiedRecovery
+
+        scope_def["view"] = "recovered"
+        ranked = rank_inventory([
+            i for i in reconciled.recovered if not project or str(i.identity.project) == project
+        ], now, cadence)
+        ranked.sort(key=lambda row: row.issue.closure.recovery.passed_at.timestamp()
+                    if isinstance(row.issue.closure.recovery, VerifiedRecovery) else 0, reverse=True)
+    elif sort == "latest":
         ranked = sorted(ranked, key=lambda row: row.latest_support_at.timestamp()
                         if row.latest_support_at is not None else float("-inf"), reverse=True)
     digest = snap.scope_digest(scope_def)
@@ -1103,6 +1121,7 @@ def _pack_compact(
     coverage = {
         "stale": bool(coverage_full["stale"]),
         "sources": list(coverage_full["sources"][:2]),
+        **({"last_collection_at": coverage_full["last_collection_at"]} if "last_collection_at" in coverage_full else {}),
     }
 
     def pack(
@@ -1289,8 +1308,24 @@ def project_evidence(row: RankedIssue, *, limit: int = 10) -> dict:
             "run_id": run_public,
             "source": redact(str(ev.source.value if hasattr(ev.source, "value") else ev.source), 40),
         })
+    from .inbox_domain import VerifiedRecovery
+
+    recovered = row.issue.closure.recovery
+    if row.triage == "verified_recovery" and isinstance(recovered, VerifiedRecovery):
+        verification = "A later passing check verified recovery."
+        next_step = "No further action unless a new failure is recorded."
+    elif row.triage == "closed_verification_missing":
+        verification = "Closure was reported, but no passing check verified it."
+        next_step = row.issue.triage_next_step or "Rerun the affected check before closing."
+    else:
+        verification = "No verified current recovery is recorded."
+        next_step = row.issue.triage_next_step or "Review the source evidence and rerun the affected check."
+    summary = row.issue.triage_summary or "This finding has no safe diagnostic summary."
     return {
         "kind": "inbox_evidence",
+        "summary": summary,
+        "next_step": next_step,
+        "verification": verification,
         "id": row.issue.identity.key,
         "project": redact(str(row.issue.identity.project), 64),
         "events": events,

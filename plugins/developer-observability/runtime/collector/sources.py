@@ -1,12 +1,15 @@
 """Source adapters. Each yields normalized events; nothing here stores raw lines, audio or transcripts."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+import errno
 import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -296,26 +299,33 @@ def _layout(obj):
     return result
 
 
+@contextmanager
+def _open_regular(path):
+    """Never wait for a writer on a FIFO, including after a concurrent rotation."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError(errno.EINVAL, 'not a regular file', str(path))
+        with os.fdopen(fd, 'rb', closefd=False) as handle:
+            yield handle, info
+    finally:
+        os.close(fd)
+
+
 def _lines(path, max_bytes):
     path = Path(path)
-    if path.suffix == '.gz':
-        # A rotated Samantha log (agent-computer-use 0.2.86: <name>.N.<ext>.gz, at most 50 MB uncompressed).
-        with gzip.open(path, 'rb') as handle:
-            number = 0
-            for raw in handle:
-                number += 1
-                yield number, raw.decode('utf-8', errors='replace')
-        return
-    size = path.stat().st_size
-    with path.open('rb') as handle:
-        start = 0
-        if size > max_bytes:
-            start = size - max_bytes
-            handle.seek(start)
+    with _open_regular(path) as (handle, info):
+        if path.suffix == '.gz':
+            # Rotated Samantha logs have a bounded uncompressed size.
+            with gzip.GzipFile(fileobj=handle, mode='rb') as zipped:
+                for number, raw in enumerate(zipped, 1):
+                    yield number, raw.decode('utf-8', errors='replace')
+            return
+        if info.st_size > max_bytes:
+            handle.seek(info.st_size - max_bytes)
             handle.readline()
-        number = 0
-        for raw in handle:
-            number += 1
+        for number, raw in enumerate(handle, 1):
             yield number, raw.decode('utf-8', errors='replace')
 
 
@@ -632,8 +642,9 @@ def iter_textlog(path, project, source, stats, max_bytes=64_000_000):
 def iter_junit(path, project, source, stats):
     _stat(stats, source)
     try:
-        root = ET.parse(path).getroot()
-    except (ET.ParseError, OSError):
+        with _open_regular(path) as (handle, _):
+            root = ET.parse(handle).getroot()
+    except ET.ParseError:
         stats[source]['skipped'] += 1
         return
     ts = Path(path).stat().st_mtime
@@ -823,9 +834,10 @@ def _walk(root, depth=4):
 
 def _is_junit(path):
     try:
-        for _event_name, element in ET.iterparse(path, events=('start',)):
-            return element.tag in ('testsuite', 'testsuites')
-    except (ET.ParseError, OSError):
+        with _open_regular(path) as (handle, _):
+            for _event_name, element in ET.iterparse(handle, events=('start',)):
+                return element.tag in ('testsuite', 'testsuites')
+    except ET.ParseError:
         return False
     return False
 
@@ -837,12 +849,17 @@ def discover_project(directory, stats, project=None):
     for path in _walk(directory):
         rel = path.relative_to(directory).as_posix()
         source = f'{project}:{rel}'
-        if path.suffix == '.jsonl':
-            yield from iter_jsonl(path, project, source, stats)
-        elif path.suffix == '.log':
-            yield from iter_textlog(path, project, source, stats)
-        elif path.suffix == '.xml' and _is_junit(path):
-            yield from iter_junit(path, project, source, stats)
+        kind = {'.jsonl': 'jsonl', '.log': 'textlog', '.xml': 'junit'}.get(path.suffix)
+        if kind is None:
+            continue
+        try:
+            if kind != 'junit' or _is_junit(path):
+                yield from iter_spec({'type': kind, 'path': path, 'project': project, 'source': source}, stats)
+        except FileNotFoundError:
+            _stat(stats, source)['missing'] = True
+            _io_error(stats, source)
+        except OSError:
+            _io_error(stats, source)
         if source in stats:
             stats[source]['read'] = not bool(stats[source].get('io_errors') or stats[source].get('missing')
                                              or stats[source].get('skipped'))
@@ -948,12 +965,15 @@ def iter_spec(spec, stats):
     item = _stat(stats, source)
     stale_after = spec.get('stale_after_s', 86400)
     item['stale_after_s'] = stale_after if isinstance(stale_after, (int, float)) and not isinstance(stale_after, bool) and stale_after > 0 else 86400
-    if not path.exists():
-        item['missing'] = True
-        _io_error(stats, source)
-        return
     try:
+        mode = path.stat().st_mode
+        expected = stat.S_ISDIR if kind == 'checklog' else stat.S_ISREG
+        if not expected(mode):
+            raise OSError(errno.EINVAL, 'unexpected source type', str(path))
         yield from ADAPTERS[kind](path, project, source, stats)
         item['read'] = not bool(item.get('io_errors') or item.get('missing') or item.get('skipped'))
+    except FileNotFoundError:
+        item['missing'] = True
+        _io_error(stats, source)
     except OSError:
         _io_error(stats, source)

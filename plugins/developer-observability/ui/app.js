@@ -1027,6 +1027,8 @@ function inboxUrl(issue) {
   url.hash = '';
   url.searchParams.set('view', 'inbox');
   url.searchParams.set('sort', $('inbox-sort').value);
+  if ($('inbox-view').value === 'recovered') url.searchParams.set('state', 'recovered');
+  if ($('inbox-project').value) url.searchParams.set('project', $('inbox-project').value);
   if (issue) url.searchParams.set('issue', issue.id);
   return url;
 }
@@ -1079,6 +1081,9 @@ async function inspectInbox(issue) {
     }).join('');
     panel.innerHTML = `<h3>${esc(data.title || issue.title || 'Issue')}</h3>
       <p class="inbox-meta"><span>${esc(data.state || issue.state || 'Unknown')}</span><span>${esc(issue.project)}</span><code>${esc(issue.id)}</code></p>
+      <p>${esc(data.summary || 'No diagnostic summary is available.')}</p>
+      <p><strong>Verification:</strong> ${esc(data.verification || 'Not recorded.')}</p>
+      <p><strong>Next:</strong> ${esc(data.next_step || 'Review the evidence.')}</p>
       ${events ? '<ul>' + events + '</ul>' : '<p>No timestamped evidence is available.</p>'}`;
   } catch (error) {
     if (request !== evidenceRequest || !inboxMode) return;
@@ -1090,7 +1095,11 @@ async function inspectInbox(issue) {
 
 async function loadInbox(cursor) {
   const request = ++inboxRequest;
+  const view = $('inbox-view').value;
+  if (view === 'recovered') $('inbox-sort').value = 'latest';
   const sort = $('inbox-sort').value;
+  const project = $('inbox-project').value;
+  $('inbox-sort').disabled = view === 'recovered';
   if (!cursor) {
     ++evidenceRequest;
     $('inbox-evidence').textContent = '';
@@ -1101,18 +1110,36 @@ async function loadInbox(cursor) {
   $('inbox-more').disabled = true;
   try {
     const next = await inboxCall('/api/inbox', 'observability_inbox',
-      {format: 'full', limit: 20, sort, ...(cursor ? {cursor} : {})},
-      {format: 'full', limit: 20, sort, ...(cursor ? {cursor} : {})});
+      {format: 'full', limit: 20, sort, view, ...(project ? {project_id: project} : {}), ...(cursor ? {cursor} : {})},
+      {format: 'full', limit: 20, sort, state: view, ...(project ? {project} : {}), ...(cursor ? {cursor} : {})});
     if (request !== inboxRequest || !inboxMode) return;
     inboxPage = next;
     const coverage = next.coverage || {};
     const stale = (coverage.sources || []).filter(r => r.status !== 'collected').map(r => `${r.source} (${r.status})`);
     const coverageNote = $('inbox-coverage');
     coverageNote.hidden = false;
-    coverageNote.dataset.limited = String(Boolean(stale.length));
-    coverageNote.textContent = stale.length
-      ? `Coverage gaps: ${stale.join(', ')}`
-      : 'No coverage gaps reported in this snapshot.';
+    const stamp = coverage.last_collection_at;
+    const lastRun = stamp
+      ? `Last successful collection: ${formatTime(stamp, true)} IST.`
+      : 'Last successful collection not recorded.';
+    const behind = !stamp || Date.now() - Date.parse(stamp) > 3600_000;
+    coverageNote.dataset.limited = String(Boolean(stale.length || behind));
+    $('inbox-freshness').textContent = `${lastRun}${stamp && behind ? ' Collection is behind.' : ''}`;
+    $('inbox-gaps').hidden = !stale.length;
+    $('inbox-gap-count').textContent = `Coverage gaps in ${stale.length} source${stale.length === 1 ? '' : 's'}`;
+    $('inbox-gap-list').replaceChildren(...stale.map(line => {
+      const li = document.createElement('li');
+      li.textContent = line;
+      return li;
+    }));
+    const selector = $('inbox-project');
+    const known = new Set(Array.from(selector.options, option => option.value));
+    for (const value of next.projects || []) {
+      if (value && !known.has(value)) {
+        selector.add(new Option(value, value));
+        known.add(value);
+      }
+    }
     const rows = [...(!cursor && next.hero ? [next.hero] : []), ...next.rows];
     for (const row of rows) {
       const li = document.createElement('li');
@@ -1121,7 +1148,7 @@ async function loadInbox(cursor) {
       if (http) control.href = inboxUrl(row).href;
       else control.type = 'button';
       control.innerHTML = `<span class="inbox-label">${esc(row.title)}</span>
-        <span class="inbox-status-chip" data-state="${esc(row.state)}" data-flag="${esc(row.flag)}">${esc(row.state)}${row.flag ? ' · ' + esc(row.flag) : ''}</span>
+        <span class="inbox-status-chip" data-state="${esc(row.state)}" data-flag="${esc(row.flag)}">${esc(row.state === 'Resolved' ? 'Recovered' : row.state)}${row.flag && view === 'open' ? ' · ' + esc(row.flag) : ''}</span>
         <span class="inbox-meta"><span>${esc(row.project)} · ${esc(row.band)} priority</span><code>${esc(row.id)}</code>
         ${row.last_seen ? '<span>Last seen ' + esc(formatTime(row.last_seen, true)) + ' IST</span>' : ''}</span>`;
       control.onclick = event => {
@@ -1133,7 +1160,8 @@ async function loadInbox(cursor) {
       $('inbox-rows').append(li);
     }
     $('inbox-status').textContent = !cursor && !rows.length
-      ? 'No open issues in this snapshot. This does not confirm recovery.'
+      ? view === 'recovered' ? 'No verified recoveries recorded in this snapshot.'
+        : 'No open issues in this snapshot. Check Recovered for verified fixes.'
       : '';
     $('inbox-more').hidden = !next.paging?.cursor;
     if (!cursor && inboxSelected) inspectInbox(inboxSelected);
@@ -1187,10 +1215,13 @@ window.addEventListener('popstate', () => {
 $('show-inbox').onclick = () => showView(true);
 $('show-changes').onclick = () => showView(false);
 $('inbox-refresh').onclick = () => loadInbox();
-$('inbox-sort').onchange = () => {
+function changeInboxFilter() {
   if (http) history.replaceState(history.state, '', inboxUrl(inboxSelected));
   loadInbox();
-};
+}
+$('inbox-sort').onchange = changeInboxFilter;
+$('inbox-view').onchange = changeInboxFilter;
+$('inbox-project').onchange = changeInboxFilter;
 $('inbox-more').onclick = () => { if (inboxPage?.paging?.cursor) loadInbox(inboxPage.paging.cursor); };
 
 function init() {
@@ -1202,6 +1233,10 @@ function init() {
   $('time-label').textContent = timeLabel;
   const q = new URL(location.href).searchParams;
   if (q.get('sort') === 'priority') $('inbox-sort').value = 'priority';
+  if (q.get('state') === 'recovered') $('inbox-view').value = 'recovered';
+  if (q.get('view') === 'inbox' && q.get('project')) {
+    $('inbox-project').add(new Option(q.get('project'), q.get('project'), true, true));
+  }
   const startInInbox = q.get('view') === 'inbox' ||
     (!q.has('view') && !['project', 'pr', 'round', 'run', 'from', 'to'].some(key => q.has(key)));
   if (http) showView(startInInbox);

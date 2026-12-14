@@ -117,6 +117,7 @@ class Inventory:
     ambiguities: list = field(default_factory=list)
     path_hash_index: dict[str, Path] = field(default_factory=dict)
     raw_findings: list[dict] = field(default_factory=list)
+    last_collection_at: datetime | None = None
     # Per-build document bodies — never a process-wide map (F4 / N6).
     documents_by_path: dict[str, Any] = field(default_factory=dict)
     now: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
@@ -376,6 +377,35 @@ def _collector_impact(finding: dict) -> Known[str] | Unknown:
     if kind in kind_map:
         return known(kind_map[kind], "derived_high")
     return unknown(UnknownReason.ABSENT)
+
+
+
+def _collector_triage(finding: dict) -> tuple[str, str]:
+    """Synthesize from known event types or bounded numeric facts, not raw log text."""
+    evidence = finding.get("latest_evidence")
+    evidence = evidence if isinstance(evidence, dict) else {}
+    tool = evidence.get("tool")
+    error = evidence.get("first_error_line")
+    if tool == "mic_preflight":
+        device = re.fullmatch(r"Error querying device (-?\d{1,4})", error or "") if isinstance(error, str) else None
+        summary = (f"Microphone preflight could not query input device {device[1]}."
+                   if device else "Microphone preflight recorded an input check failure.")
+        return summary, "Check the selected microphone, then rerun microphone preflight."
+    if tool == "response_overlap":
+        return ("A model response was still active when another request was queued.",
+                "Verify that a new request interrupts an in-progress response in a current run.")
+    if finding.get("kind") == "storage":
+        storage = finding.get("storage")
+        storage = storage if isinstance(storage, dict) else {}
+        used, limit = storage.get("bytes"), storage.get("warn_bytes")
+        if all(type(n) is int and 0 <= n <= 2**60 for n in (used, limit)) and used > limit:
+            return (f"An observability storage category uses {used / 2**30:.1f} GiB "
+                    f"against a {limit / 2**30:.1f} GiB warning threshold.",
+                    "Inspect storage by category before clearing any files.")
+    if finding.get("junit_check"):
+        return ("A test run recorded a failure for this check.",
+                "Inspect the failing test output and verify with a new run of the same test.")
+    return "", ""
 
 
 def _collector_evidence(
@@ -930,6 +960,7 @@ def load_inventory(paths: SourcePaths, *, now: datetime | None = None) -> Invent
                 revision=_revision_of(findings_path, data), record_count=len(findings),
             ))
             inv.raw_findings = [f for f in findings if isinstance(f, dict)]
+            inv.last_collection_at = authority.parse_instant(data.get("generated_at"))
             stats = data.get("collector_stats") if isinstance(data.get("collector_stats"), dict) else {}
             # Prefer producer-emitted distinct failure classes from coverage_details
             details = data.get("coverage_details") if isinstance(data.get("coverage_details"), dict) else {}
@@ -997,11 +1028,14 @@ def load_inventory(paths: SourcePaths, *, now: datetime | None = None) -> Invent
                         proof = VerifiedRecovery(ev.observed_at.value, ev.scope, ev.evidence_id)
                 declaration = (Declaration.CLOSED if proof or finding.get("status") == "recovered"
                                else Declaration.OPEN)
+                summary, next_step = _collector_triage(finding)
                 inv.issues.append(CanonicalIssue(
                     identity=identity,
                     aliases=frozenset(),
                     authority=unknown(UnknownReason.ABSENT),
                     workflow_state=str(finding.get("status") or "active"),
+                    triage_summary=summary,
+                    triage_next_step=next_step,
                     closure=Closure.from_declaration(declaration, recovery=proof),
                     evidence=EvidenceSet(
                         events=events,

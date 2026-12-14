@@ -70,6 +70,7 @@ class ReconciledInventory:
     evidence_ledger: object | None = None
     owner_map: dict[str, str] = field(default_factory=dict)
     recovered: list[CanonicalIssue] = field(default_factory=list)
+    last_collection_at: datetime | None = None
 
     def filter_project(self, project: str | None) -> list[CanonicalIssue]:
         """Owner filtering AFTER merge — identity of survivors is invariant."""
@@ -348,6 +349,7 @@ def global_inventory(inventory: Inventory) -> ReconciledInventory:
     return ReconciledInventory(
         survivors=visible,
         recovered=recovered,
+        last_collection_at=inventory.last_collection_at,
         merge_receipts=receipts,
         disposition_receipts=dispositions,
         ambiguities=list(inventory.ambiguities),

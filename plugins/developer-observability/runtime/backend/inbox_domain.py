@@ -213,6 +213,8 @@ class CanonicalIssue:
     evidence: EvidenceSet
     impact_category: Known[str] | Unknown
     provenance: tuple[Provenance, ...]
+    triage_summary: str = ""
+    triage_next_step: str = ""
 
 
 @dataclass(frozen=True)

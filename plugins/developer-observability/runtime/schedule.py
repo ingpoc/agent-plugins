@@ -1,4 +1,4 @@
-"""Install a daily no-LLM collect LaunchAgent for the plugin (macOS)."""
+"""Install a twice-hourly no-LLM collect LaunchAgent for the plugin (macOS)."""
 from __future__ import annotations
 
 import os
@@ -25,19 +25,22 @@ def collect_command(plugin_root: Path | None = None) -> list[str]:
     root = Path(plugin_root or ROOT)
     launcher = root / "bin/developer-observability"
     if launcher.is_file():
-        return ["/bin/sh", str(launcher), "collect"]
+        return ["/bin/sh", str(launcher), "collect", "--preserve-files"]
     python = shutil.which("python3") or sys.executable
-    return [python, str(root / "runtime/collector/cli.py")]
+    return [python, str(root / "runtime/collector/cli.py"), "--preserve-files"]
 
 
 def plist_body(plugin_root: Path | None = None, home: Path | None = None,
-               hour: int = 6, minute: int = 0) -> dict:
+               hour: int | None = None, minute: int = 10) -> dict:
     home = Path(home or Path.home())
     logs = log_dir(home)
     return {
         "Label": LABEL,
         "ProgramArguments": collect_command(plugin_root),
-        "StartCalendarInterval": {"Hour": int(hour), "Minute": int(minute)},
+        "StartCalendarInterval": (
+            [{"Minute": int(minute)}, {"Minute": (int(minute) + 30) % 60}]
+            if hour is None else {"Hour": int(hour), "Minute": int(minute)}
+        ),
         "RunAtLoad": False,
         "ProcessType": "Background",
         "StandardOutPath": str(logs / "collect.log"),
@@ -50,7 +53,7 @@ def plist_body(plugin_root: Path | None = None, home: Path | None = None,
 
 
 def write_plist(plugin_root: Path | None = None, home: Path | None = None,
-                hour: int = 6, minute: int = 0) -> Path:
+                hour: int | None = None, minute: int = 10) -> Path:
     home = Path(home or Path.home())
     destination = agents_dir(home) / PLIST_NAME
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -84,7 +87,7 @@ def load_agent(plist: Path, home: Path | None = None) -> None:
 
 
 def install(plugin_root: Path | None = None, home: Path | None = None,
-            hour: int = 6, minute: int = 0, load: bool = True) -> Path:
+            hour: int | None = None, minute: int = 10, load: bool = True) -> Path:
     path = write_plist(plugin_root, home, hour, minute)
     if load:
         load_agent(path, home)

@@ -144,6 +144,14 @@ def snapshot_material(
             "stale_s": int(cadence.stale_after.total_seconds()),
         },
         "scope_project": project,
+        "last_collection_at": (reconciled.last_collection_at.isoformat()
+                               if reconciled.last_collection_at is not None else None),
+        "recovered": sorted(
+            (str(i.identity.project), i.identity.key, i.closure.recovery.passed_at.isoformat())
+            for i in reconciled.recovered
+            if hasattr(i.closure.recovery, "passed_at")
+            and (not project or str(i.identity.project) == project)
+        ),
         "coverage": sorted(coverage, key=lambda r: r["source"]),
         "coverage_complete": bool(reconciled.coverage_complete),
         "survivors": survivors,  # already ranked order

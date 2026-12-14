@@ -58,7 +58,13 @@ class CollectorInboxLifecycleTests(unittest.TestCase):
                 self.assertIsNone(passed["hero"])
                 recovery = build_inbox_evidence(snapshot_id=passed["snapshot_id"], **args)
                 self.assertEqual(recovery["state"], "Recovered")
+                self.assertIn("verified recovery", recovery["verification"])
+                self.assertIn("test run", recovery["summary"])
                 self.assertEqual({ev["outcome"] for ev in recovery["events"]}, {"failed", "passed"})
+                history = build_inbox(format="compact", view="recovered", **options)
+                self.assertEqual(history["hero"]["id"], issue)
+                self.assertEqual(history["snapshot_id"], passed["snapshot_id"])
+                self.assertTrue(history["coverage"]["last_collection_at"])
 
                 replay = record("run-one", 4, fail)
                 self.assertIsNone(replay["hero"], "a replayed report is not a new failure")
@@ -67,3 +73,4 @@ class CollectorInboxLifecycleTests(unittest.TestCase):
                 self.assertEqual(regressed["hero"]["id"], issue)
                 self.assertEqual(regressed["hero"]["flag"], "Regressed")
                 self.assertEqual(regressed["hero"]["state"], "Active")
+                self.assertIsNone(build_inbox(format="compact", view="recovered", **options)["hero"])

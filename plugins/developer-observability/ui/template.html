@@ -96,6 +96,9 @@ main{max-width:880px;margin:0 auto;padding:0 32px 72px}
 .inbox-intro{margin:4px 0 16px;color:var(--mute)}
 .inbox-coverage{padding:10px 13px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--mute);overflow-wrap:anywhere}
 .inbox-coverage[data-limited=true]{border-left:3px solid var(--warn)}
+#inbox-freshness{margin:0}
+#inbox-gaps summary{margin-top:4px;cursor:pointer}
+#inbox-gap-list{max-height:250px;overflow:auto;margin:8px 0;padding-left:20px}
 .inbox-tools{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin:18px 0 12px}
 .inbox-tools select,.inbox-action{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 12px;color:var(--ink);font:inherit}
 .inbox-action:hover,.inbox-tools select:hover{border-color:var(--acc)}
@@ -208,8 +211,13 @@ main{max-width:880px;margin:0 auto;padding:0 32px 72px}
 <main id="inbox-panel" hidden>
 <h1>Issue Inbox</h1>
 <p class="inbox-intro">Review findings and the evidence behind them.</p>
-<p class="inbox-coverage" id="inbox-coverage" role="status" hidden></p>
+<div class="inbox-coverage" id="inbox-coverage" hidden>
+<p id="inbox-freshness" role="status"></p>
+<details id="inbox-gaps" hidden><summary id="inbox-gap-count"></summary><ul id="inbox-gap-list"></ul></details>
+</div>
 <div class="inbox-tools">
+<label>Show <select id="inbox-view"><option value="open">Open</option><option value="recovered">Recovered</option></select></label>
+<label>Project <select id="inbox-project"><option value="">All projects</option></select></label>
 <label>Sort by <select id="inbox-sort"><option value="latest">Latest</option><option value="priority">Priority</option></select></label>
 <button class="inbox-action" id="inbox-refresh">Reload snapshot</button>
 </div>
