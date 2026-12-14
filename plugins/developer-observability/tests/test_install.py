@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import plistlib
 import stat
 import subprocess
 import sys
@@ -31,7 +32,7 @@ class InstallTests(unittest.TestCase):
                 env=env_home, capture_output=True, text=True, check=False)
             self.assertEqual(first.returncode, 0, first.stderr)
             self.assertIn('Wrote default config', first.stdout)
-            self.assertIn('Installed daily collect schedule', first.stdout)
+            self.assertIn('Installed twice-hourly collect schedule', first.stdout)
             self.assertEqual(stat.S_IMODE(cfg.stat().st_mode), 0o600)
             self.assertEqual(stat.S_IMODE(cfg.parent.stat().st_mode), 0o700)
             text = cfg.read_text()
@@ -49,6 +50,9 @@ class InstallTests(unittest.TestCase):
             body = plist.read_bytes()
             self.assertIn(b'com.ingpoc.developer-observability.collect', body)
             self.assertIn(b'collect', body)
+            job = plistlib.loads(body)
+            self.assertEqual(job['StartCalendarInterval'], [{'Minute': 10}, {'Minute': 40}])
+            self.assertIn('--preserve-files', job['ProgramArguments'])
             second = subprocess.run(
                 [sys.executable, str(ROOT / 'runtime' / 'install.py'), '--skip-deps', '--config', str(cfg)],
                 env=env_home, capture_output=True, text=True, check=False)
@@ -69,7 +73,7 @@ class InstallTests(unittest.TestCase):
                  '--config', str(cfg)],
                 env=env_home, capture_output=True, text=True, check=False)
             self.assertEqual(run.returncode, 0, run.stderr)
-            self.assertNotIn('Installed daily collect schedule', run.stdout)
+            self.assertNotIn('Installed twice-hourly collect schedule', run.stdout)
             self.assertFalse((home / 'Library/LaunchAgents/com.ingpoc.developer-observability.collect.plist').exists())
 
     def test_print_writes_nothing_and_projects_parse(self):

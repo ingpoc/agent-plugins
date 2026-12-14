@@ -85,6 +85,7 @@ def build_inbox(
     cursor: str | None = None,
     format: str = "full",
     sort: str = "priority",
+    view: str = "open",
 ) -> dict:
     """Production Inbox entry: ingest → reconcile → rank → public projection.
 
@@ -99,8 +100,10 @@ def build_inbox(
         now=now,
         project=project,
     )
+    if view not in {"open", "recovered"}:
+        raise ValueError("invalid_view: expected open or recovered")
     cadence = CadencePolicy()
-    if limit is None and format == "full":
+    if limit is None and format == "full" and view == "open":
         material = snap.snapshot_material(
             ranked, reconciled, now=now, cadence=cadence, project=project,
         )
@@ -159,6 +162,7 @@ def build_inbox(
         cursor=cursor,
         format=format,
         sort=sort,
+        recovered_view=view == "recovered",
     )
     if format == "compact":
         structured = page["structured"]

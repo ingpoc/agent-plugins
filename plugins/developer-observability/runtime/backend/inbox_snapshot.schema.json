@@ -240,6 +240,7 @@
       "required": ["stale", "sources"],
       "properties": {
         "stale": { "type": "boolean" },
+        "last_collection_at": { "type": "string", "format": "date-time", "maxLength": 40 },
         "sources": {
           "type": "array",
           "items": {

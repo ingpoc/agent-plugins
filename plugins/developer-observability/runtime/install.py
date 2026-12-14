@@ -1,4 +1,4 @@
-"""One install step: pinned MCP runtime in its own venv, default config once, daily collect schedule."""
+"""One install step: pinned MCP runtime in its own venv, default config once, twice-hourly collect schedule."""
 from __future__ import annotations
 
 import argparse
@@ -33,7 +33,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', type=Path, default=Path(os.environ.get('OBSERVABILITY_CONFIG') or configure.DEFAULT_CONFIG))
     parser.add_argument('--skip-deps', action='store_true', help='only write the default config (tests)')
-    parser.add_argument('--skip-schedule', action='store_true', help='do not install the daily collect LaunchAgent')
+    parser.add_argument('--skip-schedule', action='store_true', help='do not install the twice-hourly collect LaunchAgent')
     args = parser.parse_args(argv)
     if not args.skip_deps:
         install_deps(runtime_dir())
@@ -46,7 +46,7 @@ def main(argv=None) -> int:
         home = Path(os.environ.get('HOME') or Path.home())
         # launchctl only when HOME is the real user home (see launchctl_guard).
         path = schedule.install(plugin_root=ROOT, home=home, load=True)
-        print('Installed daily collect schedule ' + configure._tilde(path))
+        print('Installed twice-hourly collect schedule ' + configure._tilde(path))
         try:
             import ensure_codex_otel
             # Config merge only during install when HOME is sandboxed; receiver

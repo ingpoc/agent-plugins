@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.59
+
+- Report the last successful collection in the Inbox and refresh every 30 minutes by default without pruning.
+- Isolate missing, rotated, and non-regular project logs so one bad source cannot block the snapshot.
+- Give UI and MCP the same privacy-bounded issue explanation, verification state, and suggested next check.
+- Support project filtering and a Recovered view without removing history from evidence lookup.
+
 ## 0.1.58
 
 - Open Inbox evidence in a keyboard-dismissible dialog rather than below the list.

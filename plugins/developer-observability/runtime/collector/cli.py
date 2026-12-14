@@ -208,7 +208,7 @@ def _retain_junit_history(current, previous, events, now):
 
 
 def collect(specs, out, now=None, include_tests=False, window_h=ACTIVE_WINDOW_H, threshold_ms=HOTSPOT_MS,
-            test_threshold_ms=TEST_HOTSPOT_MS, config=None, home=None):
+            test_threshold_ms=TEST_HOTSPOT_MS, config=None, home=None, prune_expired=True):
     """Write every finding (ranked, never capped) and return counts that match what the read side lists.
 
     0.1.8: with a config, prune expired plugin-owned files afterwards and add `storage` findings."""
@@ -240,7 +240,8 @@ def collect(specs, out, now=None, include_tests=False, window_h=ACTIVE_WINDOW_H,
     path = _write(out, document)
     _retire_snapshot(out, previous_snapshot)
     if config is not None:
-        pruned = retention.prune(config, out, now=now, home=home)
+        if prune_expired:
+            pruned = retention.prune(config, out, now=now, home=home)
         storage = retention.report(config, out, home=home)
         document['storage'] = storage
         document['findings'].extend(retention.storage_findings(storage, document['generated_at']))
@@ -261,8 +262,9 @@ def collect(specs, out, now=None, include_tests=False, window_h=ACTIVE_WINDOW_H,
                                                  'incomplete': 0, 'failed_starts': 0}),
             'runtime_ms': int((time.perf_counter() - started) * 1000), 'peak_rss_mb': _peak_rss_mb(),
             'generated_at': document['generated_at'],
-            **({'pruned': {k: pruned[k] for k in ('moved', 'bytes', 'capped') if k in pruned},
-                'storage_bytes': storage['total_bytes'],
+            **({'pruned': {k: pruned[k] for k in ('moved', 'bytes', 'capped') if k in pruned}}
+               if pruned is not None else {}),
+            **({'storage_bytes': storage['total_bytes'],
                 'storage_over_threshold': [r['path'] for r in storage['paths'] if r['over_threshold']]}
                if storage is not None else {})}
 
@@ -316,6 +318,8 @@ def main(argv=None) -> int:
     parser.add_argument('--include-tests', action='store_true', help='count test-fixture and self-test sessions as real use')
     parser.add_argument('--json', action='store_true')
     parser.add_argument('--no-prune', action='store_true', help='skip 0.1.8 retention and storage findings')
+    parser.add_argument('--preserve-files', action='store_true',
+                        help='report storage findings without pruning plugin-owned files')
     parser.add_argument('--storage', action='store_true', help='report storage and a dry-run prune; no collect')
     parser.add_argument('--prune', action='store_true', help='with --storage: actually move expired files')
     args = parser.parse_args(argv)
@@ -330,7 +334,7 @@ def main(argv=None) -> int:
         return 2
     specs += [{'type': 'project_dir', 'path': d} for d in args.project_dir]
     summary = collect(specs, out_dir(config, args.out), **analysis_settings(config, True if args.include_tests else None),
-                      config=None if args.no_prune else config)
+                      config=None if args.no_prune else config, prune_expired=not args.preserve_files)
     if args.json:
         print(json.dumps(summary))
     else:
