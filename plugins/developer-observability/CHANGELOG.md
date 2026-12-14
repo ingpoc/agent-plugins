@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.62
+
+- Add `register-log PROJECT PATH` to enroll a project’s background-readable JSONL source without replacing existing settings.
+
 ## 0.1.61
 
 - Keep the last loaded Inbox visible when reloading the same filters fails; label it until a retry succeeds. Do not show the former project after a filter change.

@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import re
 import sys
+import stat
+import tempfile
 
 DEFAULT_CONFIG = Path.home() / '.config/developer-observability/config.json'
 DEFAULT_DATA = '~/.local/share/developer-observability/data'
@@ -68,6 +70,57 @@ def write_config(path: Path, config: dict) -> bool:
     return True
 
 
+def register_log(config_path: Path, project: str, log: Path) -> bool:
+    """Explicitly add one JSONL source without replacing any other settings."""
+    if not PROJECT_ID.fullmatch(project):
+        raise ValueError('project must be a lowercase id (letters, digits, hyphens)')
+    if config_path.is_symlink() or not config_path.is_file():
+        raise ValueError('register-log needs an existing, regular collector config (run install first)')
+    log = log.expanduser()
+    if not log.is_absolute():
+        raise ValueError('use an absolute path for the project log')
+    log = log.resolve()
+    if log.exists() and not log.is_file():
+        raise ValueError('project log must be a file')
+    home = Path.home().resolve()
+    if sys.platform == 'darwin' and any(log.is_relative_to(home / d) for d in ('Documents', 'Desktop', 'Downloads')):
+        raise ValueError('use a log outside macOS-protected folders for background collection')
+    before = config_path.read_bytes()
+    config = json.loads(before)
+    if not isinstance(config, dict):
+        raise ValueError('collector config must contain an object')
+    projects, collector = config.setdefault('projects', {}), config.setdefault('collector', {})
+    if not isinstance(projects, dict) or not isinstance(collector, dict):
+        raise ValueError('projects and collector must contain objects')
+    sources = collector.setdefault('sources', [])
+    if not isinstance(sources, list):
+        raise ValueError('collector.sources must contain a list')
+    for source in sources:
+        if not isinstance(source, dict) or not isinstance(source.get('path'), str):
+            continue
+        if Path(source['path']).expanduser().resolve() != log:
+            continue
+        if source.get('project') == project and source.get('type') == 'jsonl':
+            return False
+        raise ValueError('that path is already registered to a different project or source type')
+    projects.setdefault(project, {'label': project, 'labels': [], 'owners': []})
+    portable = str(Path('~') / log.relative_to(home)) if log.is_relative_to(home) else str(log)
+    sources.append({'type': 'jsonl', 'path': portable, 'project': project})
+    mode = stat.S_IMODE(config_path.stat().st_mode)
+    fd, name = tempfile.mkstemp(dir=config_path.parent, prefix='.register-log-')
+    try:
+        with os.fdopen(fd, 'w') as output:
+            os.fchmod(output.fileno(), mode)
+            json.dump(config, output, indent=2)
+            output.write('\n')
+        if config_path.read_bytes() != before:
+            raise ValueError('collector config changed during registration; retry')
+        os.replace(name, config_path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+    return True
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', type=Path, default=Path(os.environ.get('OBSERVABILITY_CONFIG') or DEFAULT_CONFIG))
@@ -75,8 +128,19 @@ def main(argv=None) -> int:
     parser.add_argument('--decider', help='optional local Decider script')
     parser.add_argument('--no-discover', action='store_true', help='only list configured projects')
     parser.add_argument('--project', action='append', default=[], help='id[,label=..][,labels=a|b][,owners=x|y]')
+    parser.add_argument('--register-log', nargs=2, metavar=('PROJECT', 'PATH'), help='add a JSONL log to the existing config')
     parser.add_argument('--print', action='store_true', help='print the config that would be written')
     args = parser.parse_args(argv)
+    if args.register_log:
+        if args.runtime or args.decider or args.no_discover or args.project or args.print:
+            parser.error('--register-log cannot be combined with config creation options')
+        project, path = args.register_log
+        try:
+            added = register_log(args.config.expanduser(), project, Path(path))
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(f'{"Registered" if added else "Already registered"} JSONL log for {project}; check Coverage after the next collection.')
+        return 0
     config = default_config()
     if args.runtime:
         config['runtime'] = _tilde(Path(args.runtime).expanduser().resolve())
