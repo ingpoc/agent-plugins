@@ -60,3 +60,63 @@ assert.equal(data.counts.tested, 48);
 console.log('PASS stale issue responses are discarded and scope controls remain wired');
 console.log('PASS pr=120 plus run=last keeps the #120 breadcrumb for 48 tested');
 console.log('PASS missing or current PR fills from the response, check refs shorten, Escape returns to the row');
+
+{
+  // Execute the same loader used by both the loopback viewer and MCP App.
+  const nodes = new Map();
+  const node = () => ({
+    textContent: '', hidden: false, dataset: {}, options: [],
+    append(item) { this.textContent += item.child.innerHTML; },
+    replaceChildren() {},
+  });
+  const $ = id => {
+    if (!nodes.has(id)) nodes.set(id, node());
+    return nodes.get(id);
+  };
+  const document = {createElement: () => ({append(el) { this.child = el; }})};
+  const http = false, inboxMode = true, inboxSelected = null;
+  const esc = v => String(v ?? ''), formatTime = stamp => stamp;
+  let inboxRequest = 0, evidenceRequest = 0, inboxPage = null, inboxScope = null;
+  let reply;
+  const inboxCall = async () => {
+    if (reply instanceof Error) throw reply;
+    return reply;
+  };
+  const snapshot = (title, id) => ({
+    hero: {id, title, project: 'fixture', band: 'high', state: 'Active'},
+    rows: [], snapshot_id: id, coverage: {last_collection_at: '2026-12-14T01:00:00Z'},
+    paging: {cursor: 'next-page'},
+  });
+  $('inbox-view').value = 'open';
+  $('inbox-sort').value = 'latest';
+  $('inbox-project').value = 'fixture';
+  const loadInbox = eval('(' + script.match(/async function loadInbox\([^)]*\) \{[\s\S]*?\n\}/)[0] + ')');
+
+  reply = snapshot('Known issue', 'first');
+  await loadInbox();
+  assert.match($('inbox-rows').textContent, /Known issue/);
+  reply = new Error('internal detail must not render');
+  const reloading = loadInbox();
+  assert.match($('inbox-rows').textContent, /Known issue/, 'do not clear while waiting');
+  await reloading;
+  assert.match($('inbox-status').textContent, /Showing the last loaded snapshot/);
+  assert.match($('inbox-rows').textContent, /Known issue/);
+  assert.equal(inboxPage.snapshot_id, 'first');
+  await loadInbox('next-page');
+  assert.match($('inbox-status').textContent, /Could not load more issues/);
+  assert.match($('inbox-rows').textContent, /Known issue/);
+
+  reply = snapshot('Updated issue', 'second');
+  await loadInbox();
+  assert.doesNotMatch($('inbox-rows').textContent, /Known issue/);
+  assert.match($('inbox-rows').textContent, /Updated issue/);
+  assert.equal($('inbox-status').textContent, '');
+  $('inbox-project').value = 'different';
+  reply = new Error('internal detail must not render');
+  await loadInbox();
+  assert.equal($('inbox-rows').textContent, '');
+  assert.equal(inboxPage, null);
+  assert.equal($('inbox-coverage').hidden, true);
+  assert.match($('inbox-status').textContent, /Unable to load Inbox/);
+  console.log('PASS reload failure retains the last good Inbox, retry replaces it, and another project never inherits old data');
+}

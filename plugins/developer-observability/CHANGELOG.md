@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.61
+
+- Keep the last loaded Inbox visible when reloading the same filters fails; label it until a retry succeeds. Do not show the former project after a filter change.
+
 ## 0.1.60
 
 - Keep the background job out of protected project checkout and storage scans. Report those sources as deferred and keep their prior findings, rather than hanging or presenting an empty source as healthy.

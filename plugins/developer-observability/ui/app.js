@@ -1011,6 +1011,7 @@ let inboxMode = false;
 let inboxRequest = 0;
 let evidenceRequest = 0;
 let inboxPage = null;
+let inboxScope = null;
 let inboxOpener = null;
 const evidenceDialog = $('inbox-evidence-dialog');
 
@@ -1100,20 +1101,30 @@ async function loadInbox(cursor) {
   const sort = $('inbox-sort').value;
   const project = $('inbox-project').value;
   $('inbox-sort').disabled = view === 'recovered';
-  if (!cursor) {
+  const scope = JSON.stringify([view, sort, project]);
+  const previous = inboxPage !== null && inboxScope === scope;
+  function clearRows() {
     ++evidenceRequest;
     $('inbox-evidence').textContent = '';
     $('inbox-rows').textContent = '';
     $('inbox-more').hidden = true;
   }
-  $('inbox-status').textContent = 'Loading snapshot…';
+  if (!cursor && !previous) {
+    inboxPage = null;
+    inboxScope = null;
+    clearRows();
+    $('inbox-coverage').hidden = true;
+  }
+  $('inbox-status').textContent = previous && !cursor ? 'Reloading snapshot…' : 'Loading snapshot…';
   $('inbox-more').disabled = true;
   try {
     const next = await inboxCall('/api/inbox', 'observability_inbox',
       {format: 'full', limit: 20, sort, view, ...(project ? {project_id: project} : {}), ...(cursor ? {cursor} : {})},
       {format: 'full', limit: 20, sort, state: view, ...(project ? {project} : {}), ...(cursor ? {cursor} : {})});
     if (request !== inboxRequest || !inboxMode) return;
+    if (!cursor) clearRows();
     inboxPage = next;
+    inboxScope = scope;
     const coverage = next.coverage || {};
     const stale = (coverage.sources || []).filter(r => r.status !== 'collected').map(r => `${r.source} (${r.status})`);
     const coverageNote = $('inbox-coverage');
@@ -1168,7 +1179,9 @@ async function loadInbox(cursor) {
     if (!cursor && inboxSelected) inspectInbox(inboxSelected);
   } catch (error) {
     if (request !== inboxRequest || !inboxMode) return;
-    $('inbox-status').textContent = `Unable to load Inbox: ${error.message}`;
+    $('inbox-status').textContent = previous
+      ? cursor ? 'Could not load more issues. Try again.' : 'Reload failed. Showing the last loaded snapshot. Try Reload snapshot again.'
+      : 'Unable to load Inbox. Try Reload snapshot again.';
   } finally {
     if (request === inboxRequest) $('inbox-more').disabled = false;
   }
