@@ -63,6 +63,10 @@ A manual close or inferred collector recovery without a passing check means
 a later pass of the same project, source and test is recovery evidence; a later
 failure under that identity is a regression. The active Inbox omits verified
 recoveries, but a direct evidence lookup can still show their bounded history.
+The viewer opens evidence in a keyboard-dismissible dialog and updates the
+address to the chosen issue. Use the row’s issue ID to distinguish otherwise
+identical check names. The MCP App opens the same evidence without changing
+the host’s address.
 
 ## Root-cause trail, timing and tokens
 

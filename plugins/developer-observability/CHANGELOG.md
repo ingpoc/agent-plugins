@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.58
+
+- Open Inbox evidence in a keyboard-dismissible dialog rather than below the list.
+- Keep the selected issue in viewer links across reload and browser history.
+- Give matching issue names distinct IDs, priority and last-seen context.
+
 ## 0.1.57
 
 - Give the browser and MCP App an Inbox backed by the same list/evidence tools, including a Latest sort and visible coverage gaps.

@@ -89,6 +89,38 @@ main{max-width:880px;margin:0 auto;padding:0 32px 72px}
 @media(max-width:480px){
 .custom{grid-template-columns:1fr}
 }
+/* Inbox: a readable list with a responsive, keyboard-native evidence dialog. */
+.scope [aria-pressed=true]{background:var(--card);color:var(--acc);border-color:var(--line);font-weight:700}
+#inbox-panel{max-width:960px;padding-top:26px}
+#inbox-panel h1{margin:0;font-size:clamp(1.55rem,4vw,2.1rem);letter-spacing:-.03em}
+.inbox-intro{margin:4px 0 16px;color:var(--mute)}
+.inbox-coverage{padding:10px 13px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--mute);overflow-wrap:anywhere}
+.inbox-coverage[data-limited=true]{border-left:3px solid var(--warn)}
+.inbox-tools{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin:18px 0 12px}
+.inbox-tools select,.inbox-action{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 12px;color:var(--ink);font:inherit}
+.inbox-action:hover,.inbox-tools select:hover{border-color:var(--acc)}
+.inbox-action:disabled{cursor:wait;opacity:.6}
+#inbox-rows{margin:0 0 14px;padding:0;list-style:none;border:1px solid var(--line);border-radius:12px;background:var(--card)}
+#inbox-rows:empty{display:none}
+#inbox-rows li+li{border-top:1px solid var(--line)}
+.inbox-row{display:grid;width:100%;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:4px 10px;border:0;background:none;color:var(--ink);text-align:left;text-decoration:none;padding:12px 14px;cursor:pointer;font:inherit}
+.inbox-row:hover{background:#f0f6f1}
+.inbox-row:focus-visible,.inbox-tools select:focus-visible{outline:2px solid var(--run);outline-offset:-2px}
+.inbox-label{font-weight:680;overflow-wrap:anywhere}
+.inbox-status-chip{font-size:1rem;font-weight:650;color:var(--acc);border-radius:99px;padding:1px 8px;background:#e7f2e9}
+.inbox-status-chip[data-state="Needs recheck"],.inbox-status-chip[data-flag="Regressed"]{color:var(--warn);background:#fbefe0}
+.inbox-meta{grid-column:1/-1;color:var(--mute);font-size:1rem;display:flex;gap:4px 12px;flex-wrap:wrap;overflow-wrap:anywhere}
+.inbox-meta code{font-size:inherit}
+#inbox-status:not(:empty){color:var(--mute);padding:6px 0}
+#inbox-evidence-dialog{width:min(580px,calc(100% - 24px));max-height:calc(100% - 24px);color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px;box-shadow:0 12px 48px #1f232640}
+#inbox-evidence-dialog::backdrop{background:#1f23266b}
+.inbox-dialog-bar{display:flex;gap:8px;justify-content:space-between;align-items:start}
+.inbox-dialog-bar h2{margin:0;font-size:1rem;color:var(--mute)}
+.inbox-dialog-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:end}
+#inbox-evidence h3{margin:14px 0 4px;font-size:1.35rem;overflow-wrap:anywhere}
+#inbox-evidence .inbox-meta{margin:0}
+#inbox-evidence ul{padding-left:1.2rem}
+@media(max-width:460px){#inbox-panel{padding-inline:14px}.inbox-row{grid-template-columns:minmax(0,1fr)}.inbox-status-chip{justify-self:start}.inbox-dialog-bar{flex-wrap:wrap}}
 @media(max-width:600px){
 .wrap,main{padding-left:18px;padding-right:18px}
 .scope .wrap{gap:4px}
@@ -175,14 +207,27 @@ main{max-width:880px;margin:0 auto;padding:0 32px 72px}
 <main id="main"><div class="error" id="error" hidden></div><div id="content"></div></main>
 <main id="inbox-panel" hidden>
 <h1>Issue Inbox</h1>
-<p id="inbox-coverage" role="status"></p>
-<button id="inbox-refresh">Reload snapshot</button>
-<label>Sort <select id="inbox-sort"><option value="latest">Latest</option><option value="priority">Priority</option></select></label>
+<p class="inbox-intro">Review findings and the evidence behind them.</p>
+<p class="inbox-coverage" id="inbox-coverage" role="status" hidden></p>
+<div class="inbox-tools">
+<label>Sort by <select id="inbox-sort"><option value="latest">Latest</option><option value="priority">Priority</option></select></label>
+<button class="inbox-action" id="inbox-refresh">Reload snapshot</button>
+</div>
 <p id="inbox-status" role="status"></p>
-<ul id="inbox-rows"></ul>
-<button id="inbox-more" hidden>More issues</button>
-<section id="inbox-evidence" aria-live="polite"></section>
+<ul id="inbox-rows" aria-label="Issues"></ul>
+<button class="inbox-action" id="inbox-more" hidden>More issues</button>
 </main>
+<dialog id="inbox-evidence-dialog" aria-labelledby="inbox-dialog-title">
+<div class="inbox-dialog-bar">
+<h2 id="inbox-dialog-title">Issue evidence</h2>
+<div class="inbox-dialog-actions">
+<button class="inbox-action" id="inbox-copy" hidden>Copy link</button>
+<button class="inbox-action" id="inbox-close" autofocus>Close</button>
+</div>
+</div>
+<p id="inbox-copy-status" role="status" hidden></p>
+<div id="inbox-evidence" aria-live="polite"></div>
+</dialog>
 <div id="layer"></div>
 <!--APP-->
 </body></html>
