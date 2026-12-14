@@ -78,13 +78,19 @@ console.log('PASS missing or current PR fills from the response, check refs shor
   const esc = v => String(v ?? ''), formatTime = stamp => stamp;
   let inboxRequest = 0, evidenceRequest = 0, inboxPage = null, inboxScope = null;
   let reply;
+  function syncInboxRail() {}
+  function renderInboxOverview(page) {
+    $('inbox-overview').hidden = false;
+    $('inbox-hero').textContent = page.hero.title;
+  }
+  const inboxRowControl = row => ({innerHTML: row.title});
   const inboxCall = async () => {
     if (reply instanceof Error) throw reply;
     return reply;
   };
   const snapshot = (title, id) => ({
     hero: {id, title, project: 'fixture', band: 'high', state: 'Active'},
-    rows: [], snapshot_id: id, coverage: {last_collection_at: '2026-12-14T01:00:00Z'},
+    rows: [{id: id + '-row', title, project: 'fixture'}], snapshot_id: id, coverage: {last_collection_at: '2026-12-14T01:00:00Z'},
     paging: {cursor: 'next-page'},
   });
   $('inbox-view').value = 'open';
@@ -98,6 +104,7 @@ console.log('PASS missing or current PR fills from the response, check refs shor
   reply = new Error('internal detail must not render');
   const reloading = loadInbox();
   assert.match($('inbox-rows').textContent, /Known issue/, 'do not clear while waiting');
+  assert.equal($('inbox-overview').hidden, false);
   await reloading;
   assert.match($('inbox-status').textContent, /Showing the last loaded snapshot/);
   assert.match($('inbox-rows').textContent, /Known issue/);
@@ -117,6 +124,42 @@ console.log('PASS missing or current PR fills from the response, check refs shor
   assert.equal($('inbox-rows').textContent, '');
   assert.equal(inboxPage, null);
   assert.equal($('inbox-coverage').hidden, true);
+  assert.equal($('inbox-overview').hidden, true);
   assert.match($('inbox-status').textContent, /Unable to load Inbox/);
   console.log('PASS reload failure retains the last good Inbox, retry replaces it, and another project never inherits old data');
+}
+
+{
+  // Rail labels and counts must not pretend to be session-to-session deltas.
+  const nodes = new Map();
+  const node = () => ({
+    textContent: '', hidden: false, children: [],
+    append(...items) { this.children.push(...items); },
+    replaceChildren(...items) { this.children = items; },
+  });
+  const $ = id => {
+    if (!nodes.has(id)) nodes.set(id, node());
+    return nodes.get(id);
+  };
+  const document = {createElement: node};
+  const inboxRowControl = row => ({title: row.title});
+  const render = eval('(' + script.match(/function renderInboxOverview\([^)]*\) \{[\s\S]*?\n\}/)[0] + ')');
+  const sample = {
+    hero: {title: 'May be older but ranks first', cause: 'Recorded failure'},
+    counts: {new: {value: 2, delta: 90}, regressions: {value: 1}, needs_decision: {value: 0}},
+    timeline: [{day:'2026-12-12',count:3},{day:'2026-12-13',count:0},{day:'missing',count:20801}],
+  };
+  render(sample, 'open', 'priority');
+  assert.match($('inbox-highlights').innerHTML, /<dt>New<\/dt><dd>2<\/dd>/);
+  assert.doesNotMatch($('inbox-highlights').innerHTML, /90|since last/i);
+  assert.equal($('inbox-hero').children[0].textContent, 'Top issue');
+  assert.equal($('inbox-timeline-summary').textContent, 'Failure timeline · 3 recorded in 2 days (UTC)');
+  assert.equal($('inbox-timeline-days').children.length, 2);
+  render(sample, 'open', 'latest');
+  assert.equal($('inbox-hero').children[0].textContent, 'Latest issue');
+  render(sample, 'recovered', 'latest');
+  assert.equal($('inbox-hero').children[0].textContent, 'Latest recovery');
+  assert.equal($('inbox-highlights').hidden, true);
+  assert.equal($('inbox-timeline').hidden, true);
+  console.log('PASS richer overview uses scoped values and observed timeline days, with no invented age or activity deltas');
 }

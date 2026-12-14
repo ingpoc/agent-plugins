@@ -3,6 +3,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'runtime'))
+from backend.inbox_ingest import _collector_triage
+from backend.inbox_public import _projects_contract
 from collector.analyze import Context, _finding
 
 
@@ -18,6 +20,24 @@ class OccurrenceEvidenceTests(unittest.TestCase):
                          'Failure with an empty message')
         self.assertEqual(result['event_timeline'][0]['safe_evidence']['version'], '0.2.94')
         self.assertEqual(result['event_timeline'][1]['safe_evidence']['first_error_line'], 'old error')
+
+    def test_project_rail_keeps_enrolled_projects_without_findings(self):
+        self.assertEqual(_projects_contract([], None, ["likeminded", "samantha", "likeminded"]),
+                         ["likeminded", "samantha"])
+        self.assertEqual(_projects_contract([], "likeminded", ["likeminded", "samantha"]),
+                         ["likeminded"])
+
+    def test_validation_launch_guidance_is_actionable_without_raw_log_text(self):
+        latest = {'tool': 'validation_api_start', 'first_error_line': 'raw private location'}
+        for kind, hint in [
+            ('validation_port_occupied', 'available validation port'),
+            ('validation_store_owned', 'separate validation database'),
+        ]:
+            summary, next_step = _collector_triage({'latest_evidence': {**latest, 'error_type': kind}})
+            self.assertTrue(summary)
+            self.assertIn(hint, next_step)
+            self.assertNotIn(latest['first_error_line'], summary + next_step)
+        self.assertEqual(_collector_triage({'latest_evidence': latest}), ('', ''))
 
 
 if __name__ == '__main__':

@@ -124,6 +124,53 @@ main{max-width:880px;margin:0 auto;padding:0 32px 72px}
 #inbox-evidence .inbox-meta{margin:0}
 #inbox-evidence ul{padding-left:1.2rem}
 @media(max-width:460px){#inbox-panel{padding-inline:14px}.inbox-row{grid-template-columns:minmax(0,1fr)}.inbox-status-chip{justify-self:start}.inbox-dialog-bar{flex-wrap:wrap}}
+/* The richer Inbox owns its theme; PR changes retains the existing theme. */
+body:has(#inbox-panel:not([hidden])){background:#15181c;color:#edf0f4}
+body:has(#inbox-panel:not([hidden])) .scope{background:#20252b;border-color:#343c45}
+body:has(#inbox-panel:not([hidden])) .scope .seg{color:#bac5d0}
+body:has(#inbox-panel:not([hidden])) .scope [aria-pressed=true]{background:#223449;color:#a7d0ff;border-color:#455d75}
+#inbox-panel{
+  --card:#20252b;--ink:#edf0f4;--mute:#bac5d0;--line:#3a454f;--acc:#9bdfc1;--warn:#ffd18a;--run:#9ccafa;
+  max-width:1500px;color:var(--ink);color-scheme:dark;
+}
+.inbox-layout{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:start}
+.inbox-content{min-width:0}
+.inbox-rail{display:none;border:1px solid var(--line);border-radius:12px;background:var(--card);padding:12px}
+.inbox-rail h2{font-size:1rem;margin:2px 0 8px;color:var(--mute);text-transform:uppercase;letter-spacing:.06em}
+.inbox-rail h2:not(:first-child){margin-top:18px}
+.inbox-rail button{display:block;width:100%;text-align:left;border:1px solid transparent;background:none;color:var(--ink);font:inherit;padding:7px 9px;border-radius:7px;cursor:pointer;overflow-wrap:anywhere}
+.inbox-rail button:hover,.inbox-rail button[aria-pressed=true]{background:#283d53;color:#c5e0ff}
+.inbox-rail button[aria-pressed=true]{border-color:#53738f;font-weight:680}
+.inbox-overview{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;margin:12px 0}
+.inbox-overview:not([hidden]){display:grid}
+.inbox-highlights{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0}
+.inbox-highlights div,.inbox-timeline,#inbox-hero:not(:empty){border:1px solid var(--line);border-radius:10px;background:var(--card)}
+.inbox-highlights div{padding:9px 10px}
+.inbox-highlights dt{color:var(--mute);font-size:1rem;overflow-wrap:anywhere}
+.inbox-highlights dd{margin:1px 0 0;font-weight:720;font-size:1.35rem}
+#inbox-hero:not(:empty){border-left:3px solid var(--run)}
+#inbox-hero h2{margin:10px 13px 0;font-size:1rem;color:var(--mute);text-transform:uppercase;letter-spacing:.05em}
+.inbox-hero-cause{margin:0 13px 12px;color:var(--mute);overflow-wrap:anywhere}
+.inbox-timeline{padding:9px 12px;color:var(--mute)}
+.inbox-timeline summary{cursor:pointer}
+.inbox-timeline ol{list-style:none;padding:0;margin:10px 0 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(72px,1fr));gap:6px}
+.inbox-timeline li{border:1px solid var(--line);border-radius:7px;text-align:center;padding:5px;font-size:1rem}
+.inbox-timeline strong{display:block;color:var(--ink);font-size:1.05rem}
+.inbox-coverage[data-limited=true]{border-left-color:var(--warn)}
+.inbox-row:hover{background:#293848}
+.inbox-row[aria-current=true]{background:#283d53;box-shadow:inset 3px 0 var(--run)}
+.inbox-status-chip{background:#254439}
+.inbox-status-chip[data-state="Needs recheck"],.inbox-status-chip[data-flag="Regressed"]{background:#49371d}
+#inbox-evidence-dialog{color-scheme:dark}
+@media(min-width:850px){
+ .inbox-layout{grid-template-columns:180px minmax(0,1fr)}
+ .inbox-rail{display:block;position:sticky;top:76px;max-height:calc(100vh - 92px);overflow:auto}
+ .inbox-tools label:has(#inbox-view),.inbox-tools label:has(#inbox-project){display:none}
+}
+@media(min-width:1150px){
+ .inbox-layout:has(#inbox-evidence-dialog[open]){grid-template-columns:180px minmax(0,1fr) minmax(300px, .75fr)}
+ #inbox-evidence-dialog[open]{position:sticky;top:76px;inset-inline:auto;margin:0;width:100%;max-height:calc(100vh - 92px);overflow:auto;box-shadow:none}
+}
 @media(max-width:600px){
 .wrap,main{padding-left:18px;padding-right:18px}
 .scope .wrap{gap:4px}
@@ -211,6 +258,14 @@ main{max-width:880px;margin:0 auto;padding:0 32px 72px}
 <main id="inbox-panel" hidden>
 <h1>Issue Inbox</h1>
 <p class="inbox-intro">Review findings and the evidence behind them.</p>
+<div class="inbox-layout">
+<nav class="inbox-rail" aria-label="Inbox views and projects">
+<h2>Views</h2>
+<div id="inbox-rail-views"><button type="button" data-inbox-view="open" aria-pressed="true">Open</button><button type="button" data-inbox-view="recovered" aria-pressed="false">Recovered</button></div>
+<h2>Projects</h2>
+<div id="inbox-rail-projects"></div>
+</nav>
+<section class="inbox-content" aria-label="Inbox findings">
 <div class="inbox-coverage" id="inbox-coverage" hidden>
 <p id="inbox-freshness" role="status"></p>
 <details id="inbox-gaps" hidden><summary id="inbox-gap-count"></summary><p id="inbox-manual-help" hidden>Scheduled scans skip protected checkouts and storage. Reload snapshot only reads the latest results; it does not start a scan. To update these sources, ask Codex on this Mac: “Run a foreground Developer Observability scan without pruning.” When it finishes, select Reload snapshot.</p><ul id="inbox-gap-list"></ul></details>
@@ -222,9 +277,14 @@ main{max-width:880px;margin:0 auto;padding:0 32px 72px}
 <button class="inbox-action" id="inbox-refresh">Reload snapshot</button>
 </div>
 <p id="inbox-status" role="status"></p>
+<section id="inbox-overview" class="inbox-overview" aria-label="Snapshot overview" hidden>
+<dl class="inbox-highlights" id="inbox-highlights"></dl>
+<div id="inbox-hero"></div>
+<details class="inbox-timeline" id="inbox-timeline" hidden><summary id="inbox-timeline-summary"></summary><ol id="inbox-timeline-days"></ol></details>
+</section>
 <ul id="inbox-rows" aria-label="Issues"></ul>
 <button class="inbox-action" id="inbox-more" hidden>More issues</button>
-</main>
+</section>
 <dialog id="inbox-evidence-dialog" aria-labelledby="inbox-dialog-title">
 <div class="inbox-dialog-bar">
 <h2 id="inbox-dialog-title">Issue evidence</h2>
@@ -236,6 +296,8 @@ main{max-width:880px;margin:0 auto;padding:0 32px 72px}
 <p id="inbox-copy-status" role="status" hidden></p>
 <div id="inbox-evidence" aria-live="polite"></div>
 </dialog>
+</div>
+</main>
 <div id="layer"></div>
 <!--APP-->
 </body></html>

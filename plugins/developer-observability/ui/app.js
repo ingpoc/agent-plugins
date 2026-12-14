@@ -995,6 +995,7 @@ document.addEventListener('toggle', event => {
 
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape') {
+    if (inboxMode && evidenceDialog.open && wideInbox.matches) { dismissInboxIssue(); event.preventDefault(); return; }
     if (drawer) { closeDrawer(); event.preventDefault(); return; }
     closePops();
   }
@@ -1014,6 +1015,101 @@ let inboxPage = null;
 let inboxScope = null;
 let inboxOpener = null;
 const evidenceDialog = $('inbox-evidence-dialog');
+const wideInbox = matchMedia('(min-width: 1150px)');
+
+function showInboxInspector() {
+  if (!evidenceDialog.open) {
+    if (wideInbox.matches) evidenceDialog.show();
+    else evidenceDialog.showModal();
+    $('inbox-close').focus({preventScroll: true});
+  }
+}
+wideInbox.addEventListener('change', () => {
+  if (!evidenceDialog.open) return;
+  evidenceDialog.close();
+  showInboxInspector();
+});
+
+function syncInboxRail() {
+  for (const button of $('inbox-rail-views').querySelectorAll('button')) {
+    button.setAttribute('aria-pressed', String(button.dataset.inboxView === $('inbox-view').value));
+  }
+  const group = $('inbox-rail-projects');
+  const field = $('inbox-project');
+  const present = [...group.querySelectorAll('button')];
+  const options = Array.from(field.options);
+  if (present.length !== options.length || present.some((button, i) => button.dataset.inboxProject !== options[i].value)) {
+    group.replaceChildren(...options.map(option => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.inboxProject = option.value;
+      button.textContent = option.text;
+      return button;
+    }));
+  }
+  for (const button of group.querySelectorAll('button')) {
+    button.setAttribute('aria-pressed', String(button.dataset.inboxProject === field.value));
+  }
+}
+
+function inboxRowControl(row, view) {
+  const control = document.createElement(http ? 'a' : 'button');
+  control.className = 'inbox-row';
+  control.dataset.issueId = row.id;
+  if (inboxSelected?.id === row.id) control.setAttribute('aria-current', 'true');
+  if (http) control.href = inboxUrl(row).href;
+  else control.type = 'button';
+  control.innerHTML = `<span class="inbox-label">${esc(row.title)}</span>
+    <span class="inbox-status-chip" data-state="${esc(row.state)}" data-flag="${esc(row.flag)}">${esc(row.state === 'Resolved' ? 'Recovered' : row.state)}${row.flag && view === 'open' ? ' · ' + esc(row.flag) : ''}</span>
+    <span class="inbox-meta"><span>${esc(row.project)} · ${esc(row.band)} priority</span><code>${esc(row.id)}</code>
+    ${row.last_seen ? '<span>Last seen ' + esc(formatTime(row.last_seen, true)) + ' IST</span>' : ''}</span>`;
+  control.onclick = event => {
+    if (http && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
+    event.preventDefault();
+    openInboxIssue(row, control);
+  };
+  return control;
+}
+
+function renderInboxOverview(page, view, sort) {
+  const overview = $('inbox-overview');
+  overview.hidden = false;
+  const highlights = $('inbox-highlights');
+  highlights.hidden = view !== 'open';
+  const labels = [['new', 'New'], ['regressions', 'Regressions'], ['needs_decision', 'Need a decision']];
+  highlights.innerHTML = labels.map(([key, label]) => {
+    const value = page.counts?.[key]?.value;
+    const display = Number.isSafeInteger(value) && value >= 0 ? value : '—';
+    return `<div><dt>${label}</dt><dd>${display}</dd></div>`;
+  }).join('');
+  const hero = $('inbox-hero');
+  hero.replaceChildren();
+  if (page.hero) {
+    const heading = document.createElement('h2');
+    heading.textContent = view === 'recovered' ? 'Latest recovery' : sort === 'latest' ? 'Latest issue' : 'Top issue';
+    hero.append(heading, inboxRowControl(page.hero, view));
+    if (page.hero.cause) {
+      const cause = document.createElement('p');
+      cause.className = 'inbox-hero-cause';
+      cause.textContent = page.hero.cause;
+      hero.append(cause);
+    }
+  }
+  const days = (page.timeline || []).filter(day => /^\d{4}-\d{2}-\d{2}$/.test(day.day) && Number.isSafeInteger(day.count) && day.count >= 0);
+  $('inbox-timeline').hidden = view !== 'open' || !days.length;
+  const total = days.reduce((sum, day) => sum + day.count, 0);
+  $('inbox-timeline-summary').textContent = `Failure timeline · ${total} recorded in ${days.length} days (UTC)`;
+  $('inbox-timeline-days').replaceChildren(...days.map(day => {
+    const li = document.createElement('li');
+    const date = document.createElement('time');
+    date.dateTime = day.day;
+    date.textContent = day.day.slice(5);
+    const value = document.createElement('strong');
+    value.textContent = String(day.count);
+    li.append(date, value);
+    return li;
+  }));
+}
 
 function issueFromUrl() {
   const id = new URL(location.href).searchParams.get('issue');
@@ -1034,11 +1130,22 @@ function inboxUrl(issue) {
   return url;
 }
 
-function dismissInboxIssue({updateUrl = true} = {}) {
+function highlightInboxIssue() {
+  for (const control of $('inbox-panel').querySelectorAll('[data-issue-id]')) {
+    if (control.dataset.issueId === inboxSelected?.id) control.setAttribute('aria-current', 'true');
+    else control.removeAttribute('aria-current');
+  }
+}
+
+function dismissInboxIssue({updateUrl = true, restoreFocus = true} = {}) {
   ++evidenceRequest;
+  const previousId = inboxSelected?.id;
   inboxSelected = null;
+  highlightInboxIssue();
   if (evidenceDialog.open) evidenceDialog.close();
-  if (inboxOpener?.isConnected) inboxOpener.focus({preventScroll: true});
+  const opener = inboxOpener?.isConnected ? inboxOpener
+    : [...$('inbox-panel').querySelectorAll('[data-issue-id]')].find(node => node.dataset.issueId === previousId);
+  if (restoreFocus) opener?.focus({preventScroll: true});
   inboxOpener = null;
   if (http && updateUrl && issueFromUrl()) history.replaceState(history.state, '', inboxUrl(null));
 }
@@ -1058,12 +1165,13 @@ async function inboxCall(path, name, args, params) {
 
 async function inspectInbox(issue) {
   inboxSelected = issue;
+  highlightInboxIssue();
   const request = ++evidenceRequest;
   const panel = $('inbox-evidence');
   panel.textContent = 'Loading evidence…';
   $('inbox-copy-status').hidden = true;
   $('inbox-copy').hidden = !http;
-  if (!evidenceDialog.open) evidenceDialog.showModal();
+  showInboxInspector();
   try {
     const snapshot = inboxPage.snapshot_id;
     const data = await inboxCall('/api/inbox/evidence', 'observability_inspect_issue',
@@ -1107,6 +1215,10 @@ async function loadInbox(cursor) {
     ++evidenceRequest;
     $('inbox-evidence').textContent = '';
     $('inbox-rows').textContent = '';
+    $('inbox-hero').textContent = '';
+    $('inbox-highlights').textContent = '';
+    $('inbox-timeline-days').textContent = '';
+    $('inbox-overview').hidden = true;
     $('inbox-more').hidden = true;
   }
   if (!cursor && !previous) {
@@ -1152,26 +1264,15 @@ async function loadInbox(cursor) {
         known.add(value);
       }
     }
-    const rows = [...(!cursor && next.hero ? [next.hero] : []), ...next.rows];
+    syncInboxRail();
+    if (!cursor) renderInboxOverview(next, view, sort);
+    const rows = next.rows || [];
     for (const row of rows) {
       const li = document.createElement('li');
-      const control = document.createElement(http ? 'a' : 'button');
-      control.className = 'inbox-row';
-      if (http) control.href = inboxUrl(row).href;
-      else control.type = 'button';
-      control.innerHTML = `<span class="inbox-label">${esc(row.title)}</span>
-        <span class="inbox-status-chip" data-state="${esc(row.state)}" data-flag="${esc(row.flag)}">${esc(row.state === 'Resolved' ? 'Recovered' : row.state)}${row.flag && view === 'open' ? ' · ' + esc(row.flag) : ''}</span>
-        <span class="inbox-meta"><span>${esc(row.project)} · ${esc(row.band)} priority</span><code>${esc(row.id)}</code>
-        ${row.last_seen ? '<span>Last seen ' + esc(formatTime(row.last_seen, true)) + ' IST</span>' : ''}</span>`;
-      control.onclick = event => {
-        if (http && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
-        event.preventDefault();
-        openInboxIssue(row, control);
-      };
-      li.append(control);
+      li.append(inboxRowControl(row, view));
       $('inbox-rows').append(li);
     }
-    $('inbox-status').textContent = !cursor && !rows.length
+    $('inbox-status').textContent = !cursor && !next.hero && !rows.length
       ? view === 'recovered' ? 'No verified recoveries recorded in this snapshot.'
         : 'No open issues in this snapshot. Check Recovered for verified fixes.'
       : '';
@@ -1196,8 +1297,10 @@ function showView(inbox) {
   $('pr-scope').hidden = inbox;
   $('main').hidden = inbox;
   $('inbox-panel').hidden = !inbox;
-  if (inbox) loadInbox();
-  else {
+  if (inbox) {
+    syncInboxRail();
+    loadInbox();
+  } else {
     dismissInboxIssue({updateUrl: false});
     load();
   }
@@ -1230,9 +1333,25 @@ $('show-inbox').onclick = () => showView(true);
 $('show-changes').onclick = () => showView(false);
 $('inbox-refresh').onclick = () => loadInbox();
 function changeInboxFilter() {
-  if (http) history.replaceState(history.state, '', inboxUrl(inboxSelected));
+  if (inboxSelected) { inboxOpener = null; dismissInboxIssue({updateUrl: false, restoreFocus: false}); }
+  syncInboxRail();
+  if (http) history.replaceState(history.state, '', inboxUrl(null));
   loadInbox();
 }
+$('inbox-rail-views').onclick = event => {
+  const button = event.target.closest('[data-inbox-view]');
+  if (button && $('inbox-view').value !== button.dataset.inboxView) {
+    $('inbox-view').value = button.dataset.inboxView;
+    changeInboxFilter();
+  }
+};
+$('inbox-rail-projects').onclick = event => {
+  const button = event.target.closest('[data-inbox-project]');
+  if (button && $('inbox-project').value !== button.dataset.inboxProject) {
+    $('inbox-project').value = button.dataset.inboxProject;
+    changeInboxFilter();
+  }
+};
 $('inbox-sort').onchange = changeInboxFilter;
 $('inbox-view').onchange = changeInboxFilter;
 $('inbox-project').onchange = changeInboxFilter;
