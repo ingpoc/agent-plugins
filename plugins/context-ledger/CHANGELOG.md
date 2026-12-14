@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.47
+
+- Keep Decisions available while Activity is loading or unavailable. Mark dependent outcomes as unavailable rather than zero, and retry Activity without reloading Decisions.
+- Keep the mobile Outcomes panel within the viewport and hide inactive panels.
+
 ## 0.1.46
 
 - One deadline per call, no retry. Non-2xx, empty, and 202 are errors. A ledger that will not open stays up and returns the same `unavailable` state as a missing binding. Attempts append to `attempts.jsonl` outside SQLite; a failed write counts `log_drop` on stderr.
