@@ -1011,9 +1011,40 @@ let inboxMode = false;
 let inboxRequest = 0;
 let evidenceRequest = 0;
 let inboxPage = null;
-const requestedInboxIssue = new URL(location.href).searchParams.get('issue');
-let inboxSelected = requestedInboxIssue?.includes(':')
-  ? {id: requestedInboxIssue, project: requestedInboxIssue.split(':', 1)[0]} : null;
+let inboxOpener = null;
+const evidenceDialog = $('inbox-evidence-dialog');
+
+function issueFromUrl() {
+  const id = new URL(location.href).searchParams.get('issue');
+  return id?.includes(':') ? {id, project: id.split(':', 1)[0]} : null;
+}
+
+let inboxSelected = issueFromUrl();
+
+function inboxUrl(issue) {
+  const url = new URL(location.href);
+  url.search = '';
+  url.hash = '';
+  url.searchParams.set('view', 'inbox');
+  url.searchParams.set('sort', $('inbox-sort').value);
+  if (issue) url.searchParams.set('issue', issue.id);
+  return url;
+}
+
+function dismissInboxIssue({updateUrl = true} = {}) {
+  ++evidenceRequest;
+  inboxSelected = null;
+  if (evidenceDialog.open) evidenceDialog.close();
+  if (inboxOpener?.isConnected) inboxOpener.focus({preventScroll: true});
+  inboxOpener = null;
+  if (http && updateUrl && issueFromUrl()) history.replaceState(history.state, '', inboxUrl(null));
+}
+
+function openInboxIssue(issue, opener) {
+  inboxOpener = opener;
+  if (http && issueFromUrl()?.id !== issue.id) history.pushState(history.state, '', inboxUrl(issue));
+  inspectInbox(issue);
+}
 
 async function inboxCall(path, name, args, params) {
   if (!http) return tool(name, args);
@@ -1027,14 +1058,28 @@ async function inspectInbox(issue) {
   const request = ++evidenceRequest;
   const panel = $('inbox-evidence');
   panel.textContent = 'Loading evidence…';
+  $('inbox-copy-status').hidden = true;
+  $('inbox-copy').hidden = !http;
+  if (!evidenceDialog.open) evidenceDialog.showModal();
   try {
     const snapshot = inboxPage.snapshot_id;
     const data = await inboxCall('/api/inbox/evidence', 'observability_inspect_issue',
       {project_id: issue.project, issue_id: issue.id, snapshot_id: snapshot, inbox: true, limit: 3},
       {project: issue.project, issue: issue.id, snapshot_id: snapshot, limit: 3});
     if (request !== evidenceRequest || !inboxMode) return;
-    panel.innerHTML = `<h2>${esc(data.title || issue.title)}</h2><p>${esc(data.state || issue.state)} · ${esc(issue.project)}</p><ul>${data.events.map(e =>
-      `<li>${esc(e.outcome)} · ${esc(e.at || 'time not recorded')}</li>`).join('')}</ul>`;
+    const timestamp = new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+    });
+    const events = data.events.map(e => {
+      const at = e.at ? new Date(e.at) : null;
+      const checked = at && Number.isFinite(+at);
+      const time = checked ? `<time datetime="${esc(e.at)}">${esc(timestamp.format(at))} IST</time>` : 'time not recorded';
+      return `<li>${esc(e.outcome)} · ${time}</li>`;
+    }).join('');
+    panel.innerHTML = `<h3>${esc(data.title || issue.title || 'Issue')}</h3>
+      <p class="inbox-meta"><span>${esc(data.state || issue.state || 'Unknown')}</span><span>${esc(issue.project)}</span><code>${esc(issue.id)}</code></p>
+      ${events ? '<ul>' + events + '</ul>' : '<p>No timestamped evidence is available.</p>'}`;
   } catch (error) {
     if (request !== evidenceRequest || !inboxMode) return;
     panel.textContent = error.message === 'snapshot_changed'
@@ -1053,6 +1098,7 @@ async function loadInbox(cursor) {
     $('inbox-more').hidden = true;
   }
   $('inbox-status').textContent = 'Loading snapshot…';
+  $('inbox-more').disabled = true;
   try {
     const next = await inboxCall('/api/inbox', 'observability_inbox',
       {format: 'full', limit: 20, sort, ...(cursor ? {cursor} : {})},
@@ -1061,18 +1107,29 @@ async function loadInbox(cursor) {
     inboxPage = next;
     const coverage = next.coverage || {};
     const stale = (coverage.sources || []).filter(r => r.status !== 'collected').map(r => `${r.source} (${r.status})`);
-    $('inbox-coverage').textContent = stale.length
+    const coverageNote = $('inbox-coverage');
+    coverageNote.hidden = false;
+    coverageNote.dataset.limited = String(Boolean(stale.length));
+    coverageNote.textContent = stale.length
       ? `Coverage gaps: ${stale.join(', ')}`
       : 'No coverage gaps reported in this snapshot.';
     const rows = [...(!cursor && next.hero ? [next.hero] : []), ...next.rows];
     for (const row of rows) {
       const li = document.createElement('li');
-      const button = document.createElement('button');
-      button.className = 'seg';
-      button.textContent = `${row.title} · ${row.project} · ${row.state}${row.flag ? ' · ' + row.flag : ''}`;
-      button.onclick = () => inspectInbox(row);
-      li.append(button);
-      if (row.last_seen) li.append(document.createTextNode(` Last seen ${formatTime(row.last_seen, true)}`));
+      const control = document.createElement(http ? 'a' : 'button');
+      control.className = 'inbox-row';
+      if (http) control.href = inboxUrl(row).href;
+      else control.type = 'button';
+      control.innerHTML = `<span class="inbox-label">${esc(row.title)}</span>
+        <span class="inbox-status-chip" data-state="${esc(row.state)}" data-flag="${esc(row.flag)}">${esc(row.state)}${row.flag ? ' · ' + esc(row.flag) : ''}</span>
+        <span class="inbox-meta"><span>${esc(row.project)} · ${esc(row.band)} priority</span><code>${esc(row.id)}</code>
+        ${row.last_seen ? '<span>Last seen ' + esc(formatTime(row.last_seen, true)) + ' IST</span>' : ''}</span>`;
+      control.onclick = event => {
+        if (http && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
+        event.preventDefault();
+        openInboxIssue(row, control);
+      };
+      li.append(control);
       $('inbox-rows').append(li);
     }
     $('inbox-status').textContent = !cursor && !rows.length
@@ -1083,6 +1140,8 @@ async function loadInbox(cursor) {
   } catch (error) {
     if (request !== inboxRequest || !inboxMode) return;
     $('inbox-status').textContent = `Unable to load Inbox: ${error.message}`;
+  } finally {
+    if (request === inboxRequest) $('inbox-more').disabled = false;
   }
 }
 
@@ -1096,13 +1155,42 @@ function showView(inbox) {
   $('main').hidden = inbox;
   $('inbox-panel').hidden = !inbox;
   if (inbox) loadInbox();
-  else load();
+  else {
+    dismissInboxIssue({updateUrl: false});
+    load();
+  }
 }
+
+$('inbox-close').onclick = () => dismissInboxIssue();
+evidenceDialog.addEventListener('cancel', event => {
+  event.preventDefault();
+  dismissInboxIssue();
+});
+$('inbox-copy').onclick = async () => {
+  if (!inboxSelected) return;
+  const status = $('inbox-copy-status');
+  status.hidden = false;
+  try {
+    await navigator.clipboard.writeText(inboxUrl(inboxSelected).href);
+    status.textContent = 'Issue link copied.';
+  } catch {
+    status.textContent = 'Copy the issue link from the browser address bar.';
+  }
+};
+window.addEventListener('popstate', () => {
+  if (!http || !inboxMode) return;
+  const selected = issueFromUrl();
+  if (selected && inboxPage) inspectInbox(selected);
+  else dismissInboxIssue({updateUrl: false});
+});
 
 $('show-inbox').onclick = () => showView(true);
 $('show-changes').onclick = () => showView(false);
 $('inbox-refresh').onclick = () => loadInbox();
-$('inbox-sort').onchange = () => loadInbox();
+$('inbox-sort').onchange = () => {
+  if (http) history.replaceState(history.state, '', inboxUrl(inboxSelected));
+  loadInbox();
+};
 $('inbox-more').onclick = () => { if (inboxPage?.paging?.cursor) loadInbox(inboxPage.paging.cursor); };
 
 function init() {
@@ -1113,6 +1201,7 @@ function init() {
   urlState();
   $('time-label').textContent = timeLabel;
   const q = new URL(location.href).searchParams;
+  if (q.get('sort') === 'priority') $('inbox-sort').value = 'priority';
   const startInInbox = q.get('view') === 'inbox' ||
     (!q.has('view') && !['project', 'pr', 'round', 'run', 'from', 'to'].some(key => q.has(key)));
   if (http) showView(startInInbox);
