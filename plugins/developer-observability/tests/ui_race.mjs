@@ -61,105 +61,37 @@ console.log('PASS stale issue responses are discarded and scope controls remain 
 console.log('PASS pr=120 plus run=last keeps the #120 breadcrumb for 48 tested');
 console.log('PASS missing or current PR fills from the response, check refs shorten, Escape returns to the row');
 
-{
-  // Execute the same loader used by both the loopback viewer and MCP App.
-  const nodes = new Map();
-  const node = () => ({
-    textContent: '', hidden: false, dataset: {}, options: [],
-    append(item) { this.textContent += item.child.innerHTML; },
-    replaceChildren() {},
-  });
-  const $ = id => {
-    if (!nodes.has(id)) nodes.set(id, node());
-    return nodes.get(id);
-  };
-  const document = {createElement: () => ({append(el) { this.child = el; }})};
-  const http = false, inboxMode = true, inboxSelected = null;
-  const esc = v => String(v ?? ''), formatTime = stamp => stamp;
-  let inboxRequest = 0, evidenceRequest = 0, inboxPage = null, inboxScope = null;
-  let reply;
-  function syncInboxRail() {}
-  function renderInboxOverview(page) {
-    $('inbox-overview').hidden = false;
-    $('inbox-hero').textContent = page.hero.title;
-  }
-  const inboxRowControl = row => ({innerHTML: row.title});
-  const inboxCall = async () => {
-    if (reply instanceof Error) throw reply;
-    return reply;
-  };
-  const snapshot = (title, id) => ({
-    hero: {id, title, project: 'fixture', band: 'high', state: 'Active'},
-    rows: [{id: id + '-row', title, project: 'fixture'}], snapshot_id: id, coverage: {last_collection_at: '2026-12-14T01:00:00Z'},
-    paging: {cursor: 'next-page'},
-  });
-  $('inbox-view').value = 'open';
-  $('inbox-sort').value = 'latest';
-  $('inbox-project').value = 'fixture';
-  const loadInbox = eval('(' + script.match(/async function loadInbox\([^)]*\) \{[\s\S]*?\n\}/)[0] + ')');
-
-  reply = snapshot('Known issue', 'first');
-  await loadInbox();
-  assert.match($('inbox-rows').textContent, /Known issue/);
-  reply = new Error('internal detail must not render');
-  const reloading = loadInbox();
-  assert.match($('inbox-rows').textContent, /Known issue/, 'do not clear while waiting');
-  assert.equal($('inbox-overview').hidden, false);
-  await reloading;
-  assert.match($('inbox-status').textContent, /Showing the last loaded snapshot/);
-  assert.match($('inbox-rows').textContent, /Known issue/);
-  assert.equal(inboxPage.snapshot_id, 'first');
-  await loadInbox('next-page');
-  assert.match($('inbox-status').textContent, /Could not load more issues/);
-  assert.match($('inbox-rows').textContent, /Known issue/);
-
-  reply = snapshot('Updated issue', 'second');
-  await loadInbox();
-  assert.doesNotMatch($('inbox-rows').textContent, /Known issue/);
-  assert.match($('inbox-rows').textContent, /Updated issue/);
-  assert.equal($('inbox-status').textContent, '');
-  $('inbox-project').value = 'different';
-  reply = new Error('internal detail must not render');
-  await loadInbox();
-  assert.equal($('inbox-rows').textContent, '');
-  assert.equal(inboxPage, null);
-  assert.equal($('inbox-coverage').hidden, true);
-  assert.equal($('inbox-overview').hidden, true);
-  assert.match($('inbox-status').textContent, /Unable to load Inbox/);
-  console.log('PASS reload failure retains the last good Inbox, retry replaces it, and another project never inherits old data');
-}
-
-{
-  // Rail labels and counts must not pretend to be session-to-session deltas.
-  const nodes = new Map();
-  const node = () => ({
-    textContent: '', hidden: false, children: [],
-    append(...items) { this.children.push(...items); },
-    replaceChildren(...items) { this.children = items; },
-  });
-  const $ = id => {
-    if (!nodes.has(id)) nodes.set(id, node());
-    return nodes.get(id);
-  };
-  const document = {createElement: node};
-  const inboxRowControl = row => ({title: row.title});
-  const render = eval('(' + script.match(/function renderInboxOverview\([^)]*\) \{[\s\S]*?\n\}/)[0] + ')');
-  const sample = {
-    hero: {title: 'May be older but ranks first', cause: 'Recorded failure'},
-    counts: {new: {value: 2, delta: 90}, regressions: {value: 1}, needs_decision: {value: 0}},
-    timeline: [{day:'2026-12-12',count:3},{day:'2026-12-13',count:0},{day:'missing',count:20801}],
-  };
-  render(sample, 'open', 'priority');
-  assert.match($('inbox-highlights').innerHTML, /<dt>New<\/dt><dd>2<\/dd>/);
-  assert.doesNotMatch($('inbox-highlights').innerHTML, /90|since last/i);
-  assert.equal($('inbox-hero').children[0].textContent, 'Top issue');
-  assert.equal($('inbox-timeline-summary').textContent, 'Failure timeline · 3 recorded in 2 days (UTC)');
-  assert.equal($('inbox-timeline-days').children.length, 2);
-  render(sample, 'open', 'latest');
-  assert.equal($('inbox-hero').children[0].textContent, 'Latest issue');
-  render(sample, 'recovered', 'latest');
-  assert.equal($('inbox-hero').children[0].textContent, 'Latest recovery');
-  assert.equal($('inbox-highlights').hidden, true);
-  assert.equal($('inbox-timeline').hidden, true);
-  console.log('PASS richer overview uses scoped values and observed timeline days, with no invented age or activity deltas');
-}
+// Both UI transports use this loader; exercise two-page and overlapping requests.
+const {createInboxLoader, inboxRail} = await import('../ui/inbox-data.js');
+const fake = (id, rows, cursor = null) => ({
+  kind: 'inbox_page', format: 'full', snapshot_id: id, scope_digest: 'open',
+  rows, paging: {cursor},
+});
+const top = {id:'a',band:'Critical',last_seen:'2026-12-14T00:00Z',cause_parts:{check:'audio'}};
+const older = {id:'b',band:'High',last_seen:'2026-12-01T00:00Z',cause_parts:{check:'audio'}};
+const load = createInboxLoader(async (_scope, cursor) => cursor ? fake('same',[older]) : fake('same',[top],'next'));
+assert.deepEqual((await load({})).page.rows,[top,older]);
+const mismatch = createInboxLoader(async (_scope, cursor) => cursor ? fake('other',[older]) : fake('same',[top],'next'));
+assert.match((await mismatch({})).error.message,/snapshot_changed/);
+const loop = createInboxLoader(async () => fake('same',[top],'next'));
+assert.match((await loop({})).error.message,/invalid_cursor/);
+let settle;
+const race = createInboxLoader(({slow}) => slow ? new Promise(resolve => { settle = resolve; }) : fake('later',[older]));
+const early = race({slow:true});
+assert.equal((await race({})).page.snapshot_id,'later');
+settle(fake('early',[top]));
+assert.equal(await early,null);
+assert.deepEqual(inboxRail([top,older,{band:'Low',last_seen:'unknown'}], {sources:[
+  {source:'fresh',status:'collected'},{source:'one',status:'stale'},{source:'two',status:'deferred'}
+]}), {
+  bands:[{band:'Critical',count:1},{band:'High',count:1},{band:'Low',count:1}],
+  failing_checks:[{check:'audio',count:2}],
+  oldest_open:{issue_id:'b',last_seen:older.last_seen},
+  coverage_gaps:[{source:'one',status:'stale'},{source:'two',status:'deferred'}],
+});
+const inbox = await readFile(new URL('../ui/inbox.js', import.meta.url),'utf8');
+assert.match(inbox,/S\.scope === JSON\.stringify\(scope\)/);
+assert.match(inbox,/if \(!same\) S\.page = null/);
+assert.match(inbox,/Showing the last loaded snapshot/);
+assert.doesNotMatch(inbox,/Fixture|cd\.delta|20801/);
+console.log('PASS complete snapshot pagination, scope races, real coverage and oldest timestamps');

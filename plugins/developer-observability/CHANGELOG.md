@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.64
+
+- Restore the preview Inbox layout with its vertical action cards, timeline, views and projects, and right-hand evidence rail. Snapshot counts and filters cover all pages; failed reloads keep the last good result for the same scope.
+
 ## 0.1.63
 
 - Richer Inbox with project navigation, scoped counts, a seven-day evidence timeline, and an adjacent issue inspector.

@@ -1,8 +1,9 @@
+import {bootInbox} from './inbox.js';
 import {App} from '@modelcontextprotocol/ext-apps';
 
 const $ = id => document.getElementById(id);
 const http = Boolean(globalThis.DEVOBS_VIEWER);
-const app = http ? null : new App({name: 'Developer observability', version: '0.1.2'});
+const app = http ? null : new App({name: 'Developer observability', version: '0.1.64'});
 const colors = {
   regressed: '#b3261e', blocked: '#d4583f', in_progress: '#2457a6', untested: '#cfd2ce',
   parked: '#d9a441', resolved: '#25684c', new: '#2457a6', reoccurred: '#9a5b00',
@@ -878,6 +879,7 @@ function scale(delta) {
 }
 
 document.addEventListener('click', event => {
+  if (event.target.closest('#exact-inbox')) return;
   const band = event.target.closest('[data-run]');
   if (band?.dataset.run) { setRun(band.dataset.run); return; }
   const missing = event.target.closest('[data-run-missing]');
@@ -994,8 +996,8 @@ document.addEventListener('toggle', event => {
 }, true);
 
 document.addEventListener('keydown', event => {
+  if ($('main').hidden || event.target.closest?.('#exact-inbox')) return;
   if (event.key === 'Escape') {
-    if (inboxMode && evidenceDialog.open && wideInbox.matches) { dismissInboxIssue(); event.preventDefault(); return; }
     if (drawer) { closeDrawer(); event.preventDefault(); return; }
     closePops();
   }
@@ -1007,356 +1009,6 @@ $('to').onchange = setWindow;
 $('range-from').onchange = () => applyBrush(Number($('range-from').value), Number($('range-to').value), true);
 $('range-to').onchange = () => applyBrush(Number($('range-from').value), Number($('range-to').value), true);
 
-// The user and agent read the same snapshot and evidence endpoints.
-let inboxMode = false;
-let inboxRequest = 0;
-let evidenceRequest = 0;
-let inboxPage = null;
-let inboxScope = null;
-let inboxOpener = null;
-const evidenceDialog = $('inbox-evidence-dialog');
-const wideInbox = matchMedia('(min-width: 1150px)');
-
-function showInboxInspector() {
-  if (!evidenceDialog.open) {
-    if (wideInbox.matches) evidenceDialog.show();
-    else evidenceDialog.showModal();
-    $('inbox-close').focus({preventScroll: true});
-  }
-}
-wideInbox.addEventListener('change', () => {
-  if (!evidenceDialog.open) return;
-  evidenceDialog.close();
-  showInboxInspector();
-});
-
-function syncInboxRail() {
-  for (const button of $('inbox-rail-views').querySelectorAll('button')) {
-    button.setAttribute('aria-pressed', String(button.dataset.inboxView === $('inbox-view').value));
-  }
-  const group = $('inbox-rail-projects');
-  const field = $('inbox-project');
-  const present = [...group.querySelectorAll('button')];
-  const options = Array.from(field.options);
-  if (present.length !== options.length || present.some((button, i) => button.dataset.inboxProject !== options[i].value)) {
-    group.replaceChildren(...options.map(option => {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.dataset.inboxProject = option.value;
-      button.textContent = option.text;
-      return button;
-    }));
-  }
-  for (const button of group.querySelectorAll('button')) {
-    button.setAttribute('aria-pressed', String(button.dataset.inboxProject === field.value));
-  }
-}
-
-function inboxRowControl(row, view) {
-  const control = document.createElement(http ? 'a' : 'button');
-  control.className = 'inbox-row';
-  control.dataset.issueId = row.id;
-  if (inboxSelected?.id === row.id) control.setAttribute('aria-current', 'true');
-  if (http) control.href = inboxUrl(row).href;
-  else control.type = 'button';
-  control.innerHTML = `<span class="inbox-label">${esc(row.title)}</span>
-    <span class="inbox-status-chip" data-state="${esc(row.state)}" data-flag="${esc(row.flag)}">${esc(row.state === 'Resolved' ? 'Recovered' : row.state)}${row.flag && view === 'open' ? ' · ' + esc(row.flag) : ''}</span>
-    <span class="inbox-meta"><span>${esc(row.project)} · ${esc(row.band)} priority</span><code>${esc(row.id)}</code>
-    ${row.last_seen ? '<span>Last seen ' + esc(formatTime(row.last_seen, true)) + ' IST</span>' : ''}</span>`;
-  control.onclick = event => {
-    if (http && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
-    event.preventDefault();
-    openInboxIssue(row, control);
-  };
-  return control;
-}
-
-function renderInboxOverview(page, view, sort) {
-  const overview = $('inbox-overview');
-  overview.hidden = false;
-  const highlights = $('inbox-highlights');
-  highlights.hidden = view !== 'open';
-  const labels = [['new', 'New'], ['regressions', 'Regressions'], ['needs_decision', 'Need a decision']];
-  highlights.innerHTML = labels.map(([key, label]) => {
-    const value = page.counts?.[key]?.value;
-    const display = Number.isSafeInteger(value) && value >= 0 ? value : '—';
-    return `<div><dt>${label}</dt><dd>${display}</dd></div>`;
-  }).join('');
-  const hero = $('inbox-hero');
-  hero.replaceChildren();
-  if (page.hero) {
-    const heading = document.createElement('h2');
-    heading.textContent = view === 'recovered' ? 'Latest recovery' : sort === 'latest' ? 'Latest issue' : 'Top issue';
-    hero.append(heading, inboxRowControl(page.hero, view));
-    if (page.hero.cause) {
-      const cause = document.createElement('p');
-      cause.className = 'inbox-hero-cause';
-      cause.textContent = page.hero.cause;
-      hero.append(cause);
-    }
-  }
-  const days = (page.timeline || []).filter(day => /^\d{4}-\d{2}-\d{2}$/.test(day.day) && Number.isSafeInteger(day.count) && day.count >= 0);
-  $('inbox-timeline').hidden = view !== 'open' || !days.length;
-  const total = days.reduce((sum, day) => sum + day.count, 0);
-  $('inbox-timeline-summary').textContent = `Failure timeline · ${total} recorded in ${days.length} days (UTC)`;
-  $('inbox-timeline-days').replaceChildren(...days.map(day => {
-    const li = document.createElement('li');
-    const date = document.createElement('time');
-    date.dateTime = day.day;
-    date.textContent = day.day.slice(5);
-    const value = document.createElement('strong');
-    value.textContent = String(day.count);
-    li.append(date, value);
-    return li;
-  }));
-}
-
-function issueFromUrl() {
-  const id = new URL(location.href).searchParams.get('issue');
-  return id?.includes(':') ? {id, project: id.split(':', 1)[0]} : null;
-}
-
-let inboxSelected = issueFromUrl();
-
-function inboxUrl(issue) {
-  const url = new URL(location.href);
-  url.search = '';
-  url.hash = '';
-  url.searchParams.set('view', 'inbox');
-  url.searchParams.set('sort', $('inbox-sort').value);
-  if ($('inbox-view').value === 'recovered') url.searchParams.set('state', 'recovered');
-  if ($('inbox-project').value) url.searchParams.set('project', $('inbox-project').value);
-  if (issue) url.searchParams.set('issue', issue.id);
-  return url;
-}
-
-function highlightInboxIssue() {
-  for (const control of $('inbox-panel').querySelectorAll('[data-issue-id]')) {
-    if (control.dataset.issueId === inboxSelected?.id) control.setAttribute('aria-current', 'true');
-    else control.removeAttribute('aria-current');
-  }
-}
-
-function dismissInboxIssue({updateUrl = true, restoreFocus = true} = {}) {
-  ++evidenceRequest;
-  const previousId = inboxSelected?.id;
-  inboxSelected = null;
-  highlightInboxIssue();
-  if (evidenceDialog.open) evidenceDialog.close();
-  const opener = inboxOpener?.isConnected ? inboxOpener
-    : [...$('inbox-panel').querySelectorAll('[data-issue-id]')].find(node => node.dataset.issueId === previousId);
-  if (restoreFocus) opener?.focus({preventScroll: true});
-  inboxOpener = null;
-  if (http && updateUrl && issueFromUrl()) history.replaceState(history.state, '', inboxUrl(null));
-}
-
-function openInboxIssue(issue, opener) {
-  inboxOpener = opener;
-  if (http && issueFromUrl()?.id !== issue.id) history.pushState(history.state, '', inboxUrl(issue));
-  inspectInbox(issue);
-}
-
-async function inboxCall(path, name, args, params) {
-  if (!http) return tool(name, args);
-  const result = await (await fetch(path + '?' + new URLSearchParams(params))).json();
-  if (result.error) throw Error(result.error);
-  return result;
-}
-
-async function inspectInbox(issue) {
-  inboxSelected = issue;
-  highlightInboxIssue();
-  const request = ++evidenceRequest;
-  const panel = $('inbox-evidence');
-  panel.textContent = 'Loading evidence…';
-  $('inbox-copy-status').hidden = true;
-  $('inbox-copy').hidden = !http;
-  showInboxInspector();
-  try {
-    const snapshot = inboxPage.snapshot_id;
-    const data = await inboxCall('/api/inbox/evidence', 'observability_inspect_issue',
-      {project_id: issue.project, issue_id: issue.id, snapshot_id: snapshot, inbox: true, limit: 3},
-      {project: issue.project, issue: issue.id, snapshot_id: snapshot, limit: 3});
-    if (request !== evidenceRequest || !inboxMode) return;
-    const timestamp = new Intl.DateTimeFormat('en-IN', {
-      timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric',
-      hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
-    });
-    const events = data.events.map(e => {
-      const at = e.at ? new Date(e.at) : null;
-      const checked = at && Number.isFinite(+at);
-      const time = checked ? `<time datetime="${esc(e.at)}">${esc(timestamp.format(at))} IST</time>` : 'time not recorded';
-      return `<li>${esc(e.outcome)} · ${time}</li>`;
-    }).join('');
-    panel.innerHTML = `<h3>${esc(data.title || issue.title || 'Issue')}</h3>
-      <p class="inbox-meta"><span>${esc(data.state || issue.state || 'Unknown')}</span><span>${esc(issue.project)}</span><code>${esc(issue.id)}</code></p>
-      <p>${esc(data.summary || 'No diagnostic summary is available.')}</p>
-      <p><strong>Verification:</strong> ${esc(data.verification || 'Not recorded.')}</p>
-      <p><strong>Next:</strong> ${esc(data.next_step || 'Review the evidence.')}</p>
-      ${events ? '<ul>' + events + '</ul>' : '<p>No timestamped evidence is available.</p>'}`;
-  } catch (error) {
-    if (request !== evidenceRequest || !inboxMode) return;
-    panel.textContent = error.message === 'snapshot_changed'
-      ? 'The snapshot changed. Reload the Inbox before inspecting again.'
-      : `Unable to load evidence: ${error.message}`;
-  }
-}
-
-async function loadInbox(cursor) {
-  const request = ++inboxRequest;
-  const view = $('inbox-view').value;
-  if (view === 'recovered') $('inbox-sort').value = 'latest';
-  const sort = $('inbox-sort').value;
-  const project = $('inbox-project').value;
-  $('inbox-sort').disabled = view === 'recovered';
-  const scope = JSON.stringify([view, sort, project]);
-  const previous = inboxPage !== null && inboxScope === scope;
-  function clearRows() {
-    ++evidenceRequest;
-    $('inbox-evidence').textContent = '';
-    $('inbox-rows').textContent = '';
-    $('inbox-hero').textContent = '';
-    $('inbox-highlights').textContent = '';
-    $('inbox-timeline-days').textContent = '';
-    $('inbox-overview').hidden = true;
-    $('inbox-more').hidden = true;
-  }
-  if (!cursor && !previous) {
-    inboxPage = null;
-    inboxScope = null;
-    clearRows();
-    $('inbox-coverage').hidden = true;
-  }
-  $('inbox-status').textContent = previous && !cursor ? 'Reloading snapshot…' : 'Loading snapshot…';
-  $('inbox-more').disabled = true;
-  try {
-    const next = await inboxCall('/api/inbox', 'observability_inbox',
-      {format: 'full', limit: 20, sort, view, ...(project ? {project_id: project} : {}), ...(cursor ? {cursor} : {})},
-      {format: 'full', limit: 20, sort, state: view, ...(project ? {project} : {}), ...(cursor ? {cursor} : {})});
-    if (request !== inboxRequest || !inboxMode) return;
-    if (!cursor) clearRows();
-    inboxPage = next;
-    inboxScope = scope;
-    const coverage = next.coverage || {};
-    const stale = (coverage.sources || []).filter(r => r.status !== 'collected').map(r => `${r.source} (${r.status})`);
-    const coverageNote = $('inbox-coverage');
-    coverageNote.hidden = false;
-    const stamp = coverage.last_collection_at;
-    const lastRun = stamp
-      ? `Last successful collection: ${formatTime(stamp, true)} IST.`
-      : 'Last successful collection not recorded.';
-    const behind = !stamp || Date.now() - Date.parse(stamp) > 3600_000;
-    coverageNote.dataset.limited = String(Boolean(stale.length || behind));
-    $('inbox-freshness').textContent = `${lastRun}${stamp && behind ? ' Collection is behind.' : ''}`;
-    $('inbox-gaps').hidden = !stale.length;
-    $('inbox-manual-help').hidden = !(coverage.sources || []).some(r => r.status === 'deferred');
-    $('inbox-gap-count').textContent = `Coverage gaps in ${stale.length} source${stale.length === 1 ? '' : 's'}`;
-    $('inbox-gap-list').replaceChildren(...stale.map(line => {
-      const li = document.createElement('li');
-      li.textContent = line;
-      return li;
-    }));
-    const selector = $('inbox-project');
-    const known = new Set(Array.from(selector.options, option => option.value));
-    for (const value of next.projects || []) {
-      if (value && !known.has(value)) {
-        selector.add(new Option(value, value));
-        known.add(value);
-      }
-    }
-    syncInboxRail();
-    if (!cursor) renderInboxOverview(next, view, sort);
-    const rows = next.rows || [];
-    for (const row of rows) {
-      const li = document.createElement('li');
-      li.append(inboxRowControl(row, view));
-      $('inbox-rows').append(li);
-    }
-    $('inbox-status').textContent = !cursor && !next.hero && !rows.length
-      ? view === 'recovered' ? 'No verified recoveries recorded in this snapshot.'
-        : 'No open issues in this snapshot. Check Recovered for verified fixes.'
-      : '';
-    $('inbox-more').hidden = !next.paging?.cursor;
-    if (!cursor && inboxSelected) inspectInbox(inboxSelected);
-  } catch (error) {
-    if (request !== inboxRequest || !inboxMode) return;
-    $('inbox-status').textContent = previous
-      ? cursor ? 'Could not load more issues. Try again.' : 'Reload failed. Showing the last loaded snapshot. Try Reload snapshot again.'
-      : 'Unable to load Inbox. Try Reload snapshot again.';
-  } finally {
-    if (request === inboxRequest) $('inbox-more').disabled = false;
-  }
-}
-
-function showView(inbox) {
-  inboxMode = inbox;
-  ++inboxRequest;
-  ++evidenceRequest;
-  $('show-inbox').setAttribute('aria-pressed', String(inbox));
-  $('show-changes').setAttribute('aria-pressed', String(!inbox));
-  $('pr-scope').hidden = inbox;
-  $('main').hidden = inbox;
-  $('inbox-panel').hidden = !inbox;
-  if (inbox) {
-    syncInboxRail();
-    loadInbox();
-  } else {
-    dismissInboxIssue({updateUrl: false});
-    load();
-  }
-}
-
-$('inbox-close').onclick = () => dismissInboxIssue();
-evidenceDialog.addEventListener('cancel', event => {
-  event.preventDefault();
-  dismissInboxIssue();
-});
-$('inbox-copy').onclick = async () => {
-  if (!inboxSelected) return;
-  const status = $('inbox-copy-status');
-  status.hidden = false;
-  try {
-    await navigator.clipboard.writeText(inboxUrl(inboxSelected).href);
-    status.textContent = 'Issue link copied.';
-  } catch {
-    status.textContent = 'Copy the issue link from the browser address bar.';
-  }
-};
-window.addEventListener('popstate', () => {
-  if (!http || !inboxMode) return;
-  const selected = issueFromUrl();
-  if (selected && inboxPage) inspectInbox(selected);
-  else dismissInboxIssue({updateUrl: false});
-});
-
-$('show-inbox').onclick = () => showView(true);
-$('show-changes').onclick = () => showView(false);
-$('inbox-refresh').onclick = () => loadInbox();
-function changeInboxFilter() {
-  if (inboxSelected) { inboxOpener = null; dismissInboxIssue({updateUrl: false, restoreFocus: false}); }
-  syncInboxRail();
-  if (http) history.replaceState(history.state, '', inboxUrl(null));
-  loadInbox();
-}
-$('inbox-rail-views').onclick = event => {
-  const button = event.target.closest('[data-inbox-view]');
-  if (button && $('inbox-view').value !== button.dataset.inboxView) {
-    $('inbox-view').value = button.dataset.inboxView;
-    changeInboxFilter();
-  }
-};
-$('inbox-rail-projects').onclick = event => {
-  const button = event.target.closest('[data-inbox-project]');
-  if (button && $('inbox-project').value !== button.dataset.inboxProject) {
-    $('inbox-project').value = button.dataset.inboxProject;
-    changeInboxFilter();
-  }
-};
-$('inbox-sort').onchange = changeInboxFilter;
-$('inbox-view').onchange = changeInboxFilter;
-$('inbox-project').onchange = changeInboxFilter;
-$('inbox-more').onclick = () => { if (inboxPage?.paging?.cursor) loadInbox(inboxPage.paging.cursor); };
-
 function init() {
   try {
     const stored = localStorage.getItem('devobs-scale');
@@ -1365,23 +1017,24 @@ function init() {
   urlState();
   $('time-label').textContent = timeLabel;
   const q = new URL(location.href).searchParams;
-  if (q.get('sort') === 'priority') $('inbox-sort').value = 'priority';
-  if (q.get('state') === 'recovered') $('inbox-view').value = 'recovered';
-  if (q.get('view') === 'inbox' && q.get('project')) {
-    $('inbox-project').add(new Option(q.get('project'), q.get('project'), true, true));
-  }
-  const startInInbox = q.get('view') === 'inbox' ||
-    (!q.has('view') && !['project', 'pr', 'round', 'run', 'from', 'to'].some(key => q.has(key)));
-  if (http) showView(startInInbox);
+  const initialChanges = q.get('view') === 'changes' ||
+    (!q.has('view') && ['project', 'pr', 'round', 'run', 'from', 'to'].some(key => q.has(key)));
+  const start = () => bootInbox({http, tool, scale, initialChanges, showChanges(active, reload) {
+    $('pr-scope').hidden = !active;
+    $('main').hidden = !active;
+    if (reload) { if (http) updateUrl(); load(); }
+    else if (!active) $('layer').replaceChildren();
+  }});
+  if (http) start();
   else {
     app.ontoolresult = result => {
-      if (inboxMode || startInInbox) return;
+      if ($('main').hidden) return;
       data = result.structuredContent ?? JSON.parse(result.content?.find(x => x.type === 'text')?.text ?? '{}');
       render();
     };
-    app.connect().then(() => showView(startInInbox)).catch(e => {
+    app.connect().then(start).catch(() => {
       $('error').hidden = false;
-      $('error').textContent = e.message;
+      $('error').textContent = 'Could not connect to Developer Observability.';
     });
   }
 }
