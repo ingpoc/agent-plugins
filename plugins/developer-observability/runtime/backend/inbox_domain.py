@@ -81,6 +81,7 @@ class CoverageStatus(Enum):
     UNAVAILABLE = "unavailable"
     STALE = "stale"
     DELAYED = "delayed"
+    DEFERRED = "deferred"
     HEALTHY_IDLE = "healthy_idle"
     COLLECTED = "collected"
     UNKNOWN = "unknown"

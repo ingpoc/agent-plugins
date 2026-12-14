@@ -58,7 +58,7 @@ viewer / MCP Apps) keep full drawers — they are not the compact MCP shortlist.
 
 For routine triage, start with `observability_inbox(sort="latest")`. Check
 `coverage.last_collection_at` and stale source coverage before treating Latest
-as current. Use `view="recovered"` for completed findings. Use the Inbox
+as current. Scheduled runs defer protected checkouts and storage; a foreground scan can refresh them. Use `view="recovered"` for completed findings. Use the Inbox
 evidence response’s short summary, next step and verification state before
 opening deeper diagnostics. A suggested check is not evidence of root cause.
 

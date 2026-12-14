@@ -925,7 +925,7 @@ def covered_project_dirs(home=None):
     return found
 
 
-def known_sources(home=None):
+def known_sources(home=None, *, include_project_dirs=True):
     home = Path(home or Path.home())
     specs = []
     for name, kind in (('samantha-activity.jsonl', 'jsonl'), ('voice.log', 'textlog')):
@@ -941,7 +941,8 @@ def known_sources(home=None):
         newest = sorted((p for p in runs.iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime, reverse=True)[:20]
         specs.extend({'type': 'checklog', 'path': str(p), 'project': 'agent-plugins', 'source': 'agent-plugins:origin-ci'}
                      for p in newest)
-    specs.extend(covered_project_dirs(home))
+    if include_project_dirs:
+        specs.extend(covered_project_dirs(home))
     return specs
 
 

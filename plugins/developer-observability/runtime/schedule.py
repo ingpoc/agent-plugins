@@ -25,9 +25,9 @@ def collect_command(plugin_root: Path | None = None) -> list[str]:
     root = Path(plugin_root or ROOT)
     launcher = root / "bin/developer-observability"
     if launcher.is_file():
-        return ["/bin/sh", str(launcher), "collect", "--preserve-files"]
+        return ["/bin/sh", str(launcher), "collect", "--background"]
     python = shutil.which("python3") or sys.executable
-    return [python, str(root / "runtime/collector/cli.py"), "--preserve-files"]
+    return [python, str(root / "runtime/collector/cli.py"), "--background"]
 
 
 def plist_body(plugin_root: Path | None = None, home: Path | None = None,
