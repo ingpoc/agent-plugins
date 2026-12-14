@@ -128,7 +128,9 @@ main{max-width:880px;margin:0 auto;padding:0 32px 72px}
 body:has(#inbox-panel:not([hidden])){background:#15181c;color:#edf0f4}
 body:has(#inbox-panel:not([hidden])) .scope{background:#20252b;border-color:#343c45}
 body:has(#inbox-panel:not([hidden])) .scope .seg{color:#bac5d0}
-body:has(#inbox-panel:not([hidden])) .scope [aria-pressed=true]{background:#223449;color:#a7d0ff;border-color:#455d75}
+body:has(#inbox-panel:not([hidden])) .scope .seg:hover{background:#303a44;color:#edf0f4;border-color:#46525c}
+body:has(#inbox-panel:not([hidden])) .scope .seg:focus-visible{outline-color:#9ccafa}
+body:has(#inbox-panel:not([hidden])) .scope .seg[aria-pressed=true]{background:#223449;color:#a7d0ff;border-color:#455d75}
 #inbox-panel{
   --card:#20252b;--ink:#edf0f4;--mute:#bac5d0;--line:#3a454f;--acc:#9bdfc1;--warn:#ffd18a;--run:#9ccafa;
   max-width:1500px;color:var(--ink);color-scheme:dark;
