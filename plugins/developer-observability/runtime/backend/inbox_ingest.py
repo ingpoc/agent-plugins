@@ -391,6 +391,13 @@ def _collector_triage(finding: dict) -> tuple[str, str]:
         summary = (f"Microphone preflight could not query input device {device[1]}."
                    if device else "Microphone preflight recorded an input check failure.")
         return summary, "Check the selected microphone, then rerun microphone preflight."
+    if tool == "validation_api_start":
+        if evidence.get("error_type") == "validation_port_occupied":
+            return ("The validation API could not start because its port is already in use.",
+                    "Use an available validation port or stop the listener from its owning session.")
+        if evidence.get("error_type") == "validation_store_owned":
+            return ("Another validation API already owns this database.",
+                    "Reuse the owning API, or choose a separate validation database.")
     if tool == "response_overlap":
         return ("A model response was still active when another request was queued.",
                 "Verify that a new request interrupts an in-progress response in a current run.")

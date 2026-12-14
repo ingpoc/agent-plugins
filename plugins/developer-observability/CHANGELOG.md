@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.63
+
+- Richer Inbox with project navigation, scoped counts, a seven-day evidence timeline, and an adjacent issue inspector.
+- Explain refused validation launches without exposing raw logs or changing collection.
+
 ## 0.1.62
 
 - Add `register-log PROJECT PATH` to enroll a project’s background-readable JSONL source without replacing existing settings.

@@ -13,7 +13,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 from datetime import datetime, timezone
-from typing import Any, Literal, Mapping
+from typing import Any, Iterable, Literal, Mapping
 
 from .finding_text import redact
 from .inbox_ranking import (
@@ -953,12 +953,13 @@ def _coverage_contract(reconciled: ReconciledInventory) -> dict:
             **({"last_collection_at": stamp} if stamp else {})}
 
 
-def _projects_contract(ranked: list[RankedIssue], project: str | None) -> list[str]:
+def _projects_contract(ranked: list[RankedIssue], project: str | None, known: Iterable[str] = ()) -> list[str]:
     if project:
         return [_clip_text(project, 64)]
     seen: list[str] = []
-    for row in ranked:
-        name = _clip_text(str(row.issue.identity.project), 64)
+    observed = [str(row.issue.identity.project) for row in ranked]
+    for candidate in (*observed, *sorted(set(known))):
+        name = _clip_text(candidate, 64)
         if name not in seen:
             seen.append(name)
         if len(seen) >= _MAX_PROJECTS:
@@ -1061,7 +1062,7 @@ def build_snapshot_page(
         "ranking_version": RANKING_VERSION,
         "band": band,
         "bcl_available": bcl_on,
-        "projects": _projects_contract(ranked, project),
+        "projects": _projects_contract(ranked, project, reconciled.owner_map.values()),
         "hero": hero,
         "counts": _counts_contract(ranked, now=now),
         "rows": rows,

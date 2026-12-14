@@ -56,6 +56,9 @@ CDN. Tests: `python3 -m unittest discover -s tests` with the plugin runtime;
 `runtime/backend/VENDORED.json`. Package
 validation is owned by collection `scripts/check.py`. `tests/serve_host.py` is
 an optional loopback acceptance host, not a production service.
+The Inbox layout uses the current server snapshot for counts and timeline; it
+shows issue evidence alongside the list on wide screens and in a dialog on
+narrow screens. A failed refresh preserves only that filter’s last good snapshot.
 
 No credential collection, repair execution, collector restart or arbitrary log
 reader is exposed. Default evidence is concise; `include_diagnostics=true`
