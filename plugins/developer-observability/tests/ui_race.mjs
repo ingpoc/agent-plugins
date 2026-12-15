@@ -95,3 +95,4 @@ assert.match(inbox,/if \(!same\) S\.page = null/);
 assert.match(inbox,/Showing the last loaded snapshot/);
 assert.doesNotMatch(inbox,/Fixture|cd\.delta|20801/);
 console.log('PASS complete snapshot pagination, scope races, real coverage and oldest timestamps');
+assert.equal((inbox.match(/Resolved' \? 'View evidence'/g) || []).length, 2);

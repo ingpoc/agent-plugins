@@ -397,7 +397,9 @@ def _collector_triage(finding: dict) -> tuple[str, str]:
                                r"[a-z0-9][a-z0-9._-]{0,63})", error or "") if isinstance(error, str) else None
         summary = (f"API tests did not start: Node dependency {package[1]} is missing."
                    if package else "API tests did not start because a Node dependency is missing.")
-        return summary, "Install the locked dependencies with npm ci, then rerun npm run test:api."
+        if finding.get("source") == "likeminded:api-tests.jsonl":
+            return summary, "Run npm ci, then npm run test:api:observed from the same checkout."
+        return summary, "Run npm ci, then rerun npm run test:api from the same checkout and with the same log."
     if tool == "validation_api_start":
         if evidence.get("error_type") == "validation_port_occupied":
             return ("The validation API could not start because its port is already in use.",
@@ -1045,9 +1047,9 @@ def load_inventory(paths: SourcePaths, *, now: datetime | None = None) -> Invent
                     evidence_disp.append((f"{loc}/ev[{e_i}]", "accepted"))
                 impact = _collector_impact(finding)
                 proof = None
-                # Only the producer's explicit, correlated JUnit pass is
-                # authoritative. An inferred recovery or a lesson is not a pass.
-                if finding.get("junit_check"):
+                # Only explicit correlated passes are authoritative.
+                # An inferred recovery or a lesson is not a pass.
+                if finding.get("junit_check") or finding.get("dependency_check_verified") is True:
                     passed = [ev for ev in events if ev.outcome == Outcome.PASSED
                               and isinstance(ev.observed_at, Known)]
                     if passed:

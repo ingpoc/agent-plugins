@@ -399,18 +399,63 @@ def _assign_hud_snapshots(clusters, events, window=ROLLUP_WINDOW_S):
     return assigned
 
 
+def _api_dependency_scope(event):
+    if (event['kind'] == 'dependency_check' and event['step'] == 'api_test_dependencies'
+            and event.get('check_scope') and event.get('session_attribution') == 'event'
+            and event.get('session') and event.get('ts') is not None):
+        return event['project'], event['source'], event['check_scope']
+    return None
+
+
+def _verify_dependency_recovery(finding, fails, passes):
+    earliest = sorted(fails, key=lambda row: row['ts'])
+    distinct = next((row for row in earliest[1:] if row.get('session') != earliest[0].get('session')), None)
+    # Only a later explicit pass from a separate run of this check, on the
+    # same checkout and in the same enrolled source, can verify anything.
+    last = earliest[-1]
+    passing = None
+    for e in sorted(passes, key=lambda row: row['ts'], reverse=True):
+        if e['ts'] >= last['ts'] and e['session'] == last['session']:
+            continue  # Contradictory events from one execution are not a rerun.
+        first_other_run = earliest[0] if e['session'] != earliest[0]['session'] else distinct
+        if first_other_run is not None and e['ts'] > first_other_run['ts']:
+            passing = e
+            break
+    if passing is None:
+        return
+    stamp = iso(passing['ts'])
+    if passing['ts'] > last['ts']:
+        finding['status'] = 'recovered'
+        finding['fix'] = 'A later dependency preflight passed in the same checkout.'
+        finding.pop('close_blocked', None)
+    finding['dependency_check_verified'] = True
+    finding['confirmed_recovery_count'] = 1
+    finding['recovery_times'] = [stamp]
+    finding['event_timeline'] = [{
+        'event_id': passing['ref'], 'event_at': stamp, 'event_type': passing['kind'],
+        'outcome': 'success', 'safe_evidence': {'tool': passing['step']},
+    }, *finding['event_timeline'][:19]]
+    finding['event_timeline_total'] += 1
+    finding['event_timeline_truncated'] = finding['event_timeline_total'] > 20
+
+
 def failures(ctx, events, roll):
     """Root-cause clusters: (project, cause signature). Each session counts its occurrences once,
     taking the largest count any single source/kind logged for it, so mirrors are not double counted.
     Downstream errors of a rolled-up incident are attached to the root cause, never clustered again."""
     clusters, phase_home = defaultdict(list), {}
     errors = [e for e in events if e['error'] and not e['mirror']]
+    dependency_passes = defaultdict(list)
+    for e in events:
+        if not e['error'] and e.get('outcome') == 'success' and (scope := _api_dependency_scope(e)):
+            dependency_passes[scope].append(e)
     effects_of = roll['effect_of']
     for e in errors:
         if e.get('alias') or id(e) in effects_of:
             continue
         # A tool's failure stays with that tool; other kinds (startup step, realtime_error, log line) share a cause.
         tool = e['step'] if 'tool' in e['kind'] else ''
+        dependency = _api_dependency_scope(e) if e.get('error_type') == 'node_dependency_missing' else None
         test = e.get('pytest_test_id') or (e.get('step') if e.get('junit') or e.get('ci_check') else None)
         # Run IDs identify executions, not the issue. Keep equivalent
         # JUnit checks together only within the same project and source.
@@ -418,6 +463,8 @@ def failures(ctx, events, roll):
         cause = f"test:{test}:{test_scope}" if test else (
             signature(e['message']) or f"{e['kind']}/{e['step']}"
         )
+        if dependency:
+            cause = f'api_test_dependencies:{dependency[1]}:{dependency[2]}'
         key = (e['project'], cause, tool)
         clusters[key].append(e)
         if e['step'] and e.get('session') is not None:
@@ -463,7 +510,13 @@ def failures(ctx, events, roll):
                                 'retries': sum(max(0, len(roll['calls'][id(root)]) - 1) for root in roots),
                                 'kinds': kinds}
             headline += f" (+{len(downstream)} downstream: {', '.join(kinds)})"
-        out.append(_finding(ctx, 'failure', error_class, parts, items, headline, occurrences, extra, by_version))
+        finding = _finding(ctx, 'failure', error_class, parts, items, headline, occurrences, extra, by_version)
+        primary = counted or items
+        head = primary[0]
+        if head.get('error_type') == 'node_dependency_missing' and (scope := _api_dependency_scope(head)):
+            known_fails = [e for e in primary if _api_dependency_scope(e) == scope and e['error']]
+            _verify_dependency_recovery(finding, known_fails, dependency_passes.get(scope, ()))
+        out.append(finding)
     return out
 
 

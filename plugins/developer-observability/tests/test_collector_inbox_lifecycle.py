@@ -74,3 +74,54 @@ class CollectorInboxLifecycleTests(unittest.TestCase):
                 self.assertEqual(regressed["hero"]["flag"], "Regressed")
                 self.assertEqual(regressed["hero"]["state"], "Active")
                 self.assertIsNone(build_inbox(format="compact", view="recovered", **options)["hero"])
+
+    def test_dependency_check_recovers_only_after_an_independent_pass_for_the_same_checkout_and_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, other, config, out = (root / name for name in ("api-tests.jsonl", "elsewhere/api-tests.jsonl", "config.json", "out"))
+            other.parent.mkdir()
+            config.write_text(json.dumps({"projects": {"likeminded": {"owners": ["owner:likeminded"]}}}))
+            start = int(time.time()) - 60
+            opts = dict(now=datetime.fromtimestamp(start + 30, timezone.utc), state_dir=root,
+                        findings_path=out / "findings.json", config_path=config, project="likeminded")
+            specs = [{"type": "jsonl", "path": str(path), "project": "likeminded"} for path in [source, other]]
+
+            def record(second, run, status="ok", scope="1" * 64, path=source):
+                row = {"event": "dependency_check", "step": "api_test_dependencies", "session_id": run,
+                       "ts": datetime.fromtimestamp(start + second, timezone.utc).isoformat(),
+                       "status": status, "check_scope": scope}
+                if status == "failed":
+                    row.update(error_type="node_dependency_missing", message="Missing Node dependency: google-auth-library")
+                with path.open("a") as stream:
+                    stream.write(json.dumps(row) + "\n")
+
+            def inbox(view="open"):
+                collect(specs, out, now=start + 30, prune_expired=False)
+                return build_inbox(format="compact", view=view, **opts)
+
+            with patch.dict(os.environ, {"BCL_STATE_DIR": str(root)}):
+                record(1, "earlier-pass")
+                record(2, "first-failure", "failed")
+                record(3, "wrong-checkout", scope="2" * 64)
+                record(4, "wrong-source", path=other)
+                record(5, "first-failure")
+                record(6, "missing-scope", scope="")
+                open_issue = inbox()["hero"]
+                self.assertEqual(open_issue["state"], "Active")
+                self.assertEqual(open_issue["title"], "API test dependencies")
+                record(7, "correct-rerun")
+                self.assertIsNone(inbox()["hero"])
+                self.assertEqual(inbox("recovered")["hero"]["id"], open_issue["id"])
+                detail = build_inbox_evidence(issue_id=open_issue["id"], **opts)
+                self.assertEqual(detail["state"], "Recovered")
+                self.assertEqual({e["outcome"] for e in detail["events"]}, {"failed", "passed"})
+                self.assertNotIn("1" * 64, json.dumps(detail))
+                record(8, "later-failure", "failed")
+                reopened = inbox()["hero"]
+                self.assertEqual(reopened["id"], open_issue["id"])
+                self.assertEqual(reopened["state"], "Active")
+                self.assertEqual(reopened["flag"], "Regressed")
+                source.unlink()
+                record(9, None, "failed")
+                record(10, "unrelated-pass")
+                self.assertEqual(inbox()["hero"]["state"], "Active")
