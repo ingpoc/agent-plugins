@@ -3,7 +3,7 @@ import {App} from '@modelcontextprotocol/ext-apps';
 
 const $ = id => document.getElementById(id);
 const http = Boolean(globalThis.DEVOBS_VIEWER);
-const app = http ? null : new App({name: 'Developer observability', version: '0.1.67'});
+const app = http ? null : new App({name: 'Developer observability', version: '0.1.68'});
 const colors = {
   regressed: '#b3261e', blocked: '#d4583f', in_progress: '#2457a6', untested: '#cfd2ce',
   parked: '#d9a441', resolved: '#25684c', new: '#2457a6', reoccurred: '#9a5b00',

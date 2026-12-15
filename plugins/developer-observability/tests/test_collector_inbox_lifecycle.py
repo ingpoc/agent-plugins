@@ -12,6 +12,7 @@ from inbox_prod_helpers import ROOT
 import sys
 sys.path.insert(0, str(ROOT / "runtime"))
 
+from backend.observability_api import ObservabilityAPI
 from backend.unified_issues import build_inbox, build_inbox_evidence
 from collector.cli import collect
 from collector.close_lessons import close
@@ -125,3 +126,58 @@ class CollectorInboxLifecycleTests(unittest.TestCase):
                 record(9, None, "failed")
                 record(10, "unrelated-pass")
                 self.assertEqual(inbox()["hero"]["state"], "Active")
+
+    def test_on_demand_source_is_idle_only_when_read_and_old_rows_do_not_headline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old, tests, missing, continuous, config, out = [root / name for name in (
+                "api.jsonl", "api-tests.jsonl", "missing.jsonl", "continuous.jsonl", "config.json", "out")]
+            config.write_text(json.dumps({"projects": {"likeminded": {"owners": ["owner:likeminded"]}}}))
+            now = int(time.time())
+            opts = dict(now=datetime.fromtimestamp(now, timezone.utc), state_dir=root,
+                        findings_path=out / "findings.json", config_path=config, project="likeminded")
+            base = {"event": "dependency_check", "step": "api_test_dependencies",
+                    "error_type": "node_dependency_missing", "status": "failed",
+                    "message": "Missing Node dependency: google-auth-library", "session_id": "preflight"}
+
+            def write(path, offset, payload):
+                row = {**payload, "ts": datetime.fromtimestamp(now - offset, timezone.utc).isoformat()}
+                path.write_text(json.dumps(row) + "\n")
+
+            specs = [{"type": "jsonl", "path": str(path), "project": "likeminded", "on_demand": idle}
+                     for path, idle in [(old, True), (tests, True), (missing, True), (continuous, False)]]
+            write(old, 20 * 86400, base)
+            write(continuous, 2 * 86400, {"event": "heartbeat", "status": "ok"})
+            write(tests, 30, {"event": "routine_test", "status": "ok"})
+            with patch.dict(os.environ, {"BCL_STATE_DIR": str(root)}):
+                collect(specs, out, now=now, prune_expired=False)
+                inbox = build_inbox(format="full", limit=10, **opts)
+                coverage = {r["source"].partition(":")[2]: r for r in inbox["coverage"]["sources"]}
+                self.assertEqual(coverage["api.jsonl"]["status"], "healthy_idle")
+                self.assertTrue(coverage["api.jsonl"]["checked_at"])
+                self.assertEqual(coverage["missing.jsonl"]["status"], "missing")
+                self.assertEqual(coverage["continuous.jsonl"]["status"], "stale")
+                self.assertEqual(coverage["api-tests.jsonl"]["status"], "collected")
+                self.assertIsNone(inbox["hero"], "fresh tests do not make an old API finding current")
+                self.assertIn("API test dependencies", [r["title"] for r in inbox["rows"]])
+                write(tests, 1, {**base, "check_scope": "1" * 64})
+                collect(specs, out, now=now, prune_expired=False)
+                for mode in ("full", "compact"):
+                    page = build_inbox(format=mode, limit=10, **opts)
+                    card = page["hero"]
+                    self.assertIn("google-auth-library", card["cause"])
+                    self.assertIn("npm run test:api:observed", card["next_action"])
+                    self.assertEqual(card["primary_action"], "Inspect")
+
+                    if mode == "compact":
+                        self.assertIn("google-auth-library", page["text"])
+                        self.assertIn("npm run test:api:observed", page["text"])
+                api = ObservabilityAPI(out, {"likeminded": {"owners": ["owner:likeminded"]}}, None)
+                result = api.diagnose("likeminded", include_coverage=True)
+                self.assertIn("missing.jsonl", result["coverage"])
+                self.assertNotIn("api.jsonl", result["coverage"])
+                self.assertEqual(result["coverage_details"]["likeminded:api.jsonl"]["status"], "healthy_idle")
+                collect(specs[:2], out, now=now, prune_expired=False)
+                result = api.diagnose("likeminded", include_coverage=True)
+                self.assertEqual(result["coverage"], "ok 2/2 sources")
+                self.assertEqual(result["coverage_gaps"], [])

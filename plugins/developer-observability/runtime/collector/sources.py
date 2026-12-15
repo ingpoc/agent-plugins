@@ -971,6 +971,8 @@ def iter_spec(spec, stats):
         raise ValueError(f'invalid source spec type {kind!r}')
     source = spec.get('source') or f'{project}:{path.name}'
     item = _stat(stats, source)
+    if kind == 'jsonl' and spec.get('on_demand') is True:
+        item['on_demand'] = True
     stale_after = spec.get('stale_after_s', 86400)
     item['stale_after_s'] = stale_after if isinstance(stale_after, (int, float)) and not isinstance(stale_after, bool) and stale_after > 0 else 86400
     try:

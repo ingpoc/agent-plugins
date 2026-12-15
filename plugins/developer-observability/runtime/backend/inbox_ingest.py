@@ -617,6 +617,10 @@ def _classify_coverage(stats: dict, source: str, now: datetime) -> CoverageHealt
         status = CoverageStatus.IO_ERROR
     elif skipped:
         status = CoverageStatus.SKIPPED
+    elif (item.get("read") is True and
+          (item.get("on_demand") is True or item.get("status") == "healthy_idle") and
+          (age is None or age > stale_after)):
+        status = CoverageStatus.HEALTHY_IDLE
     elif age is not None and age > stale_after:
         status = CoverageStatus.STALE
     elif item.get("read") and not io_errors and not skipped:
@@ -632,7 +636,7 @@ def _classify_coverage(stats: dict, source: str, now: datetime) -> CoverageHealt
         dropped_rows=skipped,
         last_event_at=str(last_event_at) if last_event_at else None,
         heartbeat_at=(item.get("collector_heartbeat_at")
-                      if item.get("read_in_collect") is True and status in {CoverageStatus.COLLECTED, CoverageStatus.STALE}
+                      if item.get("read_in_collect") is True and status in {CoverageStatus.COLLECTED, CoverageStatus.STALE, CoverageStatus.HEALTHY_IDLE}
                       else None),
         age_seconds=age,
     )
