@@ -100,7 +100,7 @@ class InboxHero:
     title: str
     cause: str
     impact: str
-    last_seen: str
+    last_seen: str | None
     primary_action: str
     score: int
     band: str
@@ -122,7 +122,7 @@ class InboxRow:
     band: str
     state: str
     flag: str | None
-    last_seen: str
+    last_seen: str | None
     next_action: str
     cause_parts: CauseLine
     bcl: BclLayer | None
@@ -278,7 +278,7 @@ def _hero(raw: Any, *, bcl_available: bool) -> InboxHero:
         title=_text(obj["title"], "hero.title"),
         cause=_text(obj["cause"], "hero.cause"),
         impact=_text(obj["impact"], "hero.impact"),
-        last_seen=_timestamp(obj["last_seen"], "hero.last_seen"),
+        last_seen=_timestamp(obj["last_seen"], "hero.last_seen") if obj["last_seen"] is not None else None,
         primary_action=_text(obj["primary_action"], "hero.primary_action"),
         score=_score(obj["score"], "hero.score"),
         band=_band(obj["band"], "hero.band"),
@@ -338,7 +338,7 @@ def _row(raw: Any, *, index: int, bcl_available: bool) -> InboxRow:
         band=_band(obj["band"], f"rows[{index}].band"),
         state=_state(obj["state"], f"rows[{index}].state"),
         flag=_flag(obj["flag"], f"rows[{index}].flag"),
-        last_seen=_timestamp(obj["last_seen"], f"rows[{index}].last_seen"),
+        last_seen=_timestamp(obj["last_seen"], f"rows[{index}].last_seen") if obj["last_seen"] is not None else None,
         next_action=_text(obj["next_action"], f"rows[{index}].next_action"),
         cause_parts=_cause_parts(obj["cause_parts"], f"rows[{index}].cause_parts"),
         bcl=_bcl(obj["bcl"], f"rows[{index}].bcl", bcl_available=bcl_available),
@@ -689,8 +689,11 @@ def _ts(value: datetime | None, *, fallback: datetime | None = None) -> str | No
 
 
 def _public_state(row: RankedIssue) -> str:
+    from .inbox_domain import Declaration, VerifiedRecovery
     workflow = str(row.issue.workflow_state or "").lower()
-    if "verif" in workflow and row.triage not in {"verified_recovery", "rejected"}:
+    reopened = (row.triage == "active" and row.issue.closure.declaration == Declaration.CLOSED
+                and isinstance(row.issue.closure.recovery, VerifiedRecovery))
+    if "verif" in workflow and row.triage not in {"verified_recovery", "rejected"} and not reopened:
         return "Verifying"
     return _TRIAGE_STATE.get(row.triage, "Active")
 
@@ -699,6 +702,8 @@ def _public_flag(row: RankedIssue, *, now: datetime) -> str | None:
     from .inbox_ranking import _is_regression
     from .inbox_domain import Known
 
+    if _public_state(row) == "Resolved":
+        return None
     if _is_regression(row.issue):
         return "Regressed"
     first = row.issue.evidence.first_seen
@@ -758,18 +763,18 @@ def _bcl_detail_for(row: RankedIssue) -> dict | None:
     }
 
 
-def _last_seen_real(row: RankedIssue) -> str:
+def _last_seen_real(row: RankedIssue) -> str | None:
     """Evidence timestamp only — never invent wall-clock `now`."""
     from .inbox_domain import Known
     if row.latest_support_at is not None:
-        return _ts(row.latest_support_at) or "1970-01-01T00:00:00.000000Z"
+        return _ts(row.latest_support_at)
     first = row.issue.evidence.first_seen
     if isinstance(first, Known):
-        return _ts(first.value) or "1970-01-01T00:00:00.000000Z"
+        return _ts(first.value)
     for ev in row.issue.evidence.events:
         if isinstance(ev.observed_at, Known):
-            return _ts(ev.observed_at.value) or "1970-01-01T00:00:00.000000Z"
-    return "1970-01-01T00:00:00.000000Z"
+            return _ts(ev.observed_at.value)
+    return None
 
 
 def _bcl_available(ranked: list[RankedIssue]) -> bool:
@@ -1051,6 +1056,7 @@ def build_snapshot_page(
             reconciled=reconciled,
             now=now,
             project=project,
+            recovered_view=recovered_view,
         )
 
     limit = max(1, min(int(limit or 40), 100))
@@ -1122,6 +1128,7 @@ def _pack_compact(
     reconciled: ReconciledInventory,
     now: datetime,
     project: str | None,
+    recovered_view: bool,
 ) -> dict:
     limit = max(1, min(int(limit or 8), 20))
     first_list_rank = 2 if hero_row is not None else 1
@@ -1267,10 +1274,15 @@ def _pack_compact(
 
     validate_inbox_snapshot(packed)
     raw = compact_serialize(wire_snapshot(packed))
-    text = (
-        f"Inbox {len(ranked)} rows "
-        f"({counts['new']['value']} new, {counts['regressions']['value']} regressed)."
-    )
+    if recovered_view:
+        text = f"Inbox: {len(ranked)} recovered."
+    else:
+        states = [_public_state(row) for row in ranked]
+        text = (
+            f"Inbox: {sum(state in ('Active', 'Needs decision') for state in states)} to triage; "
+            f"{states.count('Needs recheck')} need recheck; {states.count('Verifying')} await verification. "
+            f"{counts['new']['value']} new, {counts['regressions']['value']} regressed."
+        )
     if card := packed["hero"]:
         text += f" Headline: {card['title']} ({card['state']})."
         if card["cause"] not in ("", "-"):
@@ -1278,7 +1290,7 @@ def _pack_compact(
         if card["next_action"]:
             text += f" Next: {card['next_action']}"
     elif ranked:
-        text += " No current headline; inspect the dated evidence in the list."
+        text += " No current headline; open a follow-up record to see what evidence is available."
     if project and not coverage["sources"]:
         text += " No scoped source coverage reported."
     packed = {
@@ -1356,8 +1368,20 @@ def project_evidence(row: RankedIssue, *, limit: int = 10) -> dict:
         verification = "A later passing check verified recovery."
         next_step = "No further action unless a new failure is recorded."
     elif row.triage == "closed_verification_missing":
-        verification = "Closure was reported, but no passing check verified it."
-        next_step = row.issue.triage_next_step or rerun
+        receipts = [
+            (ev.observed_at.value, ev.outcome)
+            for ev in row.issue.evidence.events
+            if isinstance(ev.observed_at, Known)
+            and any("/ve[" in prov.record_locator for prov in ev.provenance)
+        ]
+        latest_at = max((at for at, _ in receipts), default=None)
+        latest = {outcome.value for at, outcome in receipts if at == latest_at}
+        if latest == {"failed"}:
+            verification = "The latest recorded verification failed."
+            next_step = "Rerun that check on the current build before treating this issue as fixed."
+        else:
+            verification = "Closure was reported, but no passing check verified it."
+            next_step = row.issue.triage_next_step or rerun
     else:
         verification = "No verified current recovery is recorded."
         next_step = row.issue.triage_next_step or rerun

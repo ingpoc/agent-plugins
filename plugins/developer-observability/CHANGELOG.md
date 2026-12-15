@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.69
+
+- Separate triage from rechecks and verification. Show verified recoveries only in history and omit missing dates instead of showing the Unix epoch. Read dated, attributable tracker verification receipts without hiding failures.
+
 ## 0.1.68
 
 - Put the known cause and retest directly on the top issue. Keep old project findings in the list without headlining them, and distinguish on-demand logs from missing coverage.

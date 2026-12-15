@@ -17,7 +17,7 @@ from .inbox_reconcile import ReconciledInventory
 
 SCHEMA_VERSION = "unified-issue/v2"
 AUTHORITY_VERSION = "inbox-authority-v1"
-SNAPSHOT_VERSION = "inbox-snapshot-v1"
+SNAPSHOT_VERSION = "inbox-snapshot-v2"
 
 
 def _canonical(obj: Any) -> str:

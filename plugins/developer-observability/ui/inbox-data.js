@@ -26,20 +26,25 @@ export function createInboxLoader(fetchPage) {
   };
 }
 
+export function inInboxView(row, view) {
+  if (view === 'all') return true;
+  if (view === 'triage') return row.state === 'Active' || row.state === 'Needs decision';
+  if (view === 'new') return row.flag === 'New';
+  if (view === 'regressed') return row.flag === 'Regressed';
+  return row.state === view;
+}
+
 export function inboxRail(rows, coverage) {
   const bands = ['Critical','High','Medium','Low']
     .map(band => ({band,count:rows.filter(r => r.band === band).length})).filter(b => b.count);
   const checks = new Map();
-  let oldest = null;
   for (const row of rows) {
     const check = row.cause_parts?.check;
     if (check && check !== '-' && check !== '—') checks.set(check, (checks.get(check) || 0) + 1);
-    if (Number.isFinite(Date.parse(row.last_seen)) && (!oldest || Date.parse(row.last_seen) < Date.parse(oldest.last_seen))) oldest = row;
   }
   return {
     bands,
     failing_checks: [...checks].sort((a,b) => b[1] - a[1]).slice(0, 4).map(([check,count]) => ({check,count})),
-    oldest_open: oldest ? {issue_id:oldest.id,last_seen:oldest.last_seen} : null,
     coverage_gaps: (coverage?.sources || []).filter(s => !['collected', 'healthy_idle'].includes(s.status)),
   };
 }

@@ -62,7 +62,7 @@ console.log('PASS pr=120 plus run=last keeps the #120 breadcrumb for 48 tested')
 console.log('PASS missing or current PR fills from the response, check refs shorten, Escape returns to the row');
 
 // Both UI transports use this loader; exercise two-page and overlapping requests.
-const {createInboxLoader, inboxRail} = await import('../ui/inbox-data.js');
+const {createInboxLoader, inInboxView, inboxRail} = await import('../ui/inbox-data.js');
 const fake = (id, rows, cursor = null) => ({
   kind: 'inbox_page', format: 'full', snapshot_id: id, scope_digest: 'open',
   rows, paging: {cursor},
@@ -86,13 +86,26 @@ assert.deepEqual(inboxRail([top,older,{band:'Low',last_seen:'unknown'}], {source
 ]}), {
   bands:[{band:'Critical',count:1},{band:'High',count:1},{band:'Low',count:1}],
   failing_checks:[{check:'audio',count:2}],
-  oldest_open:{issue_id:'b',last_seen:older.last_seen},
   coverage_gaps:[{source:'one',status:'stale'},{source:'two',status:'deferred'}],
 });
+const backlog = [
+  ...Array.from({length:72}, () => ({state:'Needs recheck'})),
+  ...Array.from({length:29}, () => ({state:'Verifying'})),
+];
+const of = (rows, view) => rows.filter(row => inInboxView(row,view)).length;
+assert.equal(of(backlog,'triage'),0);
+assert.equal(of(backlog,'all'),101);
+assert.equal(of(backlog,'Needs recheck'),72);
+assert.equal(of(backlog,'Verifying'),29);
+const oneFailure = [...backlog,{state:'Active',flag:'New'}];
+assert.equal(of(oneFailure,'triage'),1);
+assert.equal(of(oneFailure,'new'),1);
+assert.equal(of(oneFailure,'regressed'),0);
 const inbox = await readFile(new URL('../ui/inbox.js', import.meta.url),'utf8');
 assert.match(inbox,/S\.scope === JSON\.stringify\(scope\)/);
 assert.match(inbox,/if \(!same\) S\.page = null/);
 assert.match(inbox,/Showing the last loaded snapshot/);
-assert.doesNotMatch(inbox,/Fixture|cd\.delta|20801/);
+assert.doesNotMatch(inbox,/Fixture|cd\.delta|20801|Oldest last seen|All open/);
+assert.match(inbox,/No issues to triage in this snapshot/);
 console.log('PASS complete snapshot pagination, scope races, real coverage and oldest timestamps');
 assert.equal((inbox.match(/Resolved' \? 'View evidence'/g) || []).length, 2);
