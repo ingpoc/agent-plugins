@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.66
+
+- Explain observed API-test dependency failures with the safe package name and the exact verification check.
+
 ## 0.1.65
 
 - Keep awaiting-verification findings in the list and avoid headlining older failures when project evidence is stale. Show project-specific coverage and the last recorded source event separately from the last collection. Keep findings, timelines, and coverage scoped to the selected project, even when tracker links cross projects. Stop suggesting an unnamed check.

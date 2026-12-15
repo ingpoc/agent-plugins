@@ -391,6 +391,13 @@ def _collector_triage(finding: dict) -> tuple[str, str]:
         summary = (f"Microphone preflight could not query input device {device[1]}."
                    if device else "Microphone preflight recorded an input check failure.")
         return summary, "Check the selected microphone, then rerun microphone preflight."
+    if tool == "api_test_dependencies" and evidence.get("error_type") == "node_dependency_missing":
+        # Only re-use a bounded npm package identifier, never a raw log line.
+        package = re.fullmatch(r"Missing Node dependency: ((?:@[a-z0-9][a-z0-9._-]{0,31}/)?"
+                               r"[a-z0-9][a-z0-9._-]{0,63})", error or "") if isinstance(error, str) else None
+        summary = (f"API tests did not start: Node dependency {package[1]} is missing."
+                   if package else "API tests did not start because a Node dependency is missing.")
+        return summary, "Install the locked dependencies with npm ci, then rerun npm run test:api."
     if tool == "validation_api_start":
         if evidence.get("error_type") == "validation_port_occupied":
             return ("The validation API could not start because its port is already in use.",

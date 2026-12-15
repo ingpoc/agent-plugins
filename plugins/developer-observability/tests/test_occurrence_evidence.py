@@ -27,6 +27,19 @@ class OccurrenceEvidenceTests(unittest.TestCase):
         self.assertEqual(_projects_contract([], "likeminded", ["likeminded", "samantha"]),
                          ["likeminded", "samantha"])
 
+    def test_api_dependency_guidance_names_the_package_and_verification(self):
+        latest = {'tool': 'api_test_dependencies', 'error_type': 'node_dependency_missing',
+                  'first_error_line': 'Missing Node dependency: google-auth-library'}
+        summary, next_step = _collector_triage({'latest_evidence': latest})
+        self.assertIn('google-auth-library', summary)
+        self.assertIn('npm ci', next_step)
+        self.assertIn('npm run test:api', next_step)
+        latest['first_error_line'] = 'Missing Node dependency: /private/path?token=secret'
+        summary, next_step = _collector_triage({'latest_evidence': latest})
+        self.assertNotIn('private', summary + next_step)
+        self.assertNotIn('secret', summary + next_step)
+        self.assertIn('npm run test:api', next_step)
+
     def test_validation_launch_guidance_is_actionable_without_raw_log_text(self):
         latest = {'tool': 'validation_api_start', 'first_error_line': 'raw private location'}
         for kind, hint in [

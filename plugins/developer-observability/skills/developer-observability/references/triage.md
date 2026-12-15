@@ -35,3 +35,6 @@
    of root cause. CI test summaries without retained failure output point to the
    check log for investigation. Fix in the owning project, run its real acceptance check and
    compare findings afterward. Missing evidence or task outcomes stay unknown.
+
+A reported API test dependency failure blocks test startup; install locked
+dependencies and rerun the named test before treating the failure as resolved.

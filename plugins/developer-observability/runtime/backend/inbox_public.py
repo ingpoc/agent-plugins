@@ -783,6 +783,8 @@ def _title_for(row: RankedIssue) -> str:
         for ev in row.issue.evidence.events:
             if isinstance(ev.scope.check, Known):
                 step = _clip_text(str(ev.scope.check.value), 40)
+                if step == "api_test_dependencies":
+                    return "API test dependencies"
                 if step not in {"", "unknown", "[redacted]"}:
                     return step
     why = (row.why or "").strip()
