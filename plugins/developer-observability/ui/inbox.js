@@ -314,7 +314,7 @@ function bclSwitch() {
 function topBar() {
   const sh = S.shared;
   const coverage = S.page?.coverage;
-  const gaps = (coverage?.sources || []).filter(s => s.status !== 'collected').length;
+  const gaps = (coverage?.sources || []).filter(s => !['collected', 'healthy_idle'].includes(s.status)).length;
   const stamp = sh.proj
     ? (coverage?.sources || []).map(s => s.checked_at).filter(Boolean).sort().at(-1)
     : coverage?.last_collection_at;
@@ -374,6 +374,8 @@ function renderHero(hero) {
       : '',
   ], '')}
     </div>
+    ${hero.next_action && hero.next_action !== hero.primary_action && hero.state !== 'Resolved'
+      ? `<p class="hero-cause">${esc(hero.next_action)}</p>` : ''}
     <div style="margin-top:14px"><button type="button" class="btn primary" data-open="${esc(hero.id)}">${esc(hero.state === 'Resolved' ? 'View evidence' : hero.primary_action || hero.next_action || 'Open')} →</button></div>
   </div>`;
 }
@@ -383,7 +385,7 @@ function renderCoverageNotice() {
   const sources = S.page.coverage?.sources || [];
   if (sources.some(s => s.status === 'collected' && s.last_event_at)) return '';
   const message = sources.length
-    ? 'No current project evidence. Older findings are not proof of a current failure.'
+    ? 'No current project evidence. Run the affected flow to produce fresh evidence; older findings do not prove a current failure.'
     : 'No project sources reported. An empty Inbox is not a health check.';
   return `<div class="view-pad" data-coverage-notice>${esc(message)}
     <button type="button" class="pill" data-tab="coverage">Check sources →</button></div>`;
@@ -580,7 +582,7 @@ function renderCoverage() {
   return `<div class="view-pad"><div class="view-title">Source coverage</div>
     ${!S.shared.proj ? `<p>Last successful collection: ${timeHtml(coverage?.last_collection_at) || 'not recorded'}.</p>` : `<p>${esc(S.shared.proj)} only</p>`}
     ${sources.some(s => s.status === 'deferred') ? '<p>Scheduled scans skip protected checkouts and storage. Run a foreground scan on this Mac to update deferred sources. Reload snapshot does not start a scan.</p>' : ''}
-    ${sources.map(s => `<div class="src-row"><span>${esc(s.source)}</span><span>Last event: ${timeHtml(s.last_event_at) || 'not recorded'}<br>Source read: ${timeHtml(s.checked_at) || 'not recorded'}</span><span>${esc(s.status)}</span></div>`).join('') || 'No source coverage reported.'}
+    ${sources.map(s => `<div class="src-row"><span>${esc(s.source)}</span><span>Last event: ${timeHtml(s.last_event_at) || 'not recorded'}<br>Source read: ${timeHtml(s.checked_at) || 'not recorded'}</span><span>${esc(s.status === 'healthy_idle' ? 'On demand · no recent activity' : s.status)}</span></div>`).join('') || 'No source coverage reported.'}
   </div>`;
 }
 
@@ -633,7 +635,9 @@ function renderInline() {
       hero.bcl.round ? esc(hero.bcl.round) : '',
     ]) : '',
   ])}</div>
-      <div style="margin-top:10px"><button type="button" class="btn primary" data-open="${esc(hero.id)}" data-expand>${esc(hero.state === 'Resolved' ? 'View evidence' : hero.primary_action || hero.next_action || 'Open')} →</button></div>
+      ${hero.next_action && hero.next_action !== hero.primary_action && hero.state !== 'Resolved'
+      ? `<p class="hero-cause">${esc(hero.next_action)}</p>` : ''}
+    <div style="margin-top:10px"><button type="button" class="btn primary" data-open="${esc(hero.id)}" data-expand>${esc(hero.state === 'Resolved' ? 'View evidence' : hero.primary_action || hero.next_action || 'Open')} →</button></div>
     </div>
     <div style="padding:0 16px">
       ${rest.slice(0, 3).map((r) => `<button type="button" data-open="${esc(r.id)}" data-expand style="display:flex;gap:12px;align-items:flex-start;padding:10px 0;border-bottom:1px solid var(--line);cursor:pointer;width:100%;text-align:left;background:none;border-left:0;border-right:0;border-top:0;color:inherit">

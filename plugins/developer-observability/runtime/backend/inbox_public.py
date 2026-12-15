@@ -873,6 +873,8 @@ def project_contract_row(
 def _hero_cause_for(row: RankedIssue) -> str:
     """Real hero cause — never scoring-prose (`I=…→round`) or bare id."""
     from .inbox_domain import Known
+    if row.issue.triage_summary:
+        return _clip_text(row.issue.triage_summary, 120)
     why = (row.why or "").strip()
     if why and not why.startswith("I=") and "→" not in why and "round((" not in why:
         return _clip_text(why, 120)
@@ -909,7 +911,7 @@ def project_hero(row: RankedIssue, *, now: datetime) -> dict:
         "state": state,
         "flag": _public_flag(row, now=now),
         "project": _clip_text(str(row.issue.identity.project), 64),
-        "next_action": _clip_text(action, 80),
+        "next_action": _clip_text(row.issue.triage_next_step if row.issue.triage_next_step and state != "Resolved" else action, 120),
         "cause_parts": parts,
         "bcl": _bcl_detail_for(row),
     }
@@ -1023,17 +1025,13 @@ def build_snapshot_page(
     digest = snap.scope_digest(scope_def)
     start = snap.decode_cursor(cursor, snapshot_id=snapshot_id, scope_digest_value=digest)
 
-    # A scoped source that explicitly lacks recent events cannot make old
-    # issue records current. A newer named check from another producer is
-    # still eligible. The remaining rows keep their original ranking.
-    sources = _coverage_contract(reconciled, project)["sources"] if project else []
-    evidence_gap = bool(sources) and not any(
-        s["status"] == "collected" and s.get("last_event_at") for s in sources
-    )
+    # Reading a different source cannot make an older issue current. Keep the
+    # history searchable, but give an enrolled project's headline to recent evidence.
+    scoped_sources = bool(project and _coverage_contract(reconciled, project)["sources"])
     hero_row = next((
         row for row in ranked
         if recovered_view or (_public_state(row) != "Verifying" and (
-            not evidence_gap or _fresh_label(row, now, cadence) in {"current", "delayed"}
+            not scoped_sources or _fresh_label(row, now, cadence) in {"current", "delayed"}
         ))
     ), None)
     list_ranked = [row for row in ranked if row is not hero_row]
@@ -1133,10 +1131,10 @@ def _pack_compact(
         hero = {
             **hero,
             "title": _clip_text(hero["title"], 24),
-            "cause": _clip_text(hero["cause"], 40),
+            "cause": _clip_text(hero["cause"], 100),
             "impact": _clip_text(hero["impact"], 24),
             "primary_action": _clip_text(hero["primary_action"], 24),
-            "next_action": _clip_text(hero["next_action"], 24),
+            "next_action": _clip_text(hero["next_action"], 110),
             "cause_parts": {
                 "signature": _clip_text(hero["cause_parts"]["signature"], 16),
                 "check": _clip_text(hero["cause_parts"]["check"], 16),
@@ -1271,11 +1269,18 @@ def _pack_compact(
     raw = compact_serialize(wire_snapshot(packed))
     text = (
         f"Inbox {len(ranked)} rows "
-        f"({counts['new']['value']} new, {counts['regressions']['value']} regressed); "
-        f"top {len(chosen)} listed." + (
-            " No current headline; inspect the dated evidence in the list." if hero is None and ranked else ""
-        ) + (" No scoped source coverage reported." if project and not coverage["sources"] else "")
+        f"({counts['new']['value']} new, {counts['regressions']['value']} regressed)."
     )
+    if card := packed["hero"]:
+        text += f" Headline: {card['title']} ({card['state']})."
+        if card["cause"] not in ("", "-"):
+            text += f" Evidence: {card['cause']}"
+        if card["next_action"]:
+            text += f" Next: {card['next_action']}"
+    elif ranked:
+        text += " No current headline; inspect the dated evidence in the list."
+    if project and not coverage["sources"]:
+        text += " No scoped source coverage reported."
     packed = {
         **packed,
         "next_cursor": packed["paging"]["cursor"],

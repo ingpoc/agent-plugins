@@ -1186,6 +1186,8 @@ def build(events, stats, now=None, include_tests=False, window_h=ACTIVE_WINDOW_H
             status = 'io_error'
         elif skipped:
             status = 'skipped'
+        elif item.get('read') is True and item.get('on_demand') is True and (age is None or age > stale_after_s):
+            status = 'healthy_idle'
         elif age is not None and age > stale_after_s:
             status = 'stale'
         elif item.get('read') and not io_errors and not skipped:
@@ -1201,7 +1203,7 @@ def build(events, stats, now=None, include_tests=False, window_h=ACTIVE_WINDOW_H
             'age_seconds': age, 'stale_after_s': stale_after_s,
         }
         coverage_details[source] = detail
-        if status != 'collected':
+        if status not in {'collected', 'healthy_idle'}:
             coverage_gaps.append({'source': source, 'status': status,
                                   'skipped': skipped, 'io_errors': io_errors, 'missing': missing,
                                   **({'age_seconds': age} if age is not None else {})})

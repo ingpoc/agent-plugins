@@ -40,6 +40,6 @@ export function inboxRail(rows, coverage) {
     bands,
     failing_checks: [...checks].sort((a,b) => b[1] - a[1]).slice(0, 4).map(([check,count]) => ({check,count})),
     oldest_open: oldest ? {issue_id:oldest.id,last_seen:oldest.last_seen} : null,
-    coverage_gaps: (coverage?.sources || []).filter(s => s.status !== 'collected'),
+    coverage_gaps: (coverage?.sources || []).filter(s => !['collected', 'healthy_idle'].includes(s.status)),
   };
 }

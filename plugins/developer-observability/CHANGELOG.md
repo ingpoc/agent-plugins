@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.68
+
+- Put the known cause and retest directly on the top issue. Keep old project findings in the list without headlining them, and distinguish on-demand logs from missing coverage.
+
 ## 0.1.67
 
 - Verify local API dependency recovery only from a later passing preflight in the same checkout and enrolled log. Reopen the issue when that check fails again.

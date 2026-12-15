@@ -296,7 +296,10 @@ class ObservabilityAPI:
                 except (ValueError, TypeError, AttributeError):
                     event_age = item.get('age_seconds') if type(item.get('age_seconds')) is int else None
                 stale_after = item.get('stale_after_s') if isinstance(item.get('stale_after_s'), (int, float)) else 86400
+                reported_status = item.get('status')
                 status = ('missing' if item.get('missing') or item.get('status') == 'missing' else
+                          reported_status if reported_status in ('io_error', 'skipped', 'deferred') else
+                          'healthy_idle' if reported_status == 'healthy_idle' and item.get('read_in_collect') is True else
                           'collected' if item.get('read_in_collect') is True else
                           'stale' if event_age is not None and event_age > stale_after else
                           'collected' if coverage_data.get(source) == 'collected' else 'stale')
@@ -331,7 +334,7 @@ class ObservabilityAPI:
         for source, item in project_details.items():
             if source in legacy and not item.get('read_in_collect'):
                 continue
-            if item.get('status') != 'collected':
+            if item.get('status') not in ('collected', 'healthy_idle'):
                 age = item.get('age_seconds')
                 gap_items.append({'source': redact(source, 60),
                                   'status': redact(str(item.get('status', 'unknown')), 20),
@@ -363,7 +366,7 @@ class ObservabilityAPI:
         if not gaps:
             gap_items = [{'source': redact(str(source), 60),
                           'status': redact(str(status), 20), 'age_seconds': None}
-                         for source, status in project_sources.items() if status != 'collected' and
+                         for source, status in project_sources.items() if status not in ('collected', 'healthy_idle') and
                          not (source in project_details and project_details[source].get('read_in_collect'))]
             gaps = [f"{item['source']} {item['status']}" for item in gap_items]
         legacy_gap = None
@@ -377,7 +380,7 @@ class ObservabilityAPI:
                 legacy_gap = f'legacy snapshot ({len(legacy_missing)} sources)'
         coverage = (f"gaps: {'; '.join(gaps)}; {legacy_gap}" if gaps and legacy_gap else
                     f"gaps: {'; '.join(gaps)}" if gaps else legacy_gap or
-                    f"ok {sum(value == 'collected' for value in project_sources.values())}/{len(project_sources)} sources"
+                    f"ok {sum(value in ('collected', 'healthy_idle') for value in project_sources.values())}/{len(project_sources)} sources"
                     if project_sources else 'gaps: coverage unavailable')
         if len(coverage.encode('utf-8')) > 240:
             coverage = coverage.encode('utf-8')[:237].decode('utf-8', 'ignore') + '...'
