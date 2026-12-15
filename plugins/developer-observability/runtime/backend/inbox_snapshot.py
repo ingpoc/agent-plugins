@@ -115,6 +115,8 @@ def snapshot_material(
         {
             "source": c.source,
             "status": c.status.value if hasattr(c.status, "value") else str(c.status),
+            "last_event_at": c.last_event_at,
+            "checked_at": c.heartbeat_at,
         }
         for c in reconciled.coverage
     ]

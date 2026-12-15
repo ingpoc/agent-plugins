@@ -27,7 +27,7 @@ class CollectorSourceIsolationTests(unittest.TestCase):
             )
             with patch.object(cli.bcl_events, "iter_events", return_value=iter(())):
                 out = root / "snapshot"
-                result = cli.collect([{"type": "project_dir", "path": project}], out)
+                result = cli.collect([{"type": "project_dir", "path": project}], out, now=1797206460)
             document = json.loads((out / "findings.json").read_text())
             coverage = document["coverage_details"]
             self.assertGreaterEqual(result["events"], 1)

@@ -138,6 +138,8 @@ class DayCount:
 class CoverageSource:
     source: str
     status: str
+    last_event_at: str | None = None
+    checked_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -435,11 +437,14 @@ def _coverage(raw: Any) -> CoverageStaleness:
     sources: list[CoverageSource] = []
     for index, item in enumerate(sources_raw):
         src = _object(item, f"coverage.sources[{index}]")
-        _exact_keys(src, {"source", "status"}, f"coverage.sources[{index}]")
+        _exact_keys(src, {"source", "status"} | ({"last_event_at", "checked_at"} & src.keys()),
+                    f"coverage.sources[{index}]")
         sources.append(
             CoverageSource(
                 source=_text(src["source"], f"coverage.sources[{index}].source", max_len=64),
                 status=_text(src["status"], f"coverage.sources[{index}].status", max_len=32),
+                last_event_at=_timestamp(src["last_event_at"], "source.last_event_at") if "last_event_at" in src else None,
+                checked_at=_timestamp(src["checked_at"], "source.checked_at") if "checked_at" in src else None,
             )
         )
     return CoverageStaleness(stale=_bool(obj["stale"], "coverage.stale"), sources=tuple(sources),
@@ -632,7 +637,7 @@ _NEXT_ACTION = {
     "Active": "Inspect",
     "Needs recheck": "Recheck coverage source",
     "Needs decision": "Decide keep or close",
-    "Verifying": "Wait for verification",
+    "Verifying": "Inspect verification",
     "Resolved": "-",
 }
 
@@ -714,7 +719,7 @@ def _cause_parts_for(row: RankedIssue) -> dict:
     if isinstance(issue.impact_category, Known):
         signature = _clip_text(issue.impact_category.value, 48)
     for ev in issue.evidence.events:
-        if isinstance(ev.scope.check, Known):
+        if ev.outcome == Outcome.FAILED and isinstance(ev.scope.check, Known):
             check = _clip_text(ev.scope.check.value, 48)
             break
     failed = [ev for ev in issue.evidence.events if ev.outcome == Outcome.FAILED]
@@ -937,15 +942,23 @@ def _timeline_contract(ranked: list[RankedIssue], *, now: datetime) -> list[dict
     return [{"day": d.isoformat(), "count": counts[d.isoformat()]} for d in days]
 
 
-def _coverage_contract(reconciled: ReconciledInventory) -> dict:
+def _coverage_contract(reconciled: ReconciledInventory, project: str | None) -> dict:
+    from .inbox_authority import parse_instant
+
+    def source_times(c):
+        values = {"last_event_at": c.last_event_at, "checked_at": c.heartbeat_at}
+        return {key: stamp for key, value in values.items() if (stamp := _ts(parse_instant(value)))}
+
     sources = [
         {
             "source": _clip_text(c.source, 64),
             "status": _clip_text(
                 c.status.value if hasattr(c.status, "value") else str(c.status), 32
             ),
+            **source_times(c),
         }
         for c in reconciled.coverage
+        if project is None or c.source.partition(":")[0].lower() == project.lower()
     ]
     stale = any(s["status"] == "stale" for s in sources)
     stamp = _ts(reconciled.last_collection_at)
@@ -954,10 +967,8 @@ def _coverage_contract(reconciled: ReconciledInventory) -> dict:
 
 
 def _projects_contract(ranked: list[RankedIssue], project: str | None, known: Iterable[str] = ()) -> list[str]:
-    if project:
-        return [_clip_text(project, 64)]
     seen: list[str] = []
-    observed = [str(row.issue.identity.project) for row in ranked]
+    observed = ([project] if project else []) + [str(row.issue.identity.project) for row in ranked]
     for candidate in (*observed, *sorted(set(known))):
         name = _clip_text(candidate, 64)
         if name not in seen:
@@ -1010,9 +1021,21 @@ def build_snapshot_page(
     digest = snap.scope_digest(scope_def)
     start = snap.decode_cursor(cursor, snapshot_id=snapshot_id, scope_digest_value=digest)
 
-    # Hero is always rank-1; list pages the remainder so hero is never repeated.
-    hero_row = ranked[0] if ranked else None
-    list_ranked = ranked[1:] if ranked else []
+    # A scoped source that explicitly lacks recent events cannot make old
+    # issue records current. A newer named check from another producer is
+    # still eligible. The remaining rows keep their original ranking.
+    sources = _coverage_contract(reconciled, project)["sources"] if project else []
+    evidence_gap = bool(sources) and not any(
+        s["status"] == "collected" and s.get("last_event_at") for s in sources
+    )
+    hero_row = next((
+        row for row in ranked
+        if recovered_view or (_public_state(row) != "Verifying" and (
+            not evidence_gap or _fresh_label(row, now, cadence) in {"current", "delayed"}
+        ))
+    ), None)
+    list_ranked = [row for row in ranked if row is not hero_row]
+    first_list_rank = 2 if hero_row is not None else 1
     if start > len(list_ranked):
         raise ValueError("invalid_cursor: offset beyond inventory")
 
@@ -1033,7 +1056,7 @@ def build_snapshot_page(
     limit = max(1, min(int(limit or 40), 100))
     window = list_ranked[start: start + limit]
     rows = [
-        project_contract_row(r, rank=start + 2 + i, now=now, compact=False)
+        project_contract_row(r, rank=start + first_list_rank + i, now=now, compact=False)
         for i, r in enumerate(window)
     ]
     returned = len(rows)
@@ -1062,12 +1085,16 @@ def build_snapshot_page(
         "ranking_version": RANKING_VERSION,
         "band": band,
         "bcl_available": bcl_on,
-        "projects": _projects_contract(ranked, project, reconciled.owner_map.values()),
+        "projects": _projects_contract(
+            ranked, project, (*reconciled.owner_map.values(),
+                              *(str(i.identity.project) for i in reconciled.survivors),
+                              *(str(i.identity.project) for i in reconciled.recovered))
+        ),
         "hero": hero,
         "counts": _counts_contract(ranked, now=now),
         "rows": rows,
         "timeline": _timeline_contract(ranked, now=now),
-        "coverage": _coverage_contract(reconciled),
+        "coverage": _coverage_contract(reconciled, project),
         "paging": {
             "cursor": next_cursor,
             "next_offset": next_offset,
@@ -1097,6 +1124,7 @@ def _pack_compact(
     project: str | None,
 ) -> dict:
     limit = max(1, min(int(limit or 8), 20))
+    first_list_rank = 2 if hero_row is not None else 1
     window = list_ranked[start:]
     hero = project_hero(hero_row, now=now) if hero_row is not None else None
     if hero is not None:
@@ -1117,7 +1145,7 @@ def _pack_compact(
     projects = _projects_contract(ranked, project)[:8]
     counts = _counts_contract(ranked, now=now)
     timeline = _timeline_contract(ranked, now=now)
-    coverage_full = _coverage_contract(reconciled)
+    coverage_full = _coverage_contract(reconciled, project)
     # Compact coverage: stale bit + at most two sources (budget).
     coverage = {
         "stale": bool(coverage_full["stale"]),
@@ -1181,7 +1209,7 @@ def _pack_compact(
         if len(chosen) >= limit:
             more = True
             break
-        rank = start + 2 + len(chosen)
+        rank = start + first_list_rank + len(chosen)
         trial = chosen + [project_contract_row(row, rank=rank, now=now, compact=True)]
         trial_more = (start + len(trial)) < len(list_ranked)
         trial_offset = start + len(trial)
@@ -1191,7 +1219,7 @@ def _pack_compact(
             if chosen:
                 break
             # Minimum page: one row, drop hero if still over budget.
-            slim = project_contract_row(row, rank=start + 2, now=now, compact=True)
+            slim = project_contract_row(row, rank=start + first_list_rank, now=now, compact=True)
             for hero_obj, band_value in ((hero, band), (None, slim["band"])):
                 body = pack([slim], True, start + 1, hero_obj=hero_obj, band_value=band_value)
                 if wire_bytes(body) <= COMPACT_BUDGET:
@@ -1242,7 +1270,9 @@ def _pack_compact(
     text = (
         f"Inbox {len(ranked)} rows "
         f"({counts['new']['value']} new, {counts['regressions']['value']} regressed); "
-        f"top {len(chosen)} shown."
+        f"top {len(chosen)} listed." + (
+            " No current headline; inspect the dated evidence in the list." if hero is None and ranked else ""
+        ) + (" No scoped source coverage reported." if project and not coverage["sources"] else "")
     )
     packed = {
         **packed,
@@ -1312,15 +1342,18 @@ def project_evidence(row: RankedIssue, *, limit: int = 10) -> dict:
     from .inbox_domain import VerifiedRecovery
 
     recovered = row.issue.closure.recovery
+    check = _cause_parts_for(row)["check"]
+    rerun = (f"Rerun {check} and compare its result with the recorded failure." if check != "-"
+             else "No failing check is named. Capture fresh evidence from the affected flow before retrying.")
     if row.triage == "verified_recovery" and isinstance(recovered, VerifiedRecovery):
         verification = "A later passing check verified recovery."
         next_step = "No further action unless a new failure is recorded."
     elif row.triage == "closed_verification_missing":
         verification = "Closure was reported, but no passing check verified it."
-        next_step = row.issue.triage_next_step or "Rerun the affected check before closing."
+        next_step = row.issue.triage_next_step or rerun
     else:
         verification = "No verified current recovery is recorded."
-        next_step = row.issue.triage_next_step or "Review the source evidence and rerun the affected check."
+        next_step = row.issue.triage_next_step or rerun
     summary = row.issue.triage_summary or "This finding has no safe diagnostic summary."
     return {
         "kind": "inbox_evidence",

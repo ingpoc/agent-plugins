@@ -622,7 +622,9 @@ def _classify_coverage(stats: dict, source: str, now: datetime) -> CoverageHealt
         io_errors=io_errors,
         dropped_rows=skipped,
         last_event_at=str(last_event_at) if last_event_at else None,
-        heartbeat_at=None,
+        heartbeat_at=(item.get("collector_heartbeat_at")
+                      if item.get("read_in_collect") is True and status in {CoverageStatus.COLLECTED, CoverageStatus.STALE}
+                      else None),
         age_seconds=age,
     )
 

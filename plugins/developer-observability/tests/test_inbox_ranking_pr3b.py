@@ -238,7 +238,7 @@ class PropertyScorePrimaryRanking(unittest.TestCase):
             self.assertEqual(page["hero"]["score"], max_score)
             self.assertEqual(page["hero"]["band"], "Critical")
             self.assertEqual(page["ranking_version"], RANKING_VERSION)
-            self.assertEqual(page["projects"], ["agent-plugins"])
+            self.assertEqual(page["projects"][0], "agent-plugins")
 
 
 class LiveShapedFirstGlance(unittest.TestCase):

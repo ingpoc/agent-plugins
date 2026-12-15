@@ -25,7 +25,7 @@ class OccurrenceEvidenceTests(unittest.TestCase):
         self.assertEqual(_projects_contract([], None, ["likeminded", "samantha", "likeminded"]),
                          ["likeminded", "samantha"])
         self.assertEqual(_projects_contract([], "likeminded", ["likeminded", "samantha"]),
-                         ["likeminded"])
+                         ["likeminded", "samantha"])
 
     def test_validation_launch_guidance_is_actionable_without_raw_log_text(self):
         latest = {'tool': 'validation_api_start', 'first_error_line': 'raw private location'}

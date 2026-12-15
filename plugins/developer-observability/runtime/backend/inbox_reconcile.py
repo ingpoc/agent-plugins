@@ -80,7 +80,6 @@ class ReconciledInventory:
         return [
             issue for issue in self.survivors
             if str(issue.identity.project) == want
-            or any(str(a.project) == want for a in issue.aliases)
         ]
 
 
@@ -246,22 +245,25 @@ def _merge_pair(a: CanonicalIssue, b: CanonicalIssue) -> CanonicalIssue:
         ),
         impact_category=impact,
         provenance=tuple(dict.fromkeys([*a.provenance, *b.provenance])),
+        triage_summary=a.triage_summary or b.triage_summary,
+        triage_next_step=a.triage_next_step or b.triage_next_step,
     )
 
 
 def global_inventory(inventory: Inventory) -> ReconciledInventory:
     """Reconcile once. No request filter enters this stage."""
     issues = list(inventory.issues)
-    # Index collector issues by key for adoption
-    collectors: dict[str, CanonicalIssue] = {}
+    # A reference links evidence only within its owning project; collector
+    # keys from different projects may be identical.
+    collectors: dict[tuple[ProjectId, str], list[CanonicalIssue]] = {}
     trackers: list[CanonicalIssue] = []
     for issue in issues:
         if issue.identity.family == "collector":
-            collectors[issue.identity.key] = issue
+            collectors.setdefault((issue.identity.project, issue.identity.key), []).append(issue)
         else:
             trackers.append(issue)
 
-    absorbed: set[str] = set()
+    absorbed: set[tuple[ProjectId, str]] = set()
     survivors: list[CanonicalIssue] = []
     receipts: list[MergeReceipt] = []
 
@@ -272,12 +274,11 @@ def global_inventory(inventory: Inventory) -> ReconciledInventory:
         inputs = [_identity_key(tracker)]
         before = len({_run_key(e) for e in tracker.evidence.events if _run_key(e)})
         for key in sorted(targets):
-            col = collectors.get(key)
-            if col is None:
-                continue
-            absorbed.add(key)
-            inputs.append(_identity_key(col))
-            merged = _merge_pair(merged, col)
+            identity = (tracker.identity.project, key)
+            for col in collectors.get(identity, ()):
+                absorbed.add(identity)
+                inputs.append(_identity_key(col))
+                merged = _merge_pair(merged, col)
         after = len({_run_key(e) for e in merged.evidence.events if _run_key(e)})
         survivors.append(merged)
         if len(inputs) > 1:
@@ -291,10 +292,9 @@ def global_inventory(inventory: Inventory) -> ReconciledInventory:
             ))
 
     # Remaining collectors that were not absorbed — visible survivors
-    for key, col in sorted(collectors.items()):
-        if key in absorbed:
-            continue
-        survivors.append(col)
+    for identity, records in sorted(collectors.items()):
+        if identity not in absorbed:
+            survivors.extend(records)
 
     # Dedupe exact identity collisions (same family+project+key) via evidence union
     by_id: dict[str, CanonicalIssue] = {}

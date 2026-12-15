@@ -249,7 +249,9 @@
             "required": ["source", "status"],
             "properties": {
               "source": { "type": "string", "minLength": 1, "maxLength": 64 },
-              "status": { "type": "string", "minLength": 1, "maxLength": 32 }
+              "status": { "type": "string", "minLength": 1, "maxLength": 32 },
+              "last_event_at": { "type": "string", "format": "date-time", "maxLength": 40 },
+              "checked_at": { "type": "string", "format": "date-time", "maxLength": 40 }
             }
           }
         }

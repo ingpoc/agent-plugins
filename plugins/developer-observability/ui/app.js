@@ -3,7 +3,7 @@ import {App} from '@modelcontextprotocol/ext-apps';
 
 const $ = id => document.getElementById(id);
 const http = Boolean(globalThis.DEVOBS_VIEWER);
-const app = http ? null : new App({name: 'Developer observability', version: '0.1.64'});
+const app = http ? null : new App({name: 'Developer observability', version: '0.1.65'});
 const colors = {
   regressed: '#b3261e', blocked: '#d4583f', in_progress: '#2457a6', untested: '#cfd2ce',
   parked: '#d9a441', resolved: '#25684c', new: '#2457a6', reoccurred: '#9a5b00',
@@ -118,8 +118,7 @@ function windowRangeLabel(fromValue, toValue) {
 
 function currentPrs() {
   const rows = data.lists?.prs || [];
-  const forProject = rows.filter(row => !row.project || row.project === project);
-  return forProject.length ? forProject : rows;
+  return rows.filter(row => row.project === project);
 }
 
 function currentPrRow() {
@@ -136,7 +135,7 @@ function applyCascade(change) {
   if ('project' in change) {
     project = change.project;
     const prs = (lists.prs || []).filter(row => row.project === project);
-    const chosen = prs[0] || (lists.prs || [])[0];
+    const chosen = prs[0];
     pr = String(chosen?.pr || 'current');
     round = chosen?.latest_round ?? null;
     return;
@@ -151,6 +150,14 @@ function applyCascade(change) {
   if ('round' in change) {
     round = change.round === 'current' ? (currentPrRow()?.latest_round ?? null) : Number(change.round);
   }
+}
+
+function clearProjectResults() {
+  data = {issues: [], rounds: [], runs: [], lists: {projects: [], prs: []}};
+  drawer = null;
+  $('content').replaceChildren();
+  $('layer').replaceChildren();
+  scopeBar();
 }
 
 function urlState() {
@@ -388,7 +395,7 @@ function breadcrumbRound(selectedRound, selectedRun, runRecord, windowView) {
 }
 
 function scopeBar() {
-  $('project-label').textContent = (data.lists?.projects || []).find(row => row.id === project)?.label || 'Agent Plugins';
+  $('project-label').textContent = (data.lists?.projects || []).find(row => row.id === project)?.label || project;
   const row = currentPrRow();
   $('pr-label').textContent = row ? `#${row.pr}` : (pr && pr !== 'current' ? `#${pr}` : '');
   const shown = breadcrumbRound(round, run, data.run, Boolean((from && to) || scope === 'window'));
@@ -902,8 +909,9 @@ document.addEventListener('click', event => {
   if (b.dataset.project) {
     applyCascade({project: b.dataset.project});
     run = from = to = null;
-    scope = 'round:' + round;
+    scope = round == null ? 'now' : 'round:' + round;
     timeLabel = 'Now';
+    clearProjectResults();
     closePops();
     updateUrl();
     load();
@@ -1019,7 +1027,14 @@ function init() {
   const q = new URL(location.href).searchParams;
   const initialChanges = q.get('view') === 'changes' ||
     (!q.has('view') && ['project', 'pr', 'round', 'run', 'from', 'to'].some(key => q.has(key)));
-  const start = () => bootInbox({http, tool, scale, initialChanges, showChanges(active, reload) {
+  const start = () => bootInbox({http, tool, scale, initialChanges, showChanges(active, reload, inboxProject) {
+    if (active && inboxProject && inboxProject !== project) {
+      applyCascade({project: inboxProject});
+      run = from = to = null;
+      scope = 'now';
+      timeLabel = 'Now';
+      clearProjectResults();
+    }
     $('pr-scope').hidden = !active;
     $('main').hidden = !active;
     if (reload) { if (http) updateUrl(); load(); }

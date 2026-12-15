@@ -315,8 +315,12 @@ function topBar() {
   const sh = S.shared;
   const coverage = S.page?.coverage;
   const gaps = (coverage?.sources || []).filter(s => s.status !== 'collected').length;
-  const stamp = coverage?.last_collection_at;
-  const behind = coverage && (!Number.isFinite(Date.parse(stamp)) || Date.now() - Date.parse(stamp) > 3600_000);
+  const stamp = sh.proj
+    ? (coverage?.sources || []).map(s => s.checked_at).filter(Boolean).sort().at(-1)
+    : coverage?.last_collection_at;
+  const stampLabel = sh.proj ? 'Project sources last read' : 'Last successful collection';
+  const eventAt = sh.proj ? (coverage?.sources || []).map(s => s.last_event_at).filter(Boolean).sort().at(-1) : null;
+  const behind = !sh.proj && coverage && (!Number.isFinite(Date.parse(stamp)) || Date.now() - Date.parse(stamp) > 3600_000);
   const actN = allIssues().filter((r) => r.flag === 'New' || r.flag === 'Regressed').length;
   const cur = sh.tab === 'issue' ? 'inbox' : sh.tab;
   const nav = [
@@ -329,7 +333,8 @@ function topBar() {
   return `<div class="top">
     <div class="top-row">
       <span class="brand">Developer Observability</span>
-      ${stamp ? `<span title="Last successful collection">Collected ${timeHtml(stamp)}</span>` : coverage ? '<span>Collection time unknown</span>' : ''}
+      ${coverage ? `<span>${stampLabel}: ${timeHtml(stamp) || 'not recorded'}</span>` : ''}
+      ${eventAt ? `<span>Last project event: ${timeHtml(eventAt)}</span>` : ''}
       ${gaps || behind ? `<button type="button" class="pill" data-tab="coverage">${behind ? '▲ Behind · ' : ''}${gaps} coverage gaps</button>` : ''}
       <button type="button" class="pill" data-reload>Reload snapshot</button>
       ${fontCtl(true)}
@@ -351,7 +356,7 @@ function renderHero(hero) {
   return `<div class="hero" data-hero>
     <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:6px">
       <div class="label">${S.shared.filt === 'Resolved' ? 'Latest recovery' : since ? 'Top new or regressed' : S.shared.sort === 'latest' ? 'Latest issue' : 'Top issue'}</div>
-      <span style="margin-left:auto">${sevMark(band)} <span style="color:var(--sub)">· ${esc(hero.score)}</span></span>
+      <span style="margin-left:auto">${sevMark(band)}</span>
       ${stateTag(hero.state)}
     </div>
     <div class="hero-title" data-hero-title>${esc(hero.title)}</div>
@@ -371,6 +376,17 @@ function renderHero(hero) {
     </div>
     <div style="margin-top:14px"><button type="button" class="btn primary" data-open="${esc(hero.id)}">${esc(hero.primary_action || hero.next_action || 'Open')} →</button></div>
   </div>`;
+}
+
+function renderCoverageNotice() {
+  if (!S.page || !S.shared.proj || S.shared.filt === 'Resolved') return '';
+  const sources = S.page.coverage?.sources || [];
+  if (sources.some(s => s.status === 'collected' && s.last_event_at)) return '';
+  const message = sources.length
+    ? 'No current project evidence. Older findings are not proof of a current failure.'
+    : 'No project sources reported. An empty Inbox is not a health check.';
+  return `<div class="view-pad" data-coverage-notice>${esc(message)}
+    <button type="button" class="pill" data-tab="coverage">Check sources →</button></div>`;
 }
 
 function renderGlance() {
@@ -431,12 +447,7 @@ function renderPane(row) {
     row.bcl.phase ? esc(row.bcl.phase) : '',
   ])}</div>` : ''}
     ${causeHtml(row.cause_parts)}
-    <div class="factors">
-      <div class="label">Why ${esc(row.score)}/100</div>
-      <div class="factor"><span style="color:var(--sub)">Band (snapshot)</span><span class="v">${esc(row.band)}</span></div>
-      <div class="factor"><span style="color:var(--sub)">Score</span><span class="v">${esc(row.score)}</span></div>
-      <div class="factor"><span style="color:var(--sub)">Last seen</span><span class="v">${timeHtml(row.last_seen)}</span></div>
-    </div>
+    <div class="factor"><span style="color:var(--sub)">Last seen</span><span class="v">${timeHtml(row.last_seen)}</span></div>
     ${renderEvidence()}
     <div class="factors">
       <div class="label">Next</div>
@@ -491,8 +502,8 @@ function renderInbox() {
     </nav>
     <div class="do-main">
       <div class="do-main-inner">
-        <div class="hero-glance">${renderHero(hero)} ${recovered ? '' : renderGlance()}</div>
-        ${S.page && !recovered ? renderTimeline() : ''}
+        ${renderCoverageNotice()}
+        <div class="hero-glance">${renderHero(hero)} ${recovered || !hero ? '' : renderGlance()}</div>
         <div class="toolbar">
           <input value="${esc(sh.q)}" data-search placeholder="Search ⌘K" aria-label="Search issues"/>
           <span class="do-sm"><select data-mobile-view aria-label="Views">${views.map(([id,label]) => `<option value="${esc(id)}" ${sh.filt === id ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select>
@@ -524,6 +535,7 @@ function renderInbox() {
   }).join('')}
         </div>
         ${(hidden > 0 || S.more > 5) ? `<button type="button" class="more" data-more>${hidden ? `▾ +${hidden} more issues` : '▴ Show fewer'}</button>` : ''}
+        ${S.page && !recovered ? renderTimeline() : ''}
         ${S.page && !hero && list.length === 0 ? `<div style="padding:12px 0;color:var(--sub)">No issues match · ${chips.length} filter${chips.length === 1 ? '' : 's'}</div>` : ''}
       </div>
     </div>
@@ -566,9 +578,9 @@ function renderCoverage() {
   const coverage = S.page?.coverage;
   const sources = coverage?.sources || [];
   return `<div class="view-pad"><div class="view-title">Source coverage</div>
-    <p>Last successful collection: ${timeHtml(coverage?.last_collection_at) || 'not recorded'}.</p>
+    ${!S.shared.proj ? `<p>Last successful collection: ${timeHtml(coverage?.last_collection_at) || 'not recorded'}.</p>` : `<p>${esc(S.shared.proj)} only</p>`}
     ${sources.some(s => s.status === 'deferred') ? '<p>Scheduled scans skip protected checkouts and storage. Run a foreground scan on this Mac to update deferred sources. Reload snapshot does not start a scan.</p>' : ''}
-    ${sources.map(s => `<div class="src-row"><span>${esc(s.source)}</span><span></span><span>${esc(s.status)}</span></div>`).join('') || 'No source coverage reported.'}
+    ${sources.map(s => `<div class="src-row"><span>${esc(s.source)}</span><span>Last event: ${timeHtml(s.last_event_at) || 'not recorded'}<br>Source read: ${timeHtml(s.checked_at) || 'not recorded'}</span><span>${esc(s.status)}</span></div>`).join('') || 'No source coverage reported.'}
   </div>`;
 }
 
@@ -598,7 +610,9 @@ function renderInline() {
   const rest = listFromSnapshot({...sh, sort: 'priority'});
   const stale = S.page?.coverage?.stale;
   const bcl = bclOn();
-  if (!hero) return '<div class="card view-pad">No issues match. <button class="btn" type="button" data-expand>Back to Inbox</button></div>';
+  if (!hero) return `<div class="card">${renderCoverageNotice()}<div class="view-pad">${rest.length
+    ? 'No issue is ready to prioritize.'
+    : 'No issues match.'} <button class="btn" type="button" data-expand>Open Inbox</button></div></div>`;
   return `<div class="card">
     <div class="top-row" style="background:var(--panel);border-bottom:1px solid var(--line)">
       <span class="brand">Developer Observability</span>
@@ -628,7 +642,7 @@ function renderInline() {
       </button>`).join('')}
       <button type="button" class="more" data-expand>+${Math.max(0, rest.length - 3)} more issues ⤢</button>
     </div>
-    <div class="footer">Collected ${timeHtml(S.page?.coverage?.last_collection_at) || 'at an unknown time'}</div>
+    ${!sh.proj ? `<div class="footer">Collected ${timeHtml(S.page?.coverage?.last_collection_at) || 'at an unknown time'}</div>` : ''}
   </div>`;
 }
 
@@ -707,7 +721,7 @@ function setFilter(filt, extra = {}) {
   S.drawer = 'Closed';
   S.foc = 0;
   S.more = 5;
-  patchShared({sel:null, filt, ...(filt === 'Resolved' ? {since:false, day:null, rail:null} : {}), ...extra});
+  patchShared({sel:null, filt, ...(filt === 'Resolved' ? {since:false, day:null, rail:null} : {}), ...('proj' in extra ? {day:null} : {}), ...extra});
   if (wasRecovered !== (filt === 'Resolved') || 'proj' in extra || 'sort' in extra) loadPage();
   else render();
 }
@@ -758,7 +772,7 @@ function onClick(ev) {
       S.evidence = null;
     }
     patchShared({tab, ...(!['issue','inbox'].includes(tab) ? {sel:null} : {})});
-    showChanges(tab === 'changes', tab === 'changes');
+    showChanges(tab === 'changes', tab === 'changes', S.shared.proj);
     render();
     return;
   }
@@ -915,7 +929,7 @@ S.shared = parseUrl();
 const stored = (() => { try { return localStorage.getItem('devobs-bcl'); } catch { return null; } })();
 if (!new URL(location.href).searchParams.has('bcl') && stored !== null) S.shared.bcl = stored === '1';
 S.explicitBcl = new URL(location.href).searchParams.has('bcl') || stored !== null;
-showChanges(S.shared.tab === 'changes', S.shared.tab === 'changes');
+showChanges(S.shared.tab === 'changes', S.shared.tab === 'changes', S.shared.proj);
 root().addEventListener('click', onClick);
 root().addEventListener('input', onInput);
 root().addEventListener('scroll', onScroll, true);
@@ -926,7 +940,7 @@ root().addEventListener('change', ev => {
 document.addEventListener('keydown', onKey);
 if (http) window.addEventListener('popstate', () => {
   S.shared = parseUrl(false);
-  showChanges(S.shared.tab === 'changes', S.shared.tab === 'changes');
+  showChanges(S.shared.tab === 'changes', S.shared.tab === 'changes', S.shared.proj);
   loadPage();
 });
 loadPage();
