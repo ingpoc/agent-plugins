@@ -33,6 +33,9 @@ class OccurrenceEvidenceTests(unittest.TestCase):
         summary, next_step = _collector_triage({'latest_evidence': latest})
         self.assertIn('google-auth-library', summary)
         self.assertIn('npm ci', next_step)
+        _, observed = _collector_triage({'latest_evidence': latest, 'source': 'likeminded:api-tests.jsonl'})
+        self.assertIn('npm run test:api:observed', observed)
+        self.assertIn('same checkout', observed)
         self.assertIn('npm run test:api', next_step)
         latest['first_error_line'] = 'Missing Node dependency: /private/path?token=secret'
         summary, next_step = _collector_triage({'latest_evidence': latest})
