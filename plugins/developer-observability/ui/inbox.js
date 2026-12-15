@@ -374,7 +374,7 @@ function renderHero(hero) {
       : '',
   ], '')}
     </div>
-    <div style="margin-top:14px"><button type="button" class="btn primary" data-open="${esc(hero.id)}">${esc(hero.primary_action || hero.next_action || 'Open')} →</button></div>
+    <div style="margin-top:14px"><button type="button" class="btn primary" data-open="${esc(hero.id)}">${esc(hero.state === 'Resolved' ? 'View evidence' : hero.primary_action || hero.next_action || 'Open')} →</button></div>
   </div>`;
 }
 
@@ -633,7 +633,7 @@ function renderInline() {
       hero.bcl.round ? esc(hero.bcl.round) : '',
     ]) : '',
   ])}</div>
-      <div style="margin-top:10px"><button type="button" class="btn primary" data-open="${esc(hero.id)}" data-expand>${esc(hero.primary_action || hero.next_action || 'Open')} →</button></div>
+      <div style="margin-top:10px"><button type="button" class="btn primary" data-open="${esc(hero.id)}" data-expand>${esc(hero.state === 'Resolved' ? 'View evidence' : hero.primary_action || hero.next_action || 'Open')} →</button></div>
     </div>
     <div style="padding:0 16px">
       ${rest.slice(0, 3).map((r) => `<button type="button" data-open="${esc(r.id)}" data-expand style="display:flex;gap:12px;align-items:flex-start;padding:10px 0;border-bottom:1px solid var(--line);cursor:pointer;width:100%;text-align:left;background:none;border-left:0;border-right:0;border-top:0;color:inherit">

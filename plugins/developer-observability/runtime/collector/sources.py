@@ -187,7 +187,7 @@ def _event(stats, *, project, source, kind, step, error, ts, duration_ms, messag
            metric=None, condition=None, mirror=False, test=False, version=None, alias=False, turn=None,
            args=None, layout=None, session_attribution=None, version_attribution=None, ledger_operation=None,
            ledger_error_category=None, ledger_result_status=None, ledger_decision_count=None, ledger_scope_kind=None, ledger_rule_supplied=None,
-           task_outcome=None, task_check_id=None, task_evidence_class=None, task_tools=None,
+           task_outcome=None, task_check_id=None, task_evidence_class=None, task_tools=None, check_scope=None,
            call_ref=None, response_ref=None, run_ref=None, error_details=None, ledger_result_detail=None,
            outcome=None, ledger_detail_truncated=None, input_availability=None, input_device=None,
            input_rate=None, input_recovery=None, input_selection=None, mirror_ref=None, build=None,
@@ -214,7 +214,7 @@ def _event(stats, *, project, source, kind, step, error, ts, duration_ms, messag
                 'ledger_result_status': ledger_result_status, 'ledger_decision_count': ledger_decision_count,
                 'ledger_scope_kind': ledger_scope_kind, 'ledger_rule_supplied': ledger_rule_supplied,
                 'task_outcome': task_outcome, 'task_check_id': task_check_id,
-                'task_evidence_class': task_evidence_class, 'task_tools': task_tools,
+                'task_evidence_class': task_evidence_class, 'task_tools': task_tools, 'check_scope': check_scope,
                 'call_ref': call_ref, 'response_ref': response_ref, 'run_ref': run_ref,
                 'error_type': error_type, 'exception_type': exception_type, 'classification': classification,
                 'input_tokens': input_tokens, 'output_tokens': output_tokens,
@@ -396,6 +396,8 @@ def _apply_session_flags(event, info, stats, source):
 def iter_jsonl(path, project, source, stats, max_bytes=64_000_000):
     _stat(stats, source)
     produced, info = [], {}
+    # Display source names can share a basename, but recovery cannot cross files.
+    file_identity = str(Path(path).resolve())
     for number, obj in _jsonl_rows(path, max_bytes, stats, source):
         _session_flags_update(info, obj)
         own = obj.get('session_id') or obj.get('session')
@@ -478,6 +480,10 @@ def iter_jsonl(path, project, source, stats, max_bytes=64_000_000):
                                                    ('verified_success', 'verified_incomplete', 'unverified') else None)
         task_check_id = obj.get('check_id') if kind == 'task_outcome' else None
         task_check_id = task_check_id[:48] if isinstance(task_check_id, str) and re.fullmatch(r'[a-z][a-z0-9]*(?:_[a-z0-9]+)*', task_check_id) else None
+        check_scope = obj.get('check_scope') if (kind == 'dependency_check' and step == 'api_test_dependencies'
+                                                 and status in ('ok', 'failed') and current) else None
+        check_scope = (hashlib.sha256((file_identity + '\0' + check_scope).encode()).hexdigest()
+                       if isinstance(check_scope, str) and re.fullmatch(r'[a-f0-9]{64}', check_scope) else None)
         task_evidence_class = obj.get('evidence_class') if kind == 'task_outcome' else None
         task_evidence_class = task_evidence_class if task_evidence_class in ('app_readback', 'browser_inventory', 'local_login', 'combined', 'tool_reported') else None
         task_tools = obj.get('tools') if kind == 'task_outcome' else None
@@ -506,6 +512,7 @@ def iter_jsonl(path, project, source, stats, max_bytes=64_000_000):
                      ledger_error_category=category, ledger_result_status=ledger_status,
                      ledger_decision_count=decision_count, task_outcome=task_outcome,
                      task_check_id=task_check_id, task_evidence_class=task_evidence_class,
+                     check_scope=check_scope,
                      task_tools=task_tools, error_details=error_details or None,
                      ledger_result_detail=ledger_result_detail or None,
                      ledger_detail_truncated=obj.get('ledger_detail_truncated') if type(obj.get('ledger_detail_truncated')) is bool else None,

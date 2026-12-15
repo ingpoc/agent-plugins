@@ -1045,9 +1045,9 @@ def load_inventory(paths: SourcePaths, *, now: datetime | None = None) -> Invent
                     evidence_disp.append((f"{loc}/ev[{e_i}]", "accepted"))
                 impact = _collector_impact(finding)
                 proof = None
-                # Only the producer's explicit, correlated JUnit pass is
-                # authoritative. An inferred recovery or a lesson is not a pass.
-                if finding.get("junit_check"):
+                # Only explicit correlated passes are authoritative.
+                # An inferred recovery or a lesson is not a pass.
+                if finding.get("junit_check") or finding.get("dependency_check_verified") is True:
                     passed = [ev for ev in events if ev.outcome == Outcome.PASSED
                               and isinstance(ev.observed_at, Known)]
                     if passed:

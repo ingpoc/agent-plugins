@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.67
+
+- Verify local API dependency recovery only from a later passing preflight in the same checkout and enrolled log. Reopen the issue when that check fails again.
+
 ## 0.1.66
 
 - Explain observed API-test dependency failures with the safe package name and the exact verification check.
