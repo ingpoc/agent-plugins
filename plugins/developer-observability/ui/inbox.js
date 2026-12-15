@@ -1,18 +1,18 @@
-import {createInboxLoader, inboxRail} from './inbox-data.js';
+import {createInboxLoader, inInboxView, inboxRail} from './inbox-data.js';
 
 export function bootInbox({http, tool, scale, initialChanges, showChanges}) {
 const root = () => document.getElementById('exact-inbox');
 const SEV_N = {Critical: 4, High: 3, Medium: 2, Low: 1};
 const GLYPH = {Active: '●', 'Needs recheck': '▲', 'Needs decision': '◆', Verifying: '◐', Resolved: '✓'};
 const TABS = ['inbox', 'changes', 'activity', 'coverage', 'usage', 'issue'];
-const FILTS = new Set(['all', 'new', 'regressed', 'Needs decision', 'Needs recheck', 'Verifying', 'Active', 'Resolved']);
+const FILTS = new Set(['triage', 'all', 'new', 'regressed', 'Needs decision', 'Needs recheck', 'Verifying', 'Active', 'Resolved']);
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[c]));
 
 const initialShared = () => ({
-  sel: null, filt: 'all', proj: null, day: null, bcl: false, tab: 'inbox',
+  sel: null, filt: 'triage', proj: null, day: null, bcl: false, tab: 'inbox',
   y: 0, since: false, sort: 'priority', q: '', snapshot: null, card: false,
   /** Snapshot rail filter: {kind,value} — never recomputed metrics. */
   rail: null,
@@ -83,7 +83,7 @@ function parseUrl(startInChanges = initialChanges) {
 function urlOf(sh) {
   const p = [`view=${sh.tab}`];
   if (sh.sel) p.push(`issue=${encodeURIComponent(sh.sel)}`);
-  if (sh.filt !== 'all') p.push(`f=${encodeURIComponent(String(sh.filt).split(' ').join('-').toLowerCase())}`);
+  if (sh.filt !== 'triage') p.push(`f=${encodeURIComponent(String(sh.filt).split(' ').join('-').toLowerCase())}`);
   if (sh.proj) p.push(`p=${encodeURIComponent(sh.proj)}`);
   if (sh.day !== null && sh.day !== undefined) p.push(`d=${sh.day}`);
   if (sh.since) p.push('since=1');
@@ -174,7 +174,7 @@ function sevMark(band) {
 function stateTag(state) {
   const c = (state === 'Needs recheck' || state === 'Needs decision') ? 'var(--amber)'
     : state === 'Resolved' ? 'var(--green)' : 'var(--sub)';
-  return `<span class="state-tag${reducedMotion() ? '' : ' do-fade'}" style="color:${c}"><span aria-hidden>${GLYPH[state] || '●'}</span> ${esc(state)}</span>`;
+  return `<span class="state-tag${reducedMotion() ? '' : ' do-fade'}" style="color:${c}"><span aria-hidden>${GLYPH[state] || '●'}</span> ${esc(state === 'Verifying' ? 'Awaiting verification' : state)}</span>`;
 }
 
 function bclOn() {
@@ -234,9 +234,7 @@ function listFromSnapshot(sh) {
 }
 
 function pass(r, sh) {
-  if (sh.filt === 'new' && r.flag !== 'New') return false;
-  if (sh.filt === 'regressed' && r.flag !== 'Regressed') return false;
-  if (sh.filt !== 'all' && sh.filt !== 'new' && sh.filt !== 'regressed' && r.state !== sh.filt) return false;
+  if (!inInboxView(r, sh.filt)) return false;
   if (sh.proj && r.project !== sh.proj && r.project?.toLowerCase() !== String(sh.proj).toLowerCase()) return false;
   if (sh.q) {
     const hay = `${r.title} ${r.id}`.toLowerCase();
@@ -249,18 +247,16 @@ function passRail(r, rail) {
   if (!rail) return true;
   if (rail.kind === 'band') return r.band === rail.value;
   if (rail.kind === 'check') return (r.cause_parts?.check || '') === rail.value;
-  if (rail.kind === 'oldest') return r.id === rail.value;
   return true;
 }
 
-const railOfPage = () => S.page ? inboxRail(S.shared.filt === 'Resolved' ? [] : allIssues(), S.page.coverage) : null;
+const railOfPage = () => S.page ? inboxRail(S.shared.filt === 'Resolved' ? [] : allIssues().filter(r => matches(r, {...S.shared, rail:null})), S.page.coverage) : null;
 
 function railHasContent(rail) {
   if (!rail) return false;
   return Boolean(
     (rail.bands && rail.bands.length)
     || (rail.failing_checks && rail.failing_checks.length)
-    || rail.oldest_open
     || (rail.coverage_gaps && rail.coverage_gaps.length),
   );
 }
@@ -278,13 +274,6 @@ function renderRail() {
   if (rail.failing_checks?.length) {
     sections.push(`<div class="rail-sec"><div class="label">Failing checks</div>${rail.failing_checks.map((c) =>
       `<button type="button" class="rail-item" data-rail-kind="check" data-rail-value="${esc(c.check)}" aria-pressed="${pressed('check', c.check)}"><span class="rail-n" data-rail-metric="check:${esc(c.check)}">×${esc(c.count)}</span><span>${esc(c.check)}</span></button>`).join('')}</div>`);
-  }
-  if (rail.oldest_open) {
-    const o = rail.oldest_open;
-    sections.push(`<div class="rail-sec"><div class="label">Oldest last seen</div>
-      <button type="button" class="rail-item" data-rail-kind="oldest" data-rail-value="${esc(o.issue_id)}" aria-pressed="${pressed('oldest', o.issue_id)}">
-        <span class="rail-n" data-rail-metric="oldest">${timeHtml(o.last_seen)}</span><span>last seen</span>
-      </button></div>`);
   }
   if (rail.coverage_gaps?.length) {
     sections.push(`<div class="rail-sec"><div class="label">Coverage gaps</div>${rail.coverage_gaps.map((g) =>
@@ -449,7 +438,7 @@ function renderPane(row) {
     row.bcl.phase ? esc(row.bcl.phase) : '',
   ])}</div>` : ''}
     ${causeHtml(row.cause_parts)}
-    <div class="factor"><span style="color:var(--sub)">Last seen</span><span class="v">${timeHtml(row.last_seen)}</span></div>
+    <div class="factor"><span style="color:var(--sub)">Last seen</span><span class="v">${timeHtml(row.last_seen) || 'Not recorded'}</span></div>
     ${renderEvidence()}
     <div class="factors">
       <div class="label">Next</div>
@@ -479,18 +468,20 @@ function renderInbox() {
   const shown = list.slice(0, S.more);
   const hidden = Math.max(0, list.length - shown.length);
   const selRow = sh.sel && S.page ? rows.find(r => r.id === sh.sel) || {id:sh.sel,title:S.evidence?.title || 'Issue', score:'—',project:sh.sel.split(':')[0],state:S.evidence?.state || 'Unknown',band:'Unknown'} : null;
-  const views = [['all', 'All open'], ['new', 'New'], ['regressed', 'Regressions'], ['Needs decision', 'Needs decision'], ['Needs recheck', 'Needs recheck'], ['Verifying', 'Verifying'], ['Resolved', 'Recovered']];
+  const views = [['triage', 'Triage'], ['all', 'All to review'], ['new', 'New'], ['regressed', 'Regressions'], ['Needs decision', 'Needs decision'], ['Needs recheck', 'Needs recheck'], ['Verifying', 'Awaiting verification'], ['Resolved', 'Recovered']];
   const recovered = sh.filt === 'Resolved';
   const count = (f) => !S.page || recovered !== (f === 'Resolved') ? '' :
-    rows.filter(r => f === 'all' || (f === 'new' ? r.flag === 'New' : f === 'regressed' ? r.flag === 'Regressed' : r.state === f)).length;
+    rows.filter(r => inInboxView(r, f)).length;
   const projects = ['', ...knownProjects];
+  const triageRows = rows.filter(r => inInboxView(r, recovered ? 'Resolved' : 'triage'));
+  const emptyTriage = S.page && sh.filt === 'triage' && !hero && !list.length && !sh.q && !sh.since && sh.day == null && !sh.rail;
   const chips = [];
-  if (sh.filt !== 'all') chips.push([sh.filt === 'new' ? 'New' : sh.filt === 'regressed' ? 'Regressed' : sh.filt, 'filt']);
+  if (sh.filt !== 'triage') chips.push([views.find(([id]) => id === sh.filt)?.[1] || sh.filt, 'filt']);
   if (sh.proj) chips.push([sh.proj, 'proj']);
   if (sh.day !== null && sh.day !== undefined) chips.push([S.page?.timeline?.[sh.day]?.day || String(sh.day), 'day']);
   if (sh.rail) chips.push([`${sh.rail.kind}:${sh.rail.value}`, 'rail']);
 
-  const grp = r => r.bcl ? joinPresent([r.bcl.pr != null ? `PR #${r.bcl.pr}` : '',r.bcl.round]) : 'No round';
+  const grp = r => r.bcl?.pr != null ? `PR #${r.bcl.pr}` : (r.bcl ? 'Tracker follow-up' : 'Observed findings');
   const showRail = !selRow && railHasContent(railOfPage());
   const bodyClass = selRow ? ' det' : (showRail ? ' with-rail' : '');
 
@@ -499,8 +490,8 @@ function renderInbox() {
       <div class="label">Views</div>
       ${views.map(([f, label]) => `<button type="button" class="nav-item" data-filt="${esc(f)}" aria-current="${sh.filt === f}">${esc(label)}<span class="n">${count(f)}</span></button>`).join('')}
       <div style="height:14px"></div>
-      <div class="label">Projects</div>
-      ${projects.map((p) => `<button type="button" class="nav-item" data-proj="${esc(p)}" aria-current="${(sh.proj || '') === p}">${esc(p || 'All projects')}<span class="n">${S.page && (!sh.proj || p === sh.proj) ? (p ? rows.filter(r => r.project === p).length : rows.length) : ''}</span></button>`).join('')}
+      <div class="label">Projects · ${recovered ? 'recovered' : 'triage'}</div>
+      ${projects.map((p) => `<button type="button" class="nav-item" data-proj="${esc(p)}" aria-current="${(sh.proj || '') === p}">${esc(p || 'All projects')}<span class="n">${S.page && (!sh.proj || p === sh.proj) ? (p ? triageRows.filter(r => r.project === p).length : triageRows.length) : ''}</span></button>`).join('')}
     </nav>
     <div class="do-main">
       <div class="do-main-inner">
@@ -519,7 +510,7 @@ function renderInbox() {
           ${shown.map((r, pos) => {
     const head = bclOn() && (pos === 0 || grp(shown[pos - 1]) !== grp(r));
     const flag = sh.since && r.flag ? `<span style="color:${r.flag === 'Regressed' ? 'var(--red)' : 'var(--amber)'};font-weight:600;font-size:1rem">${r.flag === 'Regressed' ? '↻ Regressed' : '✦ New'}</span>` : '';
-    const bclPill = bclOn() && r.bcl ? `<span class="pill">${esc(r.bcl.round)} · ${esc(r.bcl.phase)}</span>` : '';
+    const bclPill = bclOn() && r.bcl?.pr != null && r.bcl.round !== 'current' ? `<span class="pill">${esc(r.bcl.round)}</span>` : '';
     const anim = sh.since && r.flag && !reducedMotion() ? ' do-new' : '';
     return `${head ? `<div class="grp-head">${esc(grp(r))}</div>` : ''}
             <button type="button" class="do-row${anim}${S.foc === pos ? ' do-foc' : ''}" data-open="${esc(r.id)}" data-pos="${pos}" aria-pressed="${r.id === sh.sel}">
@@ -538,7 +529,10 @@ function renderInbox() {
         </div>
         ${(hidden > 0 || S.more > 5) ? `<button type="button" class="more" data-more>${hidden ? `▾ +${hidden} more issues` : '▴ Show fewer'}</button>` : ''}
         ${S.page && !recovered ? renderTimeline() : ''}
-        ${S.page && !hero && list.length === 0 ? `<div style="padding:12px 0;color:var(--sub)">No issues match · ${chips.length} filter${chips.length === 1 ? '' : 's'}</div>` : ''}
+        ${emptyTriage ? `<div class="view-pad" role="status"><strong>No issues to triage in this snapshot.</strong>
+          ${count('Needs recheck') ? ` <button type="button" class="pill" data-filt="Needs recheck">${count('Needs recheck')} need recheck</button>` : ''}
+          ${count('Verifying') ? ` <button type="button" class="pill" data-filt="Verifying">${count('Verifying')} await verification</button>` : ''}</div>` : ''}
+        ${S.page && !emptyTriage && !hero && list.length === 0 ? `<div style="padding:12px 0;color:var(--sub)">No issues match · ${chips.length} filter${chips.length === 1 ? '' : 's'}</div>` : ''}
       </div>
     </div>
     ${selRow ? renderPane(selRow) : (showRail ? renderRail() : '')}
@@ -565,7 +559,7 @@ function renderIssue() {
     <div class="view-pad">
       <div class="factor"><span style="color:var(--sub)">Score</span><span class="v">${esc(r.score)}/100</span></div>
       <div class="factor"><span style="color:var(--sub)">Band</span><span class="v">${esc(r.band)}</span></div>
-      <div class="factor"><span style="color:var(--sub)">Last seen</span><span class="v">${timeHtml(r.last_seen)}</span></div>
+      <div class="factor"><span style="color:var(--sub)">Last seen</span><span class="v">${timeHtml(r.last_seen) || 'Not recorded'}</span></div>
       ${bcl ? `<div class="factor"><span style="color:var(--sub)">PR / round</span><span class="v">${joinPresent([
     r.bcl.pr != null ? `#${r.bcl.pr}` : '',
     r.bcl.round ? esc(r.bcl.round) : '',
@@ -799,7 +793,7 @@ function onClick(ev) {
     return;
   }
   if (t.dataset.filt) {
-    setFilter(S.shared.filt === t.dataset.filt ? 'all' : t.dataset.filt, {tab:'inbox'});
+    setFilter(S.shared.filt === t.dataset.filt ? 'triage' : t.dataset.filt, {tab:'inbox'});
     return;
   }
   if ('proj' in t.dataset) {
@@ -836,7 +830,7 @@ function onClick(ev) {
   }
   if (t.dataset.chipClear) {
     const k = t.dataset.chipClear;
-    if (k === 'filt') return setFilter('all');
+    if (k === 'filt') return setFilter('triage');
     if (k === 'proj') return setFilter(S.shared.filt, {proj:null, rail:null});
     if (k === 'day') patchShared({day: null});
     if (k === 'rail') patchShared({rail: null});

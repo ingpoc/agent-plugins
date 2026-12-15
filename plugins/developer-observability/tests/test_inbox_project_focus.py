@@ -76,3 +76,65 @@ class ProjectFocusTests(unittest.TestCase):
                     ev = build_inbox_evidence(project="likeminded", issue_id=own["rows"][0]["id"],
                                               snapshot_id=own["snapshot_id"], **params)
                     self.assertIn("No failing check is named", ev["next_step"])
+
+    def test_no_date_without_evidence_and_pending_counts_are_not_triage(self):
+        trackers = [{"project": "likeminded", "name": "pending", "written": OLD,
+                     "findings": [{"id": "UI-08", "status": "verified_fixed"}]}]
+        with production_state([], trackers, {"coverage_details": {}}) as (root, path):
+            config = root / "projects.json"
+            config.write_text(json.dumps({"projects": {"likeminded": {"owners": ["owner:likeminded"]}}}))
+            params = dict(state_dir=root, findings_path=path, config_path=config, now=NOW,
+                          project="likeminded", limit=10)
+            for fmt in ("compact", "full"):
+                page = build_inbox(format=fmt, **params)
+                self.assertIsNone(page["hero"])
+                self.assertEqual(page["rows"][0]["state"], "Verifying")
+                self.assertIsNone(page["rows"][0]["last_seen"])
+                if fmt == "compact":
+                    self.assertIn("0 to triage; 0 need recheck; 1 await verification", page["text"])
+
+    def test_tracker_check_receipts_separate_fixed_from_failed_and_unknown(self):
+        complete = {"checked": "Read the last row", "expected": "Fully visible",
+                    "observed": "Visible", "build": "Scoped build", "session": "test",
+                    "reference": "fixture.png"}
+        def check(id, hour, verdict):
+            return {**complete, "check_id": id, "timestamp": f"2026-12-14T{hour}:00:00Z", "verdict": verdict}
+
+        rows = [
+            {"id": "FIXED", "status": "verified_fixed", "verification_evidence": [
+                check("earlier", "11", "Not passing. Missing row."),
+                check("later", "13", "Passing because the last row is visible."),
+            ]},
+            {"id": "REOPENED", "status": "verified_fixed", "verification_evidence": [
+                check("first", "11", "Passing because the last row is visible."),
+                check("second", "13", "Failing because the last row clips again."),
+            ]},
+            {"id": "UNPROVEN", "status": "verified_fixed", "verification_evidence": [
+                {"verdict": "Passing because someone wrote it", "timestamp": FRESH},
+            ]},
+            {"id": "AWAITING", "status": "awaiting_verification", "verification_evidence": [
+                {"outcome": "passing", "at": FRESH},
+            ]},
+            {"id": "CONFLICT", "status": "verified_fixed", "verification_evidence": [
+                check("pass", "11", "Passing because the last row is visible."),
+                check("fail", "11", "Failing because the last row clips again."),
+            ]},
+        ]
+        trackers = [{"project": "likeminded", "name": "checks", "written": READ, "findings": rows}]
+        with production_state([], trackers) as (root, path):
+            config = root / "projects.json"
+            config.write_text(json.dumps({"projects": {"likeminded": {"owners": ["owner:likeminded"]}}}))
+            params = dict(state_dir=root, findings_path=path, config_path=config, now=NOW,
+                          project="likeminded", limit=10)
+            current = build_inbox(format="full", **params)
+            self.assertEqual(current["hero"]["id"], "likeminded:REOPENED")
+            self.assertEqual(current["hero"]["flag"], "Regressed")
+            self.assertEqual({r["id"]: r["state"] for r in current["rows"]},
+                             {"likeminded:UNPROVEN": "Verifying", "likeminded:CONFLICT": "Verifying",
+                              "likeminded:AWAITING": "Verifying"})
+            history = build_inbox(format="full", view="recovered", **params)
+            self.assertEqual(history["hero"]["id"], "likeminded:FIXED")
+            self.assertIsNone(history["hero"]["flag"])
+            detail = build_inbox_evidence(issue_id=history["hero"]["id"], **params)
+            self.assertEqual(detail["state"], "Recovered")
+            self.assertEqual({e["outcome"] for e in detail["events"]}, {"failed", "passed"})

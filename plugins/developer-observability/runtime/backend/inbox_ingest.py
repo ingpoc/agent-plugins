@@ -261,33 +261,60 @@ def _revision_of(path: Path, data: Any) -> str:
         return path.name
 
 
-def _positive_verification(finding: dict) -> VerifiedRecovery | None:
+def _verification_outcome(row: dict) -> Outcome:
+    # Canonical state/outcome take precedence. Historical BCL attachments use a
+    # leading verdict in a complete check receipt, not a bare prose note.
+    states = {
+        "pass": Outcome.PASSED, "passed": Outcome.PASSED, "passing": Outcome.PASSED,
+        "fixed": Outcome.PASSED, "verified_fixed": Outcome.PASSED, "verified": Outcome.PASSED,
+        "ok": Outcome.PASSED, "success": Outcome.PASSED, "done": Outcome.PASSED,
+        "fail": Outcome.FAILED, "failed": Outcome.FAILED, "failing": Outcome.FAILED,
+        "not_fixed": Outcome.FAILED, "not passing": Outcome.FAILED,
+        "inconclusive": Outcome.INCONCLUSIVE, "pending": Outcome.INCONCLUSIVE,
+        "blocked": Outcome.INCONCLUSIVE,
+    }
+    for key in ("state", "outcome", "status", "verdict"):
+        value = row.get(key)
+        if isinstance(value, str) and value.strip().lower() in states:
+            return states[value.strip().lower()]
+    fields = ("check_id", "checked", "expected", "observed", "build", "session", "reference")
+    if not all(isinstance(row.get(key), str) and row[key].strip() for key in fields):
+        return Outcome.UNKNOWN
+    verdict = row.get("verdict")
+    if not isinstance(verdict, str):
+        return Outcome.UNKNOWN
+    verdict = verdict.strip().lower()
+    if verdict.startswith(("passing because ", "fixed because ")):
+        return Outcome.PASSED
+    if verdict.startswith(("failing because ", "not passing.", "not fully passing.", "not fixed because ")):
+        return Outcome.FAILED
+    return Outcome.UNKNOWN
+
+
+def _verification_at(row: dict) -> datetime | None:
+    return authority.parse_instant(row.get("timestamp") or row.get("at") or row.get("finished_at") or row.get("event_at"))
+
+
+def _positive_verification(finding: dict, project: ProjectId) -> VerifiedRecovery | None:
     evidence = finding.get("verification_evidence")
     if not isinstance(evidence, list):
         return None
-    positive = {"pass", "passed", "fixed", "ok", "verified", "verified_fixed", "success", "done"}
-    for row in evidence:
+    latest = None
+    negative_dates = set()
+    for i, row in enumerate(evidence):
         if not isinstance(row, dict):
             continue
-        outcome = str(row.get("outcome") or row.get("verdict") or row.get("status") or "").lower()
-        if outcome not in positive:
-            continue
-        at = authority.parse_instant(row.get("timestamp") or row.get("at") or row.get("finished_at"))
+        at = _verification_at(row)
         if at is None:
             continue
-        eid = EvidenceId(str(row.get("id") or row.get("check_id") or f"ve:{at.isoformat()}"))
-        project = ProjectId(str(finding.get("project") or UNASSIGNED))
-        return VerifiedRecovery(
-            passed_at=at,
-            scope=Scope(project=project),
-            evidence_id=eid,
-        )
-    for key in ("resolved_at", "fixed_at", "verified_at"):
-        at = authority.parse_instant(finding.get(key))
-        if at is not None and evidence:
-            # timestamp alone without positive evidence row is not enough
-            break
-    return None
+        outcome = _verification_outcome(row)
+        if outcome == Outcome.FAILED:
+            negative_dates.add(at)
+        if outcome == Outcome.PASSED and (latest is None or at >= latest.passed_at):
+            latest = VerifiedRecovery(passed_at=at, scope=Scope(project=project),
+                                      evidence_id=EvidenceId(f"{finding['id']}:ve:{i}"))
+    # Contradictory checks at the same time are not independent recovery proof.
+    return latest if latest is not None and latest.passed_at not in negative_dates else None
 
 
 def _declaration_of(finding: dict) -> Declaration:
@@ -301,9 +328,9 @@ def _declaration_of(finding: dict) -> Declaration:
     return Declaration.OPEN
 
 
-def _closure_for(finding: dict) -> Closure:
+def _closure_for(finding: dict, owner: ProjectId) -> Closure:
     declaration = _declaration_of(finding)
-    recovery = _positive_verification(finding)
+    recovery = _positive_verification(finding, owner)
     rationale_text = finding.get("closure_rationale") or finding.get("blocked_reason")
     rationale: Known[str] | Unknown
     if isinstance(rationale_text, str) and rationale_text.strip():
@@ -801,7 +828,7 @@ def load_inventory(paths: SourcePaths, *, now: datetime | None = None) -> Invent
             revision = authority.build_tracker_revision(
                 path, data, project=owner, path_hash=path_hash_cache[path],
             )
-            closure = _closure_for(finding)
+            closure = _closure_for(finding, owner)
             identity = IssueIdentity(project=owner, family="tracker", key=fid)
             events: list[EvidenceEvent] = []
             # verification_evidence → typed events (positive / inconclusive)
@@ -811,16 +838,8 @@ def load_inventory(paths: SourcePaths, *, now: datetime | None = None) -> Invent
                     evidence_disp.append((f"{loc}/ve[{v_i}]", "accepted" if isinstance(row, dict) else "rejected"))
                     if not isinstance(row, dict):
                         continue
-                    at = authority.parse_instant(row.get("timestamp") or row.get("at") or row.get("event_at"))
-                    outcome_raw = str(row.get("outcome") or row.get("verdict") or row.get("status") or "").lower()
-                    if outcome_raw in {"pass", "passed", "fixed", "verified", "verified_fixed", "success", "done"}:
-                        outcome = Outcome.PASSED
-                    elif outcome_raw in {"fail", "failed", "not_fixed"}:
-                        outcome = Outcome.FAILED
-                    elif outcome_raw in {"inconclusive", "pending"}:
-                        outcome = Outcome.INCONCLUSIVE
-                    else:
-                        outcome = Outcome.UNKNOWN
+                    at = _verification_at(row)
+                    outcome = _verification_outcome(row)
                     events.append(EvidenceEvent(
                         evidence_id=EvidenceId(f"{fid}:ve:{v_i}"),
                         run_id=unknown(UnknownReason.ABSENT),
