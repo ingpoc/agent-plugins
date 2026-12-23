@@ -1,0 +1,4 @@
+{
+  "baseInstall": "sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-pip python3-venv",
+  "install": "sudo python3 -m pip install --break-system-packages --disable-pip-version-check --no-input --ignore-installed 'PyJWT>=2.10.1' && sudo python3 -m pip install --break-system-packages --disable-pip-version-check --no-input 'websockets==16.0' Pillow 'mcp==2.2.0' websocket-client numpy"
+}
