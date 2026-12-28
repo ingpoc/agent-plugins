@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.51
+
+- Preserve negation prefixes in retrieval stems, including hyphenated un-/non- forms, so opposite decisions do not match as variants. Repo-derived rank-1 and paired negation tests prevent regression.
+
 ## 0.1.50
 
 - Multi-term retrieval requires two distinct matches and normalizes common UK/US spellings. A labelled synthetic production-query test covers relevant and irrelevant queries, including single-term recall.
