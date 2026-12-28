@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.50
+
+- Multi-term retrieval requires two distinct matches and normalizes common UK/US spellings. A labelled synthetic production-query test covers relevant and irrelevant queries, including single-term recall.
+
 ## 0.1.49
 
 - Unbound `serve` fails closed: no new SQLite DB, no `binding.json`, and no remote or Mac bridge, even when token, client-token, URL, or Keychain values are set. Tool calls return `LEDGER_UNBOUND` with `retryable: false` and a sanitized message. Bound local stdio is unchanged. Explicit remote use stays `python bin/remote_bridge.py`.
