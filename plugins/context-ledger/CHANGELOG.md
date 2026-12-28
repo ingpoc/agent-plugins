@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.48
+
+- A restored ledger whose directories are not `700` or files not `600` still refuses to open. `doctor` names the path and required owner-only mode. MCP `find` returns a sanitized owner-only error and does not include ledger paths or raw database diagnostics.
+
 ## 0.1.47
 
 - Keep Decisions available while Activity is loading or unavailable. Mark dependent outcomes as unavailable rather than zero, and retry Activity without reloading Decisions.

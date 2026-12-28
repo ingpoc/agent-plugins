@@ -37,7 +37,7 @@ from context_ledger.mcp_schema import (
     Uuid,
 )
 from context_ledger.store import Store
-from context_ledger.unavailable import unavailable_body
+from context_ledger.unavailable import mcp_unavailable_body
 from context_ledger.viewer import LedgerView
 
 logging.getLogger().handlers.clear()
@@ -70,7 +70,9 @@ def _call(fn, arguments: dict[str, Any], *, structured: bool = True) -> CallTool
         return _result(payload, is_error=False, structured=structured)
     except LedgerError as exc:
         if exc.code == "UNAVAILABLE":
-            return _result(unavailable_body(), is_error=True, structured=structured)
+            return _result(
+                mcp_unavailable_body(exc.message), is_error=True, structured=structured
+            )
         return _result(fail_dict(exc), is_error=True, structured=structured)
     except Exception as exc:
         frames = traceback.extract_tb(exc.__traceback__)

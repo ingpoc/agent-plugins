@@ -13,7 +13,8 @@ script_files and are not counted as a passing run. Swift packages that declare
 plugins/**/integration_*.py are opt-in live suites that declare
 INTEGRATION_REQUIRES. Each one prints "integration: skipped <path>, needs
 <requires>" unless AGENT_PLUGINS_INTEGRATION=1, which runs it under
-run_strict.py, where a skip or a missing service fails.
+run_strict.py, where a skip or a missing service fails. After a failed job
+the skip or blocked line still prints, and live suites do not run.
 
 --fast tests only the plugins touched by the index (pre-commit shape).
 --changed-since REF (or AGENT_PLUGINS_CHECK_BASE) tests only the plugins the
@@ -1263,7 +1264,7 @@ def run_swift(plugins: list[Path]) -> int:
     return 1 if jobs is None else run_jobs(jobs, 1) if jobs else 0
 
 
-def run_integration(plugins: list[Path]) -> int:
+def run_integration(plugins: list[Path], *, allow_run: bool = True) -> int:
     names = {plugin.name for plugin in plugins}
     enabled = os.environ.get(check_inventory.INTEGRATION_ENV) == "1"
     for suite in check_inventory.integration_suites(ROOT, names):
@@ -1275,6 +1276,13 @@ def run_integration(plugins: list[Path]) -> int:
             print(
                 f"integration: skipped {rel}, needs {suite.requires} "
                 f"(set {check_inventory.INTEGRATION_ENV}=1 to run)",
+                flush=True,
+            )
+            continue
+        if not allow_run:
+            print(
+                f"integration: blocked {rel}, earlier check failed "
+                f"(needs {suite.requires})",
                 flush=True,
             )
             continue
@@ -1547,12 +1555,12 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         jobs.extend(found)
     jobs.extend(collection_jobs())
-    code = run_jobs(jobs, workers)
-    if code != 0:
-        return code
-    code = run_integration(plugins)
-    if code != 0:
-        return code
+    job_code = run_jobs(jobs, workers)
+    integration_code = run_integration(plugins, allow_run=job_code == 0)
+    if job_code != 0:
+        return job_code
+    if integration_code != 0:
+        return integration_code
     print("check ok", flush=True)
     return 0
 
