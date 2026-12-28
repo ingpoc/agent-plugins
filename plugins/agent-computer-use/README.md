@@ -59,6 +59,7 @@ A source switched off in AI Agents gets 403. Approval and choice cards also need
 ```sh
 cp bin/island-post ~/.local/bin/   # once
 island-post --source grok-bot --kind running --title "Booking table" --app Comet
+island-post --source dot --kind working --title "Dot run" --id dot-1
 island-post --source cursor --kind approval --id deploy-1 --title "Deploy to staging?" --detail "Targets: api, worker, scheduler" --wait 120
 island-post --source grok-bot --kind choice --id q1 --prompt "Which do you prefer?" \
     --option "Looks great=great" --option "Needs work=needs_work" --allow-text --wait 300

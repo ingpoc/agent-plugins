@@ -91,9 +91,13 @@ struct IslandSourceTable: View {
     }
 
     @ViewBuilder private func icon(_ source: AgentSource) -> some View {
-        switch AppIconResolver.resolve(source.title) {
-        case .image(let image): Image(nsImage: image).resizable().scaledToFit()
-        case .symbol(let name): Image(systemName: name).foregroundStyle(IslandInk.secondaryColor)
+        if source == .dot {
+            DotMark(size: 16)
+        } else {
+            switch AppIconResolver.resolve(source.title) {
+            case .image(let image): Image(nsImage: image).resizable().scaledToFit()
+            case .symbol(let name): Image(systemName: name).foregroundStyle(IslandInk.secondaryColor)
+            }
         }
     }
 }

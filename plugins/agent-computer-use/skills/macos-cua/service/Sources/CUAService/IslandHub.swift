@@ -57,7 +57,10 @@ final class IslandHub {
     /// Grok Bot Bots whose sidebar row says Working, with when the island first saw each one.
     private(set) var grokBotWorking: [(name: String, since: Date)] = []
     private var claudeDesktop = IslandClaudeDesktopActivity.Snapshot()
+    /// Dot AX working title, with when the island first saw this run. Nil = idle / no visible window.
+    private(set) var dotWorking: (title: String, since: Date)?
     private var grokBotAges: [String] = []
+    private var dotAge: String?
     private var lastGrokBotRosterSnapshot: [String]?
     private var localHarnessScanAt = Date.distantPast
     private var localHarnessScanInFlight = false
@@ -90,6 +93,7 @@ final class IslandHub {
     /// Codex = ChatGPT.app (com.openai.codex), Cursor = Cursor.app, Grok Bot = Grok Bot.app.
     nonisolated static let sourceBundleIDs: [AgentSource: Set<String>] = [
         .codex: ["com.openai.codex"],
+        .dot: [IslandDotActivity.bundleID],
         .claude: [IslandClaudeDesktopActivity.bundleID],
         .cursor: ["com.todesktop.230313mzl4w4u92"],
         .grokBot: ["com.anysphere.sand"],
@@ -123,8 +127,10 @@ final class IslandHub {
         let live = entries.values.filter { !isStale($0, now: now) }
             .sorted { $0.updated > $1.updated }
         let grokHeartbeats = live.filter { $0.source == .grokBot && $0.agent.plugin == nil && $0.agent.status == "running" }
+        let dotHeartbeats = live.filter { $0.source == .dot && $0.agent.plugin == nil && $0.agent.status == "running" }
         s.agents += live.filter {
             $0.agent.plugin == nil && !($0.source == .grokBot && $0.agent.status == "running")
+                && !($0.source == .dot && $0.agent.status == "running")
         }.map { e in
             var a = e.agent
             if a.status == "running", e.started != .distantPast { a.elapsed_s = max(0, now.timeIntervalSince(e.started)) }
@@ -166,6 +172,9 @@ final class IslandHub {
         let grokRows = IslandGrokBotActivity.rows(
             store.sourceEnabled(.agentRoster) ? grokBotWorking : [], now: now, heartbeats: grokHeartbeats)
         s.agents += grokRows
+        let dotAX = store.sourceEnabled(.dot) ? dotWorking : nil
+        s.agents += IslandDotActivity.rows(workingTitle: dotAX?.title, since: dotAX?.since,
+                                           now: now, heartbeats: dotHeartbeats)
         let snapshot = grokRows.map(\.id).sorted()
         if snapshot != lastGrokBotRosterSnapshot {
             lastGrokBotRosterSnapshot = snapshot
@@ -272,6 +281,13 @@ final class IslandHub {
             let ages = IslandGrokBotActivity.rows(grokBotWorking, now: now).compactMap(\.local_detail)
             if ages != grokBotAges { grokBotAges = ages; changed() }
         }
+        if let working = dotWorking {
+            let age = IslandDotActivity.rows(workingTitle: working.title, since: working.since, now: now)
+                .first?.local_detail
+            if age != dotAge { dotAge = age; changed() }
+        } else if dotAge != nil {
+            dotAge = nil
+        }
         // Posted rows with a meta line ("Grok 4.7 · high · 1m", "… · done 2m") age on the same clock.
         let posted = entries.values.filter { ($0.agent.status == "running" || $0.agent.status == "done")
             && !($0.agent.local_detail ?? "").isEmpty }
@@ -297,6 +313,19 @@ final class IslandHub {
         let next = names.map { (name: $0, since: since[$0] ?? now) }
         guard next.map(\.name) != grokBotWorking.map(\.name) else { return }
         grokBotWorking = next
+        changed()
+    }
+
+    /// Dot keeps its start time while AX still reports working; a clear drops the AX row at once.
+    func updateDotWorking(_ title: String?, now: Date = Date()) {
+        if let title, !title.isEmpty {
+            if dotWorking?.title == title { return }
+            let since = dotWorking?.since ?? now
+            dotWorking = (title, since)
+        } else {
+            guard dotWorking != nil else { return }
+            dotWorking = nil
+        }
         changed()
     }
 
@@ -397,7 +426,7 @@ final class IslandHub {
         }
         let json = (try? JSONSerialization.jsonObject(with: r.body)) as? [String: Any] ?? [:]
         let rawSource = (json["source"] as? String) ?? r.query["source"] ?? r.headers["x-island-source"] ?? ""
-        guard let source = AgentSource.parse(rawSource) else { return .err(400, "unknown source (samantha|grok-bot|cursor|codex|claude|agent)") }
+        guard let source = AgentSource.parse(rawSource) else { return .err(400, "unknown source (samantha|grok-bot|cursor|codex|claude|dot|agent)") }
         if r.peerVerified {
             // Same-uid local peer: the source must be opted in (token created by the user's Rotate /
             // Samantha toggle). CUAService reads its own item — no Keychain prompt for anyone.
@@ -511,7 +540,8 @@ final class IslandHub {
         let rawId = (j["id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "default"
         guard rawId.count <= 80 else { return .err(400, "id too long") }
         let id = Self.key(source, rawId)
-        let kind = (j["kind"] as? String ?? "running").lowercased()
+        var kind = (j["kind"] as? String ?? "running").lowercased()
+        if kind == "start" || kind == "working" { kind = "running" }
         let title = j["title"] as? String ?? ""
         let detail = String((j["detail"] as? String ?? "").prefix(200))
         let app = String((j["app"] as? String ?? source.defaultApp).prefix(40))

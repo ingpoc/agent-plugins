@@ -47,7 +47,7 @@ enum AppIconResolver {
         "TextEdit": "doc.text", "Comet": "globe", "Safari": "safari", "Finder": "folder",
         "Terminal": "terminal", "Notes": "note.text", "Calculator": "plus.forwardslash.minus",
         "Mail": "envelope", "Calendar": "calendar", "Messages": "message", "Music": "music.note",
-        "Preview": "photo", "System Settings": "gearshape", "Cursor": "cursorarrow.rays", "Codex": "terminal", "Grok Bot": "sparkles",
+        "Preview": "photo", "System Settings": "gearshape", "Cursor": "cursorarrow.rays", "Codex": "terminal", "Dot": "circle.fill", "Grok Bot": "sparkles",
         "Samantha": "waveform", "context-ledger": "books.vertical", "comet-control": "globe",
         "developer-observability": "chart.bar.doc.horizontal",
     ]
@@ -477,19 +477,23 @@ struct SamanthaAppIcon: View {
     var radius: CGFloat = 0
 
     var body: some View {
-        switch AppIconResolver.resolve(appName) {
-        case .image(let image):
-            Image(nsImage: image)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
-                .frame(width: size, height: size)
-                .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-        case .symbol(let name):
-            Image(systemName: name)
-                .font(.system(size: size * 0.7, weight: .semibold))
-                .foregroundStyle(IslandInk.metaColor)
-                .frame(width: size, height: size)
+        if appName == "Dot" {
+            DotMark(size: size, ink: .white)
+        } else {
+            switch AppIconResolver.resolve(appName) {
+            case .image(let image):
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: size, height: size)
+                    .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            case .symbol(let name):
+                Image(systemName: name)
+                    .font(.system(size: size * 0.7, weight: .semibold))
+                    .foregroundStyle(IslandInk.metaColor)
+                    .frame(width: size, height: size)
+            }
         }
     }
 }

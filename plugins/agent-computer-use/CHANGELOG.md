@@ -1,3 +1,7 @@
+## 0.2.169
+
+- Dynamic Island shows OpenAI Dot runs from a dedicated `dot` source: `island-post --source dot` and an event-driven ChatGPT.app accessibility watcher. The two paths merge to one row.
+
 ## 0.2.168
 
 - `doctor` reads Accessibility and Screen Recording from CUAService `status --json`. A missing Finder window is no longer reported as a permission failure. Denied grants still fail with `PERMISSION_MISSING`.
@@ -5,6 +9,7 @@
 ## 0.2.167
 
 ### Changed
+
 - skill-refine ablation (offline fixtures): pre-registered prune rule selected **C** (SKILL.md router). Removed agent-facing `references/*.md`; kept `entry-contract.json` and principles. Package tests assert the thin router.
 
 ## 0.2.166
@@ -321,7 +326,6 @@
 
 - Tag mirrored startup diagnostics with a shared event identity.
 
-
 Built from git tags and commit history (`git log -- plugins/agent-computer-use`). Dates are commit dates. Earlier untagged versions are grouped.
 
 ## 0.2.98 (2026-11-06)
@@ -358,6 +362,7 @@ Built from git tags and commit history (`git log -- plugins/agent-computer-use`)
 ## 0.2.90
 
 - Owner preferences and decisions: automatic capture (user_decision, tool:/project: scope, rule = decision point, same scope+rule supersedes) and exact recall before a decision point.
+
 ## 0.2.89 (2026-11-04)
 
 - Correct compact island geometry: 74 pt minimum, even whole-point width, snapped origin, and the 24 pt ring-outer-edge gap; keep the no-target voice slot and dot aligned across voice states.
@@ -477,7 +482,7 @@ Built from git tags and commit history (`git log -- plugins/agent-computer-use`)
 
 ## 0.2.66 (2026-11-01)
 
-- Island gate go-live: production gate at https://acu-gate.onrender.com with a pinned key, redesigned unlock window, LinkedIn follow, and guarded URL opening. Fix `gate-admin --wake`; ship release manifests and installer.
+- Island gate go-live: production gate at <https://acu-gate.onrender.com> with a pinned key, redesigned unlock window, LinkedIn follow, and guarded URL opening. Fix `gate-admin --wake`; ship release manifests and installer.
 
 - Keep unlock sharing available during service cold starts and retry checks through the wake budget.
 - Add signed-DMG release asset manifests/checksums and a macOS installer with read-only verification and JSON summaries.
@@ -540,6 +545,7 @@ Built from git tags and commit history (`git log -- plugins/agent-computer-use`)
 ## 0.2.54 (2026-10-30)
 
 UI & UX review fixes on the accepted 0.2.53 roster:
+
 - Grok Bot asks show Grok Bot's own icon and name (row, pill circle, ask card and VoiceOver), not Comet.
 - The pill's VoiceOver label leads with priority: "Agents: 1 needs you, 1 error, 2 running".
 - Codex titles are cut at the first colon or sentence end, then at a word boundary ("Audit release notes"); `sessions` titles too.
