@@ -24,7 +24,7 @@ This pass exercised macOS arm64 only. Other architecture targets stay release-bl
 2. Create the ledger once: `python3 bin/context_ledger.py setup`, then `python3 bin/context_ledger.py init --scope <project> --actor <you>`. The default data root is `~/.context-ledger/` (mode 0700). `--data ABSOLUTE_DIR` or `CONTEXT_LEDGER_DATA` picks another one.
 3. Restart the client. The `context-ledger` server should list `find`, `get`, `save`, `record`, `append_event` and `browse`.
 
-**Configuration.** Local use needs nothing beyond `init`. Optional: `CONTEXT_LEDGER_PYTHON` picks the interpreter. Unbound `serve` returns `LEDGER_UNBOUND` and does not bridge. Explicit remote use is `python bin/remote_bridge.py` with `CONTEXT_LEDGER_MCP_TOKEN` (a bearer token you create) and `CONTEXT_LEDGER_MCP_URL` (your own `serve-http` endpoint). See [`references/remote-mcp.md`](skills/context-ledger/references/remote-mcp.md).
+**Configuration.** Local use needs nothing beyond `init`. Optional: `CONTEXT_LEDGER_PYTHON` picks the interpreter. Unbound `serve` returns `LEDGER_UNBOUND` and does not bridge. Explicit remote use is `python bin/remote_bridge.py` with `CONTEXT_LEDGER_MCP_TOKEN` (a bearer token you create) and `CONTEXT_LEDGER_MCP_URL` (your own `serve-http` endpoint). `ledger_loop.py` remote mode is a separately configured transport that also requires both the token and an explicit URL. `scripts/check-ledger-access.sh --remote` probes only that explicit URL. See [`references/remote-mcp.md`](skills/context-ledger/references/remote-mcp.md).
 
 **Network endpoints and credentials.** Local mode makes no network calls after `setup`, which downloads the pinned packages from PyPI. The Cursor and portable manifests start the bundled launcher. Only when no installed copy of the current version can be found do they download the tagged source `https://codeload.github.com/ingpoc/agent-plugins/tar.gz/refs/tags/context-ledger-v<version>` once into `~/.cache/context-ledger/`. Unbound `serve` does not bridge, even when a token is set. Explicit `python bin/remote_bridge.py` sends `Authorization: Bearer <token>` to the remote URL. There is no telemetry. Access logs stay in the local ledger.
 
@@ -37,6 +37,7 @@ This pass exercised macOS arm64 only. Other architecture targets stay release-bl
 ## 0.1.49
 
 - Unbound `serve` returns `LEDGER_UNBOUND` and does not create a ledger or bridge to a remote server. Bound local stdio is unchanged. Explicit remote use is `python bin/remote_bridge.py`.
+- Unbound `scripts/check-ledger-access.sh` returns `LEDGER_UNBOUND` and makes no network call. Remote probing requires `--remote` and an explicit URL. `ledger_loop.py` remote mode stays a separately configured transport.
 
 ## 0.1.43
 

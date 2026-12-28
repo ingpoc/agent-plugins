@@ -969,7 +969,7 @@ class ClientScriptTests(unittest.TestCase):
             home = Path(tmp)
             unbound = self._run(home, "check-ledger-access.sh")
             self.assertNotEqual(unbound.returncode, 0)
-            self.assertIn("LEDGER_UNAVAILABLE", unbound.stderr)
+            self.assertIn("LEDGER_UNBOUND", unbound.stderr)
             self.assertFalse((home / ".context-ledger").exists())
             ledger = home / "ledger"
             ledger.mkdir()
@@ -1000,6 +1000,7 @@ class ClientScriptTests(unittest.TestCase):
                 },
             )
             self.assertNotEqual(remote.returncode, 0, remote.stderr)
+            self.assertIn("LEDGER_UNBOUND", remote.stderr)
             self.assertNotIn(secret, remote.stdout)
             self.assertNotIn(secret, remote.stderr)
             self.assertFalse((home / "empty-home" / ".context-ledger").exists())
