@@ -89,12 +89,15 @@ def _expand_plugin_tokens(path: Path) -> Path:
     return Path(text)
 
 
-def _resolve_data(data: Path | None) -> Path:
+def _data_path(data: Path | None) -> Path:
     if data is not None:
-        resolved = _expand_plugin_tokens(data)
-    else:
-        env = os.environ.get("CONTEXT_LEDGER_DATA")
-        resolved = _expand_plugin_tokens(Path(env)) if env else DEFAULT_PLUGIN_DATA
+        return _expand_plugin_tokens(data)
+    env = os.environ.get("CONTEXT_LEDGER_DATA")
+    return _expand_plugin_tokens(Path(env)) if env else DEFAULT_PLUGIN_DATA
+
+
+def _resolve_data(data: Path | None) -> Path:
+    resolved = _data_path(data)
     resolved.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(resolved, 0o700)
@@ -396,6 +399,15 @@ def main(argv: list[str] | None = None) -> int:
     if command == "ensure-global-triggers":
         _require_absolute(_resolve_data(data))
         return _cmd_ensure_global_triggers(args)
+    if command == "serve":
+        unbound = _require_absolute(_data_path(data))
+        if not (unbound / "binding.json").is_file():
+            os.execve(
+                sys.executable,
+                [sys.executable, "-u", str(PLUGIN_ROOT / "bin" / "unavailable_stdio.py")],
+                os.environ.copy(),
+            )
+            return 2
     path = _require_absolute(_resolve_data(data))
     if command == "doctor" and os.environ.get("CONTEXT_LEDGER_BOOTSTRAPPED") != "1":
         blocked = _cursor_dest_block()

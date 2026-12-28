@@ -15,4 +15,4 @@ Exactly one capture path: MCP `get`, `record`, `append_event` (CLI `lookup.py ge
 
 If any check fails, do not write. `record` requires `scope`. Applied: `append_event` `event_type` `applied` with `task_id` and `decision_ids`.
 
-Closeout: `helpful` only when set. Success is not helpful. `helpful: false` needs `effect` and `reason`.
+Applied outcome: explicit `helpful` (success alone is not helpful); false needs `effect` and `reason`.

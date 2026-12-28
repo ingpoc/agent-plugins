@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.50
+
+- Multi-term retrieval requires two distinct matches and normalizes common UK/US spellings. A labelled synthetic production-query test covers relevant and irrelevant queries, including single-term recall.
+
+## 0.1.49
+
+- Unbound `serve` fails closed: no new SQLite DB, no `binding.json`, and no remote or Mac bridge, even when token, client-token, URL, or Keychain values are set. Tool calls return `LEDGER_UNBOUND` with `retryable: false` and a sanitized message. Bound local stdio is unchanged. Explicit remote use stays `python bin/remote_bridge.py`.
+- `scripts/check-ledger-access.sh` unbound checks also fail closed with `LEDGER_UNBOUND` and make no network call. Remote probing requires `--remote`, a token, and an explicit `CONTEXT_LEDGER_MCP_URL`. The remote probe uses a stdlib HTTP ping, does not import the ledger runtime, and runs on the `python3` that `PATH` provides. `ledger_loop.py` remote mode remains a separately configured transport.
+
 ## 0.1.48
 
 - A restored ledger whose directories are not `700` or files not `600` still refuses to open. `doctor` names the path and required owner-only mode. MCP `find` returns a sanitized owner-only error and does not include ledger paths or raw database diagnostics.

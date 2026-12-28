@@ -473,8 +473,8 @@ class PackageTests(unittest.TestCase):
     def test_plugin_version(self) -> None:
         plugin = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
         init = (ROOT / "context_ledger/__init__.py").read_text(encoding="utf-8")
-        self.assertEqual(plugin["version"], "0.1.48")
-        self.assertIn('__version__ = "0.1.48"', init)
+        self.assertEqual(plugin["version"], "0.1.50")
+        self.assertIn('__version__ = "0.1.50"', init)
         skill = (ROOT / "skills/context-ledger/SKILL.md").read_text(encoding="utf-8")
         self.assertIn("description: Use when recalling or capturing owner preferences", skill)
         session = (ROOT / "skills/context-ledger/references/session-protocol.md").read_text(encoding="utf-8")
@@ -491,7 +491,7 @@ class PackageTests(unittest.TestCase):
         self.assertNotIn("supported: Ubuntu", readme)
         self.assertIn("Release-blocked until run", agents)
         page = (ROOT / "ui/ledger-v2.html").read_text(encoding="utf-8")
-        self.assertIn('version:"0.1.48"', page)
+        self.assertIn('version:"0.1.50"', page)
         self.assertIn("ui/initialize", page)
         self.assertNotIn("<script src", page)
         self.assertNotIn("https://", page)
@@ -563,8 +563,7 @@ class LaunchTests(unittest.TestCase):
             data.mkdir()
             os.chmod(data, 0o700)
             proc = _boot(data, "serve")
-            self.assertEqual(proc.returncode, 2)
-            self.assertIn("UNAVAILABLE", proc.stderr)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertFalse((data / "binding.json").exists())
             self.assertFalse(any(data.rglob("ledger.sqlite3")))
 
@@ -1847,7 +1846,7 @@ class StoreTests(unittest.TestCase):
             {
                 "request_id": _uuid(),
                 "occurred_at": None,
-                "body": _body(sensitivity="local_only", summary="secret path"),
+                "body": _body(sensitivity="local_only", summary="secret sqlite path"),
                 "outcome": _outcome("pending"),
             },
             mcp=False,
@@ -1856,13 +1855,13 @@ class StoreTests(unittest.TestCase):
             {
                 "request_id": _uuid(),
                 "occurred_at": None,
-                "body": _body(summary="public sqlite choice", entities=["sqlite"]),
+                "body": _body(summary="public sqlite path", entities=["sqlite"]),
                 "outcome": _outcome("pending"),
             },
             mcp=False,
         )
         found = self.store.find(
-            {"query": "secret sqlite", "entities": [], "constraints": []},
+            {"query": "sqlite path", "entities": [], "constraints": []},
             mcp=True,
         )
         ids = [m["decision_id"] for m in found["matches"]]

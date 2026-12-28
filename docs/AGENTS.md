@@ -15,5 +15,5 @@ Install still uses the GitHub URL. Marketplace registration is unchanged. Plugin
 
 Develop → maintain → release → sync → refresh, for every harness: [`dev-lifecycle.md`](dev-lifecycle.md).
 ACU release and installed/live proof: [`release-agent-computer-use.md`](release-agent-computer-use.md).
-The source policy is part of the existing required `scripts/check.py` check.
-Use its single release command; a source-only green check is not release proof.
+`scripts/check.py` enforces source policy; shell helpers under stripped PATH must stay macOS /usr/bin/python3 (3.9) stdlib-safe. No unallowlisted `skipTest`.
+Use its release command; source checks are not release proof.
