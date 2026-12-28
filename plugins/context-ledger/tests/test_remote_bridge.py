@@ -425,26 +425,30 @@ class ServeSwitchTests(_ServerCase):
         self.assertIn("UNAVAILABLE", proc_default.stderr)
         self.assertEqual(self.httpd.seen, [])
 
-    def test_token_without_binding_uses_bridge(self) -> None:
+    def test_token_without_binding_does_not_bridge(self) -> None:
         url = self._start(
             [{"status": 200, "body": json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"bridged": True}}).encode()}]
+        )
+        call = (
+            '{"jsonrpc":"2.0","id":1,"method":"tools/call",'
+            '"params":{"name":"find","arguments":{"query":"kite"}}}\n'
         )
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             data = home / "missing-ledger"
             env = self._env(home, CONTEXT_LEDGER_MCP_TOKEN=TOKEN, CONTEXT_LEDGER_MCP_URL=url)
-            proc = self._launcher(
-                ["--data", str(data), "serve"],
-                env,
-                '{"jsonrpc":"2.0","id":1,"method":"initialize"}\n',
-            )
+            proc = self._launcher(["--data", str(data), "serve"], env, call)
             self.assertFalse(data.exists())
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self._assert_token_hidden(proc)
-        self.assertEqual(json.loads(proc.stdout)["result"], {"bridged": True})
-        self.assertEqual(self._auth(), f"Bearer {TOKEN}")
+        body = json.loads(json.loads(proc.stdout)["result"]["content"][0]["text"])
+        self.assertEqual(body["ok"], False)
+        self.assertEqual(body["error"]["code"], "LEDGER_UNBOUND")
+        self.assertEqual(body["error"]["retryable"], False)
+        self.assertEqual(self.httpd.seen, [])
+        self.assertNotIn("bridged", proc.stdout)
 
-    def test_neither_binding_nor_token_returns_unavailable_without_creating_data(self) -> None:
+    def test_neither_binding_nor_token_returns_unbound_without_creating_data(self) -> None:
         call = (
             '{"jsonrpc":"2.0","id":1,"method":"tools/call",'
             '"params":{"name":"find","arguments":{"query":"kite"}}}\n'
@@ -459,12 +463,11 @@ class ServeSwitchTests(_ServerCase):
             self.assertFalse((home / ".context-ledger").exists())
         self.assertEqual(proc.returncode, 0, proc.stderr)
         body = json.loads(json.loads(proc.stdout)["result"]["content"][0]["text"])
+        self.assertEqual(body["ok"], False)
+        self.assertEqual(body["error"]["code"], "LEDGER_UNBOUND")
+        self.assertEqual(body["error"]["retryable"], False)
         self.assertEqual(body["state"], "unavailable")
-        self.assertEqual(body["code"], "LEDGER_UNAVAILABLE")
-        self.assertIn("bin/context_ledger.py init", body["message"])
-        self.assertIn("CONTEXT_LEDGER_MCP_TOKEN", body["message"])
-        self.assertIn("context-ledger.mcp", body["message"])
-        self.assertIn("bearer_token", body["message"])
+        self.assertNotIn("bin/context_ledger.py", body["error"]["message"])
         attempt = json.loads(proc.stderr.strip().splitlines()[-1])
         self.assertEqual(attempt["state"], "unavailable")
         self.assertEqual(attempt["tool"], "find")
@@ -475,7 +478,7 @@ class ServeSwitchTests(_ServerCase):
         self.assertIn("ms", attempt)
         self.assertLess(attempt["ms"], 1000)
         default_body = json.loads(json.loads(default.stdout)["result"]["content"][0]["text"])
-        self.assertEqual(default_body["code"], "LEDGER_UNAVAILABLE")
+        self.assertEqual(default_body["error"]["code"], "LEDGER_UNBOUND")
 
     def test_default_bridge_timeout_is_one_attempt(self) -> None:
         url = self._start([{"hang": True}, {"hang": True}])

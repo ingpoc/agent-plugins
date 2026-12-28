@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.49
+
+- Unbound `serve` fails closed: no new SQLite DB, no `binding.json`, and no remote or Mac bridge, even when token, client-token, URL, or Keychain values are set. Tool calls return `LEDGER_UNBOUND` with `retryable: false` and a sanitized message. Bound local stdio is unchanged. Explicit remote use stays `python bin/remote_bridge.py`.
+
 ## 0.1.48
 
 - A restored ledger whose directories are not `700` or files not `600` still refuses to open. `doctor` names the path and required owner-only mode. MCP `find` returns a sanitized owner-only error and does not include ledger paths or raw database diagnostics.

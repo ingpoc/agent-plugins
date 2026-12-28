@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""MCP stdio that stays up and answers unavailable. No ledger, no token, no hang.
+"""MCP stdio that stays up and answers LEDGER_UNBOUND. No ledger, no token, no hang.
 
 An unbound `serve` used to exit. Clients then restarted it (loading) and saw it die
 (error). This process speaks initialize and tools/list, and every tools/call returns
-state unavailable immediately.
+LEDGER_UNBOUND immediately. It never creates a data directory or binding.json, and
+it never opens a remote bridge.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ sys.path.insert(0, str(ROOT))
 from context_ledger import __version__  # noqa: E402
 from context_ledger.contracts import LedgerError  # noqa: E402
 from context_ledger.route import claimed_reason, known_reason  # noqa: E402
-from context_ledger.unavailable import unavailable_body  # noqa: E402
+from context_ledger.unavailable import unbound_body  # noqa: E402
 
 TOOLS = ("find", "get", "save", "record", "append_event", "browse")
 
@@ -59,7 +60,7 @@ def _log(tool: str, started: float, path: str, reason: int | None, caller: str |
                 "tokens": None,
                 "path": path,
                 "reason": reason,
-                "escalate": "no_local_reach" if state == "unavailable" else None,
+                "escalate": None,
                 "spawn": 1 if path == "helper" else 0,
                 "doc_tokens": 0,
                 "eligible": 1 if path == "direct" and tool == "find" else 0,
@@ -71,8 +72,8 @@ def _log(tool: str, started: float, path: str, reason: int | None, caller: str |
     sys.stderr.flush()
 
 
-def _unavailable(req_id: object, tool: str, started: float, path: str, reason: int | None, caller: str | None) -> None:
-    body = unavailable_body()
+def _unbound(req_id: object, tool: str, started: float, path: str, reason: int | None, caller: str | None) -> None:
+    body = unbound_body()
     _log(tool, started, path, reason, caller, "unavailable")
     _write(
         {
@@ -116,7 +117,7 @@ def _handle(message: dict) -> None:
                     "tools": [
                         {
                             "name": name,
-                            "description": "Unavailable until the ledger is bound or a remote token is set.",
+                            "description": "Unavailable until the ledger has a local binding.",
                             "inputSchema": {"type": "object"},
                         }
                         for name in TOOLS
@@ -141,7 +142,6 @@ def _handle(message: dict) -> None:
             }
         )
         return
-    # This process has no ledger, so the only signal it can confirm is no local reach.
     if claimed not in (None, "no_local_reach"):
         _log(tool, started, "direct", None, caller, "error")
         _write(
@@ -153,7 +153,7 @@ def _handle(message: dict) -> None:
         )
         return
     path, reason = ("helper", known_reason("no_local_reach")) if claimed == "no_local_reach" else ("direct", None)
-    _unavailable(req_id, tool, started, path, reason, caller)
+    _unbound(req_id, tool, started, path, reason, caller)
 
 
 def main() -> int:
