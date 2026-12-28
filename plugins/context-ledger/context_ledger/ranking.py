@@ -25,6 +25,8 @@ STOP = frozenset(
     should agent agents task tasks""".split()
 )
 TOKEN_RE = re.compile(r"[0-9a-z]+")
+# Keep hyphenated negation as one term, like its closed spelling.
+NEGATED_COMPOUND = re.compile(r"\b(un|non)-(?=[a-z])")
 
 # Small, explicit UK/US aliases on stemmed terms. Avoid general suffix rewriting
 # (e.g. treating unrelated -ise and -ize words as interchangeable).
@@ -65,14 +67,13 @@ def _strip(word: str) -> str:
 def stem(word: str) -> str:
     if word.isdigit():
         return word
-    if word.startswith("un") and len(word) >= 7:
-        word = word[2:]
+    # Prefixes carry meaning: unbound and bound must never share a stem.
     return _strip(_strip(word))
 
 
 def terms(text: str) -> list[str]:
     out = []
-    for tok in TOKEN_RE.findall(text.casefold()):
+    for tok in TOKEN_RE.findall(NEGATED_COMPOUND.sub(r"\1", text.casefold())):
         if len(tok) < 2 or tok in STOP:
             continue
         term = stem(tok)
