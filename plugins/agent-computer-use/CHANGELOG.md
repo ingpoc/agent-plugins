@@ -1,3 +1,7 @@
+## 0.2.170
+
+- Island startup orders once per visibility evaluation, logs actual panel visibility, and replaces a never-visible window once after two refused orders on separate timer turns. A persistent refusal stays visible in diagnostics rather than being reported as a successful show.
+
 ## 0.2.169
 
 - Dynamic Island shows OpenAI Dot runs from a dedicated `dot` source: `island-post --source dot` and an event-driven ChatGPT.app accessibility watcher. The two paths merge to one row.
