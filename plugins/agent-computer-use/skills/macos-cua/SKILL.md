@@ -6,13 +6,13 @@ allowed-tools: Bash, Read
 
 # macos-cua
 
-Editing this skill? Read [principles.md](principles.md) first so edits pass it.
+Editing? Read [principles.md](principles.md) first.
 
 CUAService is the only visible-cursor owner; its MCP exposes `state` and `act`.
 
 ## Critical path
 
-**Act-first** when labels or outcomes are known: one batched `act` per app, then verify from the act result. Compact `state` is for discovery or after a miss. Reuse the returned delta.
+**Act-first** when labels/outcomes are known: one batched `act` per app, verify from its delta. Compact `state` only for discovery or miss.
 
 **Two wall clocks.** Within-app: one batched `act`. Cross-app: one `act` per surface then switch.
 
@@ -28,11 +28,13 @@ Never use browser DOM or terminal-only commands for native-app actions. Never st
 
 ## Load map
 
+Load on demand.
+
 | Step | When | Load | Run |
 | --- | --- | --- | --- |
-| Operate | App action, miss recovery, or service health | — | `scripts/fast_path.py`, `scripts/jev_act.py`, `scripts/bench_jev_act.py` |
-| MCP / parity | Backend, displays, special surfaces, hardening gate | `references/entry-contract.json` | `scripts/bench_mcp_runtime.py`, `scripts/gate_cleanup.py` |
-| Island / lifecycle | Task status, approval, credential, Samantha verify | `../../docs/island-plugin-hooks.md`, `../../runtime/voice-cua/verify/SKILL.md` | — |
-| Preference | Durable site/app choice | Context Ledger skill | — |
+| Operate | Action detail/miss/safety/special surfaces | [workflow](references/fast-workflow.md) | `scripts/fast_path.py`, `scripts/jev_act.py`, `scripts/bench_jev_act.py` |
+| MCP / parity | Backend/display/bench | [architecture](references/architecture.md), `references/entry-contract.json` | `scripts/bench_mcp_runtime.py`, `scripts/gate_cleanup.py` |
+| Island / lifecycle | Status, approvals, credentials, Samantha | [island](references/dynamic-island.md) | — |
+| Preference | Durable site/app choice | [preferences](references/context-ledger.md) | — |
 
 WhatsApp send/attach → `$whatsapp`; this skill does not send messages.

@@ -2,6 +2,10 @@
 
 Built from commit history (`git log -- plugins/comet-control`). Dates are commit dates.
 
+## 0.1.27
+
+- Restore the 22 Markdown references removed by the 0.1.26 ablation, routed on demand by the slim skill; reconcile current safety and ownership contracts.
+
 ## 0.1.26
 
 ### Changed
