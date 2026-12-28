@@ -146,7 +146,7 @@ class XAITests(unittest.TestCase):
         self.assertIn("once the backend reports it saved, say briefly what was saved", providers.LIVE_INSTRUCTIONS)
 
     def test_ledger_reference_matches_the_memory_rules(self) -> None:
-        # Ablation C deleted references/context-ledger.md; memory rules live in provider prompts.
+        # Voice memory rules stay in provider prompts, not a mandatory reference load.
         ref = providers.LIVE_INSTRUCTIONS + "\n" + providers.ROUTE_TEXT["direct"]
         self.assertIn("decide by what is being stored, not by the words used", ref)
         self.assertIn("even when mentioned in passing", ref)

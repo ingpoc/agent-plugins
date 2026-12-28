@@ -107,7 +107,7 @@ class PluginPackageTests(unittest.TestCase):
 
     def test_skill_orders_ax_first_then_fallback(self):
         skill = (PLUGIN_ROOT / "skills/macos-cua/SKILL.md").read_text()
-        # Ablation winner C: SKILL.md router + principles; no agent-facing reference markdown.
+        # Slim router with optional on-demand reference documentation.
         self.assertIn("## Critical path", skill)
         self.assertIn("## Hard bans", skill)
         self.assertIn("## Load map", skill)
@@ -121,9 +121,7 @@ class PluginPackageTests(unittest.TestCase):
         self.assertTrue(
             (PLUGIN_ROOT / "skills/macos-cua/references/entry-contract.json").is_file()
         )
-        self.assertFalse(
-            any((PLUGIN_ROOT / "skills/macos-cua/references").glob("*.md"))
-        )
+        self.assertTrue((PLUGIN_ROOT / "skills/macos-cua/references/fast-workflow.md").is_file())
         self.assertNotIn("## Architecture boundary", skill)
         self.assertNotIn("## Fast workflow", skill)
         self.assertNotIn("preflight:true", skill)

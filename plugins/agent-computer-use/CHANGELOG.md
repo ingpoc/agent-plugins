@@ -1,3 +1,7 @@
+## 0.2.171
+
+- Restore the 14 Markdown references removed by the 0.2.167 ablation, routed on demand by the slim skill.
+
 ## 0.2.170
 
 - Island startup orders once per visibility evaluation, logs actual panel visibility, and replaces a never-visible window once after two refused orders on separate timer turns. A persistent refusal stays visible in diagnostics rather than being reported as a successful show.
