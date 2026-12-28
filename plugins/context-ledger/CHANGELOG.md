@@ -3,7 +3,7 @@
 ## 0.1.49
 
 - Unbound `serve` fails closed: no new SQLite DB, no `binding.json`, and no remote or Mac bridge, even when token, client-token, URL, or Keychain values are set. Tool calls return `LEDGER_UNBOUND` with `retryable: false` and a sanitized message. Bound local stdio is unchanged. Explicit remote use stays `python bin/remote_bridge.py`.
-- `scripts/check-ledger-access.sh` unbound checks also fail closed with `LEDGER_UNBOUND` and make no network call. Remote probing requires `--remote`, a token, and an explicit `CONTEXT_LEDGER_MCP_URL`. The remote probe uses a stdlib HTTP ping and does not import the ledger runtime. `ledger_loop.py` remote mode remains a separately configured transport.
+- `scripts/check-ledger-access.sh` unbound checks also fail closed with `LEDGER_UNBOUND` and make no network call. Remote probing requires `--remote`, a token, and an explicit `CONTEXT_LEDGER_MCP_URL`. The remote probe uses a stdlib HTTP ping, does not import the ledger runtime, and runs on the `python3` that `PATH` provides. `ledger_loop.py` remote mode remains a separately configured transport.
 
 ## 0.1.48
 

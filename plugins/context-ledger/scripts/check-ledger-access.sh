@@ -107,7 +107,7 @@ token = os.environ.get("CONTEXT_LEDGER_MCP_TOKEN", "")
 payload = json.dumps({"jsonrpc": "2.0", "id": "health", "method": "ping"}).encode("utf-8")
 
 
-def probe() -> str | None:
+def probe():
     req = urllib.request.Request(
         url,
         data=payload,
