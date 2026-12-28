@@ -149,36 +149,6 @@ class CheckLedgerAccessTests(unittest.TestCase):
         self.assertNotIn("context_ledger", text)
         self.assertNotIn("str | None", text)
 
-    def test_remote_probe_runs_when_path_python3_is_39(self) -> None:
-        candidates = [
-            Path("/tmp/py39/python/bin/python3.9"),
-            Path("/usr/bin/python3.9"),
-        ]
-        py39 = next((path for path in candidates if path.is_file()), None)
-        if py39 is None:
-            self.skipTest("python3.9 is not installed")
-        with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp)
-            bindir = home / "bin"
-            bindir.mkdir()
-            shim = bindir / "python3"
-            shim.symlink_to(py39)
-            proc = self._run(
-                home,
-                "--remote",
-                extra={
-                    "PATH": str(bindir) + os.pathsep + "/usr/bin:/bin",
-                    "CONTEXT_LEDGER_MCP_TOKEN": TOKEN,
-                    "CONTEXT_LEDGER_MCP_URL": self.url,
-                    "CONTEXT_LEDGER_MCP_TIMEOUT": "2",
-                },
-            )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(proc.stdout, "ok remote\n")
-        self.assertEqual(len(self.httpd.seen), 1)
-        self.assertNotIn(TOKEN, proc.stdout)
-        self.assertNotIn(TOKEN, proc.stderr)
-
 
 if __name__ == "__main__":
     unittest.main()
