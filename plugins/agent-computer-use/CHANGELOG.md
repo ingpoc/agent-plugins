@@ -1,3 +1,7 @@
+## 0.2.168
+
+- `doctor` reads Accessibility and Screen Recording from CUAService `status --json`. A missing Finder window is no longer reported as a permission failure. Denied grants still fail with `PERMISSION_MISSING`.
+
 ## 0.2.167
 
 ### Changed
