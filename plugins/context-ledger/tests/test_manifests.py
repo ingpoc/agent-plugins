@@ -209,7 +209,7 @@ class ManifestContractTests(unittest.TestCase):
             )
         ]
         self.assertEqual(versions, [context_ledger.__version__] * 3)
-        self.assertEqual(context_ledger.__version__, "0.1.48")
+        self.assertEqual(context_ledger.__version__, "0.1.49")
         descriptions = [
             json.loads((ROOT / rel).read_text(encoding="utf-8"))["description"]
             for rel in (
@@ -672,8 +672,13 @@ def _write_probe(path: Path) -> None:
     path.chmod(0o755)
 
 
+def _unbound_find(stdout: str) -> dict:
+    payload = json.loads(stdout)
+    return json.loads(payload["result"]["content"][0]["text"])
+
+
 class LauncherModeTests(unittest.TestCase):
-    def test_keychain_token_selects_the_bridge_without_leaking(self) -> None:
+    def test_keychain_token_does_not_select_the_bridge(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             home = base / "home"
@@ -681,33 +686,36 @@ class LauncherModeTests(unittest.TestCase):
             home.mkdir()
             stub = base / "stubbin"
             stub.mkdir()
+            marker = base / "keychain-called"
             security = stub / "security"
             security.write_text(
                 "#!/bin/sh\n"
+                f"printf '%s\\n' called > '{marker}'\n"
                 f"printf '%s\\n' '{KEYCHAIN_TOKEN}'\n",
                 encoding="utf-8",
             )
             security.chmod(0o755)
-            fake_py = base / "fake-python"
-            _write_probe(fake_py)
             env = {
                 "PATH": str(stub) + os.pathsep + "/usr/bin:/bin",
                 "HOME": str(home),
                 "CONTEXT_LEDGER_DATA": str(data),
-                "CONTEXT_LEDGER_PYTHON": str(fake_py),
+                "CONTEXT_LEDGER_PYTHON": sys.executable,
             }
             proc = subprocess.run(
                 [str(LAUNCHER), "serve"],
                 cwd=base,
                 env=env,
+                input='{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find","arguments":{"query":"x"}}}\n',
                 capture_output=True,
                 text=True,
                 timeout=10,
             )
             self.assertFalse(data.exists())
             self.assertFalse((home / ".context-ledger").exists())
+            self.assertFalse(marker.exists())
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(proc.stdout, "bridge\n")
+        body = _unbound_find(proc.stdout)
+        self.assertEqual(body["error"]["code"], "LEDGER_UNBOUND")
         self.assertNotIn(KEYCHAIN_TOKEN, proc.stdout)
         self.assertNotIn(KEYCHAIN_TOKEN, proc.stderr)
 
@@ -742,15 +750,14 @@ class LauncherModeTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertNotIn(KEYCHAIN_TOKEN, proc.stdout)
         self.assertNotIn(KEYCHAIN_TOKEN, proc.stderr)
-        message = json.loads(json.loads(proc.stdout)["result"]["content"][0]["text"])["message"]
-        self.assertEqual(json.loads(json.loads(proc.stdout)["result"]["content"][0]["text"])["code"], "LEDGER_UNAVAILABLE")
-        self.assertIn("bin/context_ledger.py init", message)
-        self.assertIn("CONTEXT_LEDGER_MCP_TOKEN", message)
-        self.assertIn("CONTEXT_LEDGER_MCP_CLIENT_TOKEN", message)
-        self.assertIn("context-ledger.mcp", message)
-        self.assertIn("bearer_token", message)
+        body = _unbound_find(proc.stdout)
+        self.assertEqual(body["ok"], False)
+        self.assertEqual(body["error"]["code"], "LEDGER_UNBOUND")
+        self.assertEqual(body["error"]["retryable"], False)
+        self.assertNotIn(str(data), proc.stdout)
+        self.assertNotIn(str(data), proc.stderr)
 
-    def test_literal_client_token_falls_through_to_keychain(self) -> None:
+    def test_literal_client_token_does_not_fall_through_to_keychain(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             home = base / "home"
@@ -758,38 +765,39 @@ class LauncherModeTests(unittest.TestCase):
             home.mkdir()
             stub = base / "stubbin"
             stub.mkdir()
+            marker = base / "keychain-called"
             security = stub / "security"
             security.write_text(
                 "#!/bin/sh\n"
+                f"printf '%s\\n' called > '{marker}'\n"
                 f"printf '%s\\n' '{KEYCHAIN_TOKEN}'\n",
                 encoding="utf-8",
             )
             security.chmod(0o755)
-            fake_py = base / "fake-python"
-            _write_probe(fake_py)
             env = {
                 "PATH": str(stub) + os.pathsep + "/usr/bin:/bin",
                 "HOME": str(home),
                 "CONTEXT_LEDGER_DATA": str(data),
-                "CONTEXT_LEDGER_PYTHON": str(fake_py),
+                "CONTEXT_LEDGER_PYTHON": sys.executable,
                 "CONTEXT_LEDGER_MCP_CLIENT_TOKEN": CLIENT_TOKEN_PLACEHOLDER,
             }
             proc = subprocess.run(
                 [str(LAUNCHER), "serve"],
                 cwd=base,
                 env=env,
+                input='{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find","arguments":{"query":"x"}}}\n',
                 capture_output=True,
                 text=True,
                 timeout=10,
             )
+            self.assertFalse(marker.exists())
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(proc.stdout, "bridge\n")
+        body = _unbound_find(proc.stdout)
+        self.assertEqual(body["error"]["code"], "LEDGER_UNBOUND")
         self.assertNotIn(KEYCHAIN_TOKEN, proc.stdout)
         self.assertNotIn(KEYCHAIN_TOKEN, proc.stderr)
         self.assertNotIn(CLIENT_TOKEN_PLACEHOLDER, proc.stdout)
         self.assertNotIn(CLIENT_TOKEN_PLACEHOLDER, proc.stderr)
-        self.assertNotIn("client-lingers", proc.stderr)
-        self.assertNotIn("used-placeholder", proc.stderr)
 
     def test_literal_client_token_without_keychain_is_unbound(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -820,12 +828,12 @@ class LauncherModeTests(unittest.TestCase):
             )
             self.assertFalse(data.exists())
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        payload = json.loads(json.loads(proc.stdout)["result"]["content"][0]["text"])
-        self.assertEqual(payload["code"], "LEDGER_UNAVAILABLE")
+        payload = _unbound_find(proc.stdout)
+        self.assertEqual(payload["error"]["code"], "LEDGER_UNBOUND")
         self.assertNotIn(CLIENT_TOKEN_PLACEHOLDER, proc.stdout)
         self.assertNotIn(CLIENT_TOKEN_PLACEHOLDER, proc.stderr)
 
-    def test_real_client_token_selects_the_bridge_without_leaking(self) -> None:
+    def test_real_client_token_does_not_select_the_bridge(self) -> None:
         client_token = "client-token-4b1c"
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -837,29 +845,28 @@ class LauncherModeTests(unittest.TestCase):
             security = stub / "security"
             security.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
             security.chmod(0o755)
-            fake_py = base / "fake-python"
-            _write_probe(fake_py)
             env = {
                 "PATH": str(stub) + os.pathsep + "/usr/bin:/bin",
                 "HOME": str(home),
                 "CONTEXT_LEDGER_DATA": str(data),
-                "CONTEXT_LEDGER_PYTHON": str(fake_py),
+                "CONTEXT_LEDGER_PYTHON": sys.executable,
                 "CONTEXT_LEDGER_MCP_CLIENT_TOKEN": client_token,
             }
             proc = subprocess.run(
                 [str(LAUNCHER), "serve"],
                 cwd=base,
                 env=env,
+                input='{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find","arguments":{"query":"x"}}}\n',
                 capture_output=True,
                 text=True,
                 timeout=10,
             )
             self.assertFalse(data.exists())
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(proc.stdout, "bridge\n")
+        body = _unbound_find(proc.stdout)
+        self.assertEqual(body["error"]["code"], "LEDGER_UNBOUND")
         self.assertNotIn(client_token, proc.stdout)
         self.assertNotIn(client_token, proc.stderr)
-        self.assertNotIn("client-lingers", proc.stderr)
 
     def test_binding_unsets_client_token_before_local_stdio(self) -> None:
         client_token = "client-token-4b1c"
@@ -962,7 +969,7 @@ class ClientScriptTests(unittest.TestCase):
             home = Path(tmp)
             unbound = self._run(home, "check-ledger-access.sh")
             self.assertNotEqual(unbound.returncode, 0)
-            self.assertIn("LEDGER_UNAVAILABLE", unbound.stderr)
+            self.assertIn("LEDGER_UNBOUND", unbound.stderr)
             self.assertFalse((home / ".context-ledger").exists())
             ledger = home / "ledger"
             ledger.mkdir()
@@ -993,6 +1000,7 @@ class ClientScriptTests(unittest.TestCase):
                 },
             )
             self.assertNotEqual(remote.returncode, 0, remote.stderr)
+            self.assertIn("LEDGER_UNBOUND", remote.stderr)
             self.assertNotIn(secret, remote.stdout)
             self.assertNotIn(secret, remote.stderr)
             self.assertFalse((home / "empty-home" / ".context-ledger").exists())

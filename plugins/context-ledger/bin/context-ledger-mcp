@@ -4,19 +4,19 @@ set -eu
 # Thin MCP facade. Cwd-independent (Cursor may spawn with the wrong cwd).
 # `serve` (optional leading `--data DIR`):
 #   binding.json -> local stdio;
-#   else a non-empty CONTEXT_LEDGER_MCP_TOKEN -> remote bridge;
-#   else CONTEXT_LEDGER_MCP_CLIENT_TOKEN, when set and not a leftover ${...}
-#   placeholder, is exported as CONTEXT_LEDGER_MCP_TOKEN for the bridge only;
-#   else macOS Keychain service context-ledger.mcp account bearer_token -> bridge
-#   (token is passed only to that process; CONTEXT_LEDGER_SECURITY_BIN overrides the tool);
-#   else the process stays up and every tools/call returns state unavailable immediately.
-# CONTEXT_LEDGER_MCP_CLIENT_TOKEN is unset before exec of local stdio or the bridge.
+#   else the process stays up and every tools/call returns LEDGER_UNBOUND.
+# Unbound serve never creates a data directory, never writes binding.json,
+# and never bridges to a remote or Mac ledger. Bridge env vars, a client
+# token, and a Keychain item are ignored on this path.
+# Explicit remote use is `python bin/remote_bridge.py` with
+# CONTEXT_LEDGER_MCP_TOKEN (and CONTEXT_LEDGER_MCP_URL when not the default).
+# CONTEXT_LEDGER_MCP_CLIENT_TOKEN is unset before exec of local stdio or
+# the unbound stdio server.
 # Other commands stay on the local CLI.
 export PYTHONUNBUFFERED=1
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 SCRIPT="$ROOT/bin/context_ledger.py"
-BRIDGE="$ROOT/bin/remote_bridge.py"
 if [ ! -f "$SCRIPT" ]; then
   echo "context-ledger: bootstrap missing at $SCRIPT" >&2
   exit 127
@@ -50,36 +50,10 @@ elif [ "${1:-}" = "--data" ] && [ "${3:-}" = "serve" ]; then
 fi
 
 if [ "$is_serve" -eq 1 ]; then
+  unset CONTEXT_LEDGER_MCP_CLIENT_TOKEN
   if [ -f "$data_dir/binding.json" ]; then
-    unset CONTEXT_LEDGER_MCP_CLIENT_TOKEN
     exec "$PY" -u "$SCRIPT" "$@"
   fi
-  if [ -n "${CONTEXT_LEDGER_MCP_TOKEN:-}" ]; then
-    unset CONTEXT_LEDGER_MCP_CLIENT_TOKEN
-    exec "$PY" -u "$BRIDGE"
-  fi
-  client=${CONTEXT_LEDGER_MCP_CLIENT_TOKEN:-}
-  case "$client" in
-    ""|\$\{*)
-      ;;
-    *)
-      unset CONTEXT_LEDGER_MCP_CLIENT_TOKEN
-      CONTEXT_LEDGER_MCP_TOKEN="$client" exec "$PY" -u "$BRIDGE"
-      ;;
-  esac
-  unset client
-  SECURITY=${CONTEXT_LEDGER_SECURITY_BIN:-security}
-  if command -v "$SECURITY" >/dev/null 2>&1; then
-    token=""
-    if token=$("$SECURITY" find-generic-password -s context-ledger.mcp -a bearer_token -w 2>/dev/null); then
-      if [ -n "$token" ]; then
-        unset CONTEXT_LEDGER_MCP_CLIENT_TOKEN
-        CONTEXT_LEDGER_MCP_TOKEN="$token" exec "$PY" -u "$BRIDGE"
-      fi
-    fi
-    unset token
-  fi
-  unset CONTEXT_LEDGER_MCP_CLIENT_TOKEN
   exec "$PY" -u "$ROOT/bin/unavailable_stdio.py"
 fi
 

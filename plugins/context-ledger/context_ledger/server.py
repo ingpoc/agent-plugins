@@ -487,6 +487,10 @@ def _write_parse_error(req_id: Any) -> None:
 
 
 def serve(plugin_data: Path) -> int:
+    if not (plugin_data / "binding.json").is_file():
+        unbound = Path(__file__).resolve().parent.parent / "bin" / "unavailable_stdio.py"
+        os.execv(sys.executable, [sys.executable, "-u", str(unbound)])
+        return 2
     store = Store(plugin_data, actor_channel="agent")
     try:
         store.open()
