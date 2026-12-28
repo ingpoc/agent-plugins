@@ -466,6 +466,8 @@ class StoreModeTests(LedgerLoopBase):
         self.assert_fail(self.run_loop("close", "not-a-uuid"), "bad task_id")
         r = self.run_loop("start", "not-a-uuid", "--bot", "t", "--query", "q")
         self.assert_fail(r, "bad task_id")
+        r = self.run_loop("find", "not-a-uuid", "--bot", "t", "--query", "q")
+        self.assert_fail(r, "bad task_id")
 
     def test_empty_query_fails(self) -> None:
         self.assert_fail(self.run_loop("start", self.task, "--bot", "t", "--query", "  "), "empty query")

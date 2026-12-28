@@ -305,6 +305,42 @@ class InventoryTests(unittest.TestCase):
             builtins.__import__ = real
         self.assertNotEqual(code, 0)
 
+    def test_failed_jobs_still_print_integration_skips(self) -> None:
+        with self._tmp() as root:
+            suite = root / "plugins" / "demo" / "tests" / "integration_live.py"
+            suite.parent.mkdir(parents=True)
+            suite.write_text(
+                'INTEGRATION_REQUIRES = "macOS DemoService"\n'
+                "import unittest\nclass L(unittest.TestCase):\n    def test_live(self):\n        pass\n",
+                encoding="utf-8",
+            )
+            plugins = [root / "plugins" / "demo"]
+            env = {k: v for k, v in os.environ.items() if k != check_inventory.INTEGRATION_ENV}
+            out = io.StringIO()
+            with (
+                mock.patch.object(check, "ROOT", root),
+                mock.patch.object(check, "selected_plugins", return_value=(plugins, "test")),
+                mock.patch.object(check, "check_catalogs", return_value=[]),
+                mock.patch.object(check.release_agent_computer_use, "policy", return_value={}),
+                mock.patch.object(check, "plugin_dirs", return_value=plugins),
+                mock.patch.object(check, "validate_plugin", return_value=[]),
+                mock.patch.object(check, "check_host_dest", return_value=[]),
+                mock.patch.object(check, "check_triage_renders", return_value=[]),
+                mock.patch.object(check, "skill_shape_errors", return_value=[]),
+                mock.patch.object(check, "swift_jobs", return_value=[]),
+                mock.patch.object(check, "plugin_jobs", return_value=[]),
+                mock.patch.object(check, "collection_jobs", return_value=[]),
+                mock.patch.object(check, "run_jobs", return_value=1),
+                mock.patch.dict(os.environ, env, clear=True),
+                contextlib.redirect_stdout(out),
+            ):
+                self.assertEqual(check.main([]), 1)
+            self.assertIn(
+                "integration: skipped plugins/demo/tests/integration_live.py, needs macOS DemoService",
+                out.getvalue(),
+            )
+            self.assertNotIn("check ok", out.getvalue())
+
     def test_integration_suites_are_opt_in_and_reported(self) -> None:
         with self._tmp() as root:
             suite = root / "plugins" / "demo" / "tests" / "integration_live.py"

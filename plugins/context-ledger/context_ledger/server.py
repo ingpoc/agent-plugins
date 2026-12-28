@@ -70,7 +70,10 @@ def _call(fn, arguments: dict[str, Any], *, structured: bool = True) -> CallTool
         return _result(payload, is_error=False, structured=structured)
     except LedgerError as exc:
         if exc.code == "UNAVAILABLE":
-            return _result(unavailable_body(), is_error=True, structured=structured)
+            body = unavailable_body()
+            if exc.message:
+                body = {**body, "message": exc.message}
+            return _result(body, is_error=True, structured=structured)
         return _result(fail_dict(exc), is_error=True, structured=structured)
     except Exception as exc:
         frames = traceback.extract_tb(exc.__traceback__)

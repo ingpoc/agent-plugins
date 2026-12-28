@@ -404,8 +404,8 @@ class PackageTests(unittest.TestCase):
     def test_plugin_version(self) -> None:
         plugin = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
         init = (ROOT / "context_ledger/__init__.py").read_text(encoding="utf-8")
-        self.assertEqual(plugin["version"], "0.1.47")
-        self.assertIn('__version__ = "0.1.47"', init)
+        self.assertEqual(plugin["version"], "0.1.48")
+        self.assertIn('__version__ = "0.1.48"', init)
         skill = (ROOT / "skills/context-ledger/SKILL.md").read_text(encoding="utf-8")
         self.assertIn("description: Use when recalling or capturing owner preferences", skill)
         session = (ROOT / "skills/context-ledger/references/session-protocol.md").read_text(encoding="utf-8")
@@ -422,7 +422,7 @@ class PackageTests(unittest.TestCase):
         self.assertNotIn("supported: Ubuntu", readme)
         self.assertIn("Release-blocked until run", agents)
         page = (ROOT / "ui/ledger-v2.html").read_text(encoding="utf-8")
-        self.assertIn('version:"0.1.47"', page)
+        self.assertIn('version:"0.1.48"', page)
         self.assertIn("ui/initialize", page)
         self.assertNotIn("<script src", page)
         self.assertNotIn("https://", page)
@@ -646,7 +646,50 @@ class StoreTests(unittest.TestCase):
         with self.assertRaises(self.LedgerError) as ctx:
             store.open()
         self.assertEqual(ctx.exception.code, "UNAVAILABLE")
+        self.assertIn("owner-only mode 0600", ctx.exception.message or "")
         os.chmod(db, 0o600)
+
+    def test_restored_backup_without_owner_only_modes_names_the_requirement(self) -> None:
+        source = Path(self.tmp.name) / "source"
+        restored = Path(self.tmp.name) / "restored"
+        source.mkdir()
+        os.chmod(source, 0o700)
+        setup = _boot(source, "setup")
+        self.assertEqual(setup.returncode, 0, setup.stderr)
+        init = _boot(source, "init", ["--scope", "example-project", "--actor", "example-agent"])
+        self.assertEqual(init.returncode, 0, init.stderr)
+        shutil.copytree(source, restored)
+        binding = json.loads((restored / "binding.json").read_text(encoding="utf-8"))
+        binding["ledger_dir"] = str((restored / "ledger").resolve())
+        (restored / "binding.json").write_text(json.dumps(binding) + "\n", encoding="utf-8")
+        for path in (restored, restored / "ledger", restored / "binding.json", restored / "ledger" / "ledger.sqlite3"):
+            os.chmod(path, 0o755 if path.is_dir() else 0o644)
+        proc = _boot(restored, "doctor")
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        err = json.loads(proc.stderr)
+        self.assertEqual(err["error"]["code"], "UNAVAILABLE")
+        self.assertIn("owner-only mode 0", err["error"].get("message", ""))
+        from context_ledger.server import _call
+        from context_ledger.store import Store
+
+        def _find(_args):
+            return Store(restored).find(
+                {"query": "sqlite ledger", "actor": "example-agent",
+                 "task_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"},
+                mcp=True,
+            )
+
+        mcp = _call(_find, {"query": "sqlite ledger"})
+        self.assertTrue(mcp.is_error)
+        payload = json.loads(mcp.content[0].text)
+        self.assertEqual(payload["code"], "LEDGER_UNAVAILABLE")
+        self.assertIn("owner-only mode 0", payload.get("message", ""))
+        os.chmod(restored, 0o700)
+        os.chmod(restored / "ledger", 0o700)
+        os.chmod(restored / "binding.json", 0o600)
+        os.chmod(restored / "ledger" / "ledger.sqlite3", 0o600)
+        proc = _boot(restored, "doctor")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_record_append_replay(self) -> None:
         rec = self.store.record(

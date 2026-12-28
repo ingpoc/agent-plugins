@@ -1547,12 +1547,12 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         jobs.extend(found)
     jobs.extend(collection_jobs())
-    code = run_jobs(jobs, workers)
-    if code != 0:
-        return code
-    code = run_integration(plugins)
-    if code != 0:
-        return code
+    job_code = run_jobs(jobs, workers)
+    integration_code = run_integration(plugins)
+    if job_code != 0:
+        return job_code
+    if integration_code != 0:
+        return integration_code
     print("check ok", flush=True)
     return 0
 

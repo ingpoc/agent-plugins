@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.48
+
+- `ledger_loop.py find` with a non-UUID task id exits nonzero. A restored ledger whose directories are not `700` or files not `600` still refuses to open, and `doctor` plus MCP `find` name the owner-only mode instead of a bare `UNAVAILABLE`.
+
 ## 0.1.47
 
 - Keep Decisions available while Activity is loading or unavailable. Mark dependent outcomes as unavailable rather than zero, and retry Activity without reloading Decisions.

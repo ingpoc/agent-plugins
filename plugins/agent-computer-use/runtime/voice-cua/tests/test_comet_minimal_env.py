@@ -76,9 +76,16 @@ class MinimalEnvProbe(unittest.TestCase):
         self.assertIn("extension not connected", result["error"])
 
     def test_probe_stderr_is_surfaced_when_python_unknown(self) -> None:
-        env_py = "/usr/bin/python3"
-        if os.path.realpath(env_py) == os.path.realpath(sys.executable):
-            self.skipTest("system python is the test python")
+        fake_bin = self.tmp / "bin"
+        fake_bin.mkdir()
+        fake_py = fake_bin / "python3"
+        fake_py.write_text(
+            "#!/bin/sh\n"
+            "echo \"wrong python: $0\" >&2\n"
+            "exit 1\n"
+        )
+        fake_py.chmod(fake_py.stat().st_mode | stat.S_IXUSR)
+        self.env["PATH"] = str(fake_bin) + os.pathsep + MINIMAL["PATH"]
         result = self._begin()  # no plist → falls back to PATH python3
         self.assertFalse(result["ok"])
         self.assertTrue(result["error"].startswith("Comet Control unavailable: "), result["error"])

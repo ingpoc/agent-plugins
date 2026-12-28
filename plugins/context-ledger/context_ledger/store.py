@@ -246,6 +246,13 @@ def _refuse_symlink(path: Path) -> None:
         raise LedgerError("UNAVAILABLE")
 
 
+def _posix_owner_only_error(path: Path, want: int) -> LedgerError:
+    return LedgerError(
+        "UNAVAILABLE",
+        message=f"{path} must be owner-only mode {want:04o}",
+    )
+
+
 def _posix_check_dir(path: Path) -> None:
     if os.name == "nt":
         _windows_acl_or_raise(path)
@@ -253,7 +260,7 @@ def _posix_check_dir(path: Path) -> None:
     _refuse_symlink(path)
     st = os.lstat(path)
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or (st.st_mode & 0o077):
-        raise LedgerError("UNAVAILABLE")
+        raise _posix_owner_only_error(path, 0o700)
 
 
 def _posix_check_file(path: Path) -> None:
@@ -263,7 +270,7 @@ def _posix_check_file(path: Path) -> None:
     _refuse_symlink(path)
     st = os.lstat(path)
     if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or (st.st_mode & 0o077):
-        raise LedgerError("UNAVAILABLE")
+        raise _posix_owner_only_error(path, 0o600)
 
 
 def _posix_secure_dir(path: Path) -> None:
@@ -486,6 +493,8 @@ class Store:
     def open(self) -> sqlite3.Connection:
         if self.conn is not None:
             return self.conn
+        _posix_check_dir(self.plugin_data)
+        _posix_check_file(binding_path(self.plugin_data))
         _posix_check_dir(self.ledger_dir)
         _refuse_symlink(self.db_path)
         if not self.db_path.is_file():
