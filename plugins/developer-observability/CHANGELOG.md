@@ -2,7 +2,7 @@
 
 ## 0.1.70
 
-- Keep sidebar counts on one line, and explain that New counts issues first seen in the last 48 hours in any open state while Triage counts only active issues and ones that need a decision.
+- Keep sidebar counts on one line, and explain that New counts issues first seen in the last 48 hours that are not flagged Regressed, while Triage counts only active issues and ones that need a decision.
 
 ## 0.1.69
 

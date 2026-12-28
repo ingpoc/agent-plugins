@@ -383,7 +383,7 @@ function renderCoverageNotice() {
 function renderGlance() {
   const c = S.page?.counts || {new: {value: 0, delta: 0}, regressions: {value: 0, delta: 0}, needs_decision: {value: 0, delta: 0}};
   const items = [
-    ['new', 'New in 48h', c.new, 'First seen in the last 48 hours, in any open state'],
+    ['new', 'New in 48h', c.new, 'First seen in the last 48 hours, not flagged Regressed'],
     ['regressed', 'Regressions', c.regressions, 'Flagged as a later failure after a pass'],
     ['Needs decision', 'Need a decision', c.needs_decision, 'Parked or rejected issues that need a decision'],
   ];
@@ -472,7 +472,7 @@ function renderInbox() {
   const viewHints = {
     triage: 'Active issues or ones that need a decision',
     all: 'Every open issue, including recheck and verification',
-    new: 'First seen in the last 48 hours, in any open state',
+    new: 'First seen in the last 48 hours, not flagged Regressed',
     regressed: 'Flagged as a later failure after a pass',
     'Needs decision': 'Parked or rejected issues that need a decision',
     'Needs recheck': 'Closed or unsupported issues that still need a recheck',
@@ -499,10 +499,10 @@ function renderInbox() {
     <nav class="do-nav" aria-label="Views">
       <div class="label">Views</div>
       ${views.map(([f, label]) => `<button type="button" class="nav-item" data-filt="${esc(f)}" aria-current="${sh.filt === f}" title="${esc(viewHints[f] || label)}">${esc(label)}<span class="n">${count(f)}</span></button>`).join('')}
-      <p class="nav-hint">Triage counts active issues and ones that need a decision. New counts issues first seen in the last 48 hours in any open state, including recheck and verification.</p>
       <div style="height:14px"></div>
       <div class="label">Projects · ${recovered ? 'recovered' : 'triage'}</div>
       ${projects.map((p) => `<button type="button" class="nav-item" data-proj="${esc(p)}" aria-current="${(sh.proj || '') === p}">${esc(p || 'All projects')}<span class="n">${S.page && (!sh.proj || p === sh.proj) ? (p ? triageRows.filter(r => r.project === p).length : triageRows.length) : ''}</span></button>`).join('')}
+      <p class="nav-hint">Triage: active or needs a decision. New: first seen in 48h, not Regressed.</p>
     </nav>
     <div class="do-main">
       <div class="do-main-inner">
@@ -541,7 +541,7 @@ function renderInbox() {
         ${(hidden > 0 || S.more > 5) ? `<button type="button" class="more" data-more>${hidden ? `▾ +${hidden} more issues` : '▴ Show fewer'}</button>` : ''}
         ${S.page && !recovered ? renderTimeline() : ''}
         ${emptyTriage ? `<div class="view-pad" role="status"><strong>No issues to triage in this snapshot.</strong>
-          ${count('new') ? ` ${count('new')} first seen in the last 48 hours are outside triage.` : ''}
+          ${count('new') ? ` ${count('new')} first seen in 48h, not Regressed, are outside triage.` : ''}
           ${count('Needs recheck') ? ` <button type="button" class="pill" data-filt="Needs recheck">${count('Needs recheck')} need recheck</button>` : ''}
           ${count('Verifying') ? ` <button type="button" class="pill" data-filt="Verifying">${count('Verifying')} await verification</button>` : ''}</div>` : ''}
         ${S.page && !emptyTriage && !hero && list.length === 0 ? `<div style="padding:12px 0;color:var(--sub)">No issues match · ${chips.length} filter${chips.length === 1 ? '' : 's'}</div>` : ''}

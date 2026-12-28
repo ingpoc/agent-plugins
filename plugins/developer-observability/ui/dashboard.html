@@ -119,9 +119,9 @@ button:focus-visible,input:focus-visible,[tabindex]:focus-visible{outline:2px so
 .error{color:var(--red);padding:1rem}
 .url-bar{padding:6px 16px 8px;border-top:1px solid var(--line);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :scope.inbox-aux{min-height:0}
-.do-body{display:grid;grid-template-columns:184px minmax(0,1fr);position:relative;flex:1;min-height:0}
-.do-body.with-rail,.do-body.det{grid-template-columns:184px minmax(0,1fr) minmax(300px,.72fr)}
-.do-nav{background:var(--panel);border-right:1px solid var(--line);padding:16px 12px;min-width:0}
+.do-body{display:grid;grid-template-columns:minmax(184px,calc(184px*var(--scale))) minmax(0,1fr);position:relative;flex:1;min-height:0}
+.do-body.with-rail,.do-body.det{grid-template-columns:minmax(184px,calc(184px*var(--scale))) minmax(0,1fr) minmax(300px,.72fr)}
+.do-nav{background:var(--panel);border-right:1px solid var(--line);padding:16px 12px;min-width:0;overflow:auto}
 .do-nav .nav-item{display:flex;align-items:baseline;gap:8px;font-size:1rem;padding:4px 8px;border-radius:6px;cursor:pointer;color:var(--ink);width:100%;text-align:left}
 .do-nav .nav-item[aria-current=true]{color:var(--blue);background:var(--blueBg);font-weight:600}
 .do-nav .nav-item .n{margin-left:auto;color:var(--sub);white-space:nowrap;flex-shrink:0;font-variant-numeric:tabular-nums;overflow-wrap:normal}
@@ -135,7 +135,7 @@ button:focus-visible,input:focus-visible,[tabindex]:focus-visible{outline:2px so
 .do-rail .rail-n{font-weight:650;min-width:1.5ch}
 .do-rail .rail-sec{margin-top:14px}
 .do-sm{display:none}
-@container (max-width:1279px){.do-body.with-rail{grid-template-columns:184px minmax(0,1fr)}.do-rail{display:none}.do-body.det{grid-template-columns:184px minmax(0,1fr)}.do-detail{position:absolute;top:0;right:0;bottom:0;width:min(440px,92%);z-index:2;box-shadow:-8px 0 24px rgba(0,0,0,.08)}}
+@container (max-width:1279px){.do-body.with-rail{grid-template-columns:minmax(184px,calc(184px*var(--scale))) minmax(0,1fr)}.do-rail{display:none}.do-body.det{grid-template-columns:minmax(184px,calc(184px*var(--scale))) minmax(0,1fr)}.do-detail{position:absolute;top:0;right:0;bottom:0;width:min(440px,92%);z-index:2;box-shadow:-8px 0 24px rgba(0,0,0,.08)}}
 @container (max-width:719px){.do-body,.do-body.with-rail,.do-body.det{grid-template-columns:minmax(0,1fr)}.do-nav{display:none}.do-sm{display:inline-flex}.do-detail{width:100%}}
 .hero-glance{display:flex;flex-wrap:wrap;gap:12px}
 .hero{flex:1 1 460px;min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 20px}
@@ -327,7 +327,7 @@ dialog.do-detail::backdrop{background:#0008}
     ${m.next_action&&m.next_action!==m.primary_action&&m.state!=="Resolved"?`<p class="hero-cause">${u(m.next_action)}</p>`:""}
     <div style="margin-top:14px"><button type="button" class="btn primary" data-open="${u(m.id)}">${u(m.state==="Resolved"?"View evidence":m.primary_action||m.next_action||"Open")} \u2192</button></div>
   </div>`}function _r(){if(!p.page||!p.shared.proj||p.shared.filt==="Resolved")return"";let m=p.page.coverage?.sources||[];if(m.some(k=>k.status==="collected"&&k.last_event_at))return"";let v=m.length?"No current project evidence. Run the affected flow to produce fresh evidence; older findings do not prove a current failure.":"No project sources reported. An empty Inbox is not a health check.";return`<div class="view-pad" data-coverage-notice>${u(v)}
-    <button type="button" class="pill" data-tab="coverage">Check sources \u2192</button></div>`}function yt(){let m=p.page?.counts||{new:{value:0,delta:0},regressions:{value:0,delta:0},needs_decision:{value:0,delta:0}};return`<div class="glance" data-glance>${[["new","New in 48h",m.new,"First seen in the last 48 hours, in any open state"],["regressed","Regressions",m.regressions,"Flagged as a later failure after a pass"],["Needs decision","Need a decision",m.needs_decision,"Parked or rejected issues that need a decision"]].map(([k,Z,F,le])=>{let ye=p.shared.filt===k;return`<button type="button" class="glance-item" data-filt="${u(k)}" aria-pressed="${ye}" title="${u(le)}">
+    <button type="button" class="pill" data-tab="coverage">Check sources \u2192</button></div>`}function yt(){let m=p.page?.counts||{new:{value:0,delta:0},regressions:{value:0,delta:0},needs_decision:{value:0,delta:0}};return`<div class="glance" data-glance>${[["new","New in 48h",m.new,"First seen in the last 48 hours, not flagged Regressed"],["regressed","Regressions",m.regressions,"Flagged as a later failure after a pass"],["Needs decision","Need a decision",m.needs_decision,"Parked or rejected issues that need a decision"]].map(([k,Z,F,le])=>{let ye=p.shared.filt===k;return`<button type="button" class="glance-item" data-filt="${u(k)}" aria-pressed="${ye}" title="${u(le)}">
       <span class="glance-n">${p.page?F.value:"\u2014"}</span><span>${u(Z)}</span>
     </button>`}).join("")}</div>`}function St(){let m=p.page?.timeline||[],v=m.reduce((Se,xe)=>Se+xe.count,0),k=m[6]?.count??0,Z=Math.max(1,...m.map(Se=>Se.count)),F=`<svg width="70" height="20" viewBox="0 0 70 20" aria-hidden style="display:block">${m.map((Se,xe)=>{let Ie=Math.max(2,Se.count/Z*18);return`<rect x="${xe*10+1}" y="${20-Ie}" width="7" height="${Ie}" rx="1" fill="var(--sub)"/>`}).join("")}</svg>`,le=p.timelineOpen,ye=p.shared.day;return`<div class="timeline">
     <button type="button" class="timeline-head" data-timeline-toggle aria-expanded="${le}">
@@ -364,14 +364,14 @@ dialog.do-detail::backdrop{background:#0008}
     <div role="status">${u(m?.summary||(p.drawer==="Error"?p.evidenceError:"Loading evidence\u2026"))}</div>
     ${m?.verification?`<p>${u(m.verification)}</p>`:""}
     ${m?.events?.length?`<details><summary>Timeline \xB7 ${m.events.length}</summary>${m.events.map(v=>`<div>${Te(v.at)} ${u(v.outcome)}</div>`).join("")}</details>`:m?"<p>No timestamped evidence was recorded.</p>":""}
-  </div>`}function Tt(){let m=p.shared,v=Ze(),k=pt(),Z=Pt(m),F=Z.slice(0,p.more),le=Math.max(0,Z.length-F.length),ye=m.sel&&p.page?v.find(re=>re.id===m.sel)||{id:m.sel,title:p.evidence?.title||"Issue",score:"\u2014",project:m.sel.split(":")[0],state:p.evidence?.state||"Unknown",band:"Unknown"}:null,Se=[["triage","Triage"],["all","All to review"],["new","New"],["regressed","Regressions"],["Needs decision","Needs decision"],["Needs recheck","Needs recheck"],["Verifying","Awaiting verification"],["Resolved","Recovered"]],xe={triage:"Active issues or ones that need a decision",all:"Every open issue, including recheck and verification",new:"First seen in the last 48 hours, in any open state",regressed:"Flagged as a later failure after a pass","Needs decision":"Parked or rejected issues that need a decision","Needs recheck":"Closed or unsupported issues that still need a recheck",Verifying:"Reported fixed and waiting for verification",Resolved:"Verified recoveries"},Ie=m.filt==="Resolved",_e=re=>!p.page||Ie!==(re==="Resolved")?"":v.filter(Be=>kl(Be,re)).length,Lt=["",...cr],tr=v.filter(re=>kl(re,Ie?"Resolved":"triage")),Or=p.page&&m.filt==="triage"&&!k&&!Z.length&&!m.q&&!m.since&&m.day==null&&!m.rail,je=[];m.filt!=="triage"&&je.push([Se.find(([re])=>re===m.filt)?.[1]||m.filt,"filt"]),m.proj&&je.push([m.proj,"proj"]),m.day!==null&&m.day!==void 0&&je.push([p.page?.timeline?.[m.day]?.day||String(m.day),"day"]),m.rail&&je.push([`${m.rail.kind}:${m.rail.value}`,"rail"]);let Nr=re=>re.bcl?.pr!=null?`PR #${re.bcl.pr}`:re.bcl?"Tracker follow-up":"Observed findings",zn=!ye&&Gt(Kt());return`<div class="do-body${ye?" det":zn?" with-rail":""}">
+  </div>`}function Tt(){let m=p.shared,v=Ze(),k=pt(),Z=Pt(m),F=Z.slice(0,p.more),le=Math.max(0,Z.length-F.length),ye=m.sel&&p.page?v.find(re=>re.id===m.sel)||{id:m.sel,title:p.evidence?.title||"Issue",score:"\u2014",project:m.sel.split(":")[0],state:p.evidence?.state||"Unknown",band:"Unknown"}:null,Se=[["triage","Triage"],["all","All to review"],["new","New"],["regressed","Regressions"],["Needs decision","Needs decision"],["Needs recheck","Needs recheck"],["Verifying","Awaiting verification"],["Resolved","Recovered"]],xe={triage:"Active issues or ones that need a decision",all:"Every open issue, including recheck and verification",new:"First seen in the last 48 hours, not flagged Regressed",regressed:"Flagged as a later failure after a pass","Needs decision":"Parked or rejected issues that need a decision","Needs recheck":"Closed or unsupported issues that still need a recheck",Verifying:"Reported fixed and waiting for verification",Resolved:"Verified recoveries"},Ie=m.filt==="Resolved",_e=re=>!p.page||Ie!==(re==="Resolved")?"":v.filter(Be=>kl(Be,re)).length,Lt=["",...cr],tr=v.filter(re=>kl(re,Ie?"Resolved":"triage")),Or=p.page&&m.filt==="triage"&&!k&&!Z.length&&!m.q&&!m.since&&m.day==null&&!m.rail,je=[];m.filt!=="triage"&&je.push([Se.find(([re])=>re===m.filt)?.[1]||m.filt,"filt"]),m.proj&&je.push([m.proj,"proj"]),m.day!==null&&m.day!==void 0&&je.push([p.page?.timeline?.[m.day]?.day||String(m.day),"day"]),m.rail&&je.push([`${m.rail.kind}:${m.rail.value}`,"rail"]);let Nr=re=>re.bcl?.pr!=null?`PR #${re.bcl.pr}`:re.bcl?"Tracker follow-up":"Observed findings",zn=!ye&&Gt(Kt());return`<div class="do-body${ye?" det":zn?" with-rail":""}">
     <nav class="do-nav" aria-label="Views">
       <div class="label">Views</div>
       ${Se.map(([re,Be])=>`<button type="button" class="nav-item" data-filt="${u(re)}" aria-current="${m.filt===re}" title="${u(xe[re]||Be)}">${u(Be)}<span class="n">${_e(re)}</span></button>`).join("")}
-      <p class="nav-hint">Triage counts active issues and ones that need a decision. New counts issues first seen in the last 48 hours in any open state, including recheck and verification.</p>
       <div style="height:14px"></div>
       <div class="label">Projects \xB7 ${Ie?"recovered":"triage"}</div>
       ${Lt.map(re=>`<button type="button" class="nav-item" data-proj="${u(re)}" aria-current="${(m.proj||"")===re}">${u(re||"All projects")}<span class="n">${p.page&&(!m.proj||re===m.proj)?re?tr.filter(Be=>Be.project===re).length:tr.length:""}</span></button>`).join("")}
+      <p class="nav-hint">Triage: active or needs a decision. New: first seen in 48h, not Regressed.</p>
     </nav>
     <div class="do-main">
       <div class="do-main-inner">
@@ -404,7 +404,7 @@ dialog.do-detail::backdrop{background:#0008}
         ${le>0||p.more>5?`<button type="button" class="more" data-more>${le?`\u25BE +${le} more issues`:"\u25B4 Show fewer"}</button>`:""}
         ${p.page&&!Ie?St():""}
         ${Or?`<div class="view-pad" role="status"><strong>No issues to triage in this snapshot.</strong>
-          ${_e("new")?` ${_e("new")} first seen in the last 48 hours are outside triage.`:""}
+          ${_e("new")?` ${_e("new")} first seen in 48h, not Regressed, are outside triage.`:""}
           ${_e("Needs recheck")?` <button type="button" class="pill" data-filt="Needs recheck">${_e("Needs recheck")} need recheck</button>`:""}
           ${_e("Verifying")?` <button type="button" class="pill" data-filt="Verifying">${_e("Verifying")} await verification</button>`:""}</div>`:""}
         ${p.page&&!Or&&!k&&Z.length===0?`<div style="padding:12px 0;color:var(--sub)">No issues match \xB7 ${je.length} filter${je.length===1?"":"s"}</div>`:""}
