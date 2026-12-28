@@ -107,15 +107,31 @@ class _Ws:
         self._sock.sendall(header + masked)
 
     def recv(self):
+        fragments = None
         while True:
-            opcode, payload = self._read_frame()
+            fin, opcode, payload = self._read_frame()
             if opcode == 0x8:
                 raise AssertionError("Chrome DevTools closed the socket")
             if opcode == 0x9:
                 self._send_pong(payload)
                 continue
+            if opcode == 0xA:
+                continue
             if opcode in {0x1, 0x2}:
-                return payload.decode()
+                if fragments is not None:
+                    raise AssertionError("Chrome DevTools sent a new data frame during an unfinished fragmented message")
+                if fin:
+                    return payload.decode()
+                fragments = bytearray(payload)
+            elif opcode == 0x0:
+                if fragments is None:
+                    raise AssertionError("Chrome DevTools sent an unexpected continuation")
+                fragments.extend(payload)
+                if fin:
+                    # UTF-8 code points may straddle frame boundaries.
+                    return fragments.decode()
+            else:
+                raise AssertionError(f"Chrome DevTools sent an unsupported opcode {opcode}")
 
     def close(self):
         try:
@@ -141,6 +157,7 @@ class _Ws:
 
     def _read_frame(self):
         header = self._read_exact(2)
+        fin = bool(header[0] & 0x80)
         opcode = header[0] & 0x0F
         masked = header[1] & 0x80
         n = header[1] & 0x7F
@@ -148,11 +165,102 @@ class _Ws:
             n = struct.unpack("!H", self._read_exact(2))[0]
         elif n == 127:
             n = struct.unpack("!Q", self._read_exact(8))[0]
+        if opcode & 0x8 and (not fin or n > 125):
+            raise AssertionError("Chrome DevTools sent an invalid control frame")
         mask = self._read_exact(4) if masked else b""
         payload = self._read_exact(n)
         if masked:
             payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
-        return opcode, payload
+        return fin, opcode, payload
+
+
+class _FrameSocket:
+    """In-memory server frames delivered in short reads; no browser or socket needed."""
+
+    def __init__(self, incoming):
+        self.incoming = incoming
+        self.sent = []
+
+    def recv(self, n):
+        n = min(n, 7)
+        chunk, self.incoming = self.incoming[:n], self.incoming[n:]
+        return chunk
+
+    def sendall(self, data):
+        self.sent.append(data)
+
+
+def _server_frame(opcode, payload, *, fin=True):
+    header = bytes([(0x80 if fin else 0) | opcode])
+    n = len(payload)
+    if n < 126:
+        header += bytes([n])
+    elif n < 65536:
+        header += b"\x7e" + struct.pack("!H", n)
+    else:
+        header += b"\x7f" + struct.pack("!Q", n)
+    return header + payload
+
+
+class WebSocketFrameTests(unittest.TestCase):
+    def _ws(self, frames):
+        ws = _Ws.__new__(_Ws)
+        ws._sock = _FrameSocket(b"".join(frames))
+        ws._buf = b""
+        return ws
+
+    def test_single_frame_with_extended_length(self):
+        message = {"id": 1, "result": {"value": "a" * 200}}
+        ws = self._ws([_server_frame(0x1, json.dumps(message).encode())])
+        self.assertEqual(json.loads(ws.recv()), message)
+
+    def test_fragmented_json_reassembles_utf8_and_handles_ping(self):
+        message = {"id": 1, "result": {"value": "café"}}
+        payload = json.dumps(message, ensure_ascii=False).encode()
+        split = payload.index("é".encode()) + 1  # split inside a UTF-8 code point
+        ws = self._ws([
+            _server_frame(0x1, payload[:split], fin=False),
+            _server_frame(0x9, b"ping"),
+            _server_frame(0x0, payload[split:split + 1], fin=False),
+            _server_frame(0xA, b"pong"),
+            _server_frame(0x0, payload[split + 1:]),
+        ])
+        self.assertEqual(json.loads(ws.recv()), message)
+        self.assertEqual(len(ws._sock.sent), 1)
+        pong = ws._sock.sent[0]
+        self.assertEqual(pong[:2], bytes([0x8A, 0x84]))
+        self.assertEqual(bytes(b ^ pong[2 + i % 4] for i, b in enumerate(pong[6:])), b"ping")
+
+    def test_fragmented_message_does_not_consume_next_message(self):
+        ws = self._ws([
+            _server_frame(0x1, b'{"id":', fin=False),
+            _server_frame(0x0, b"1}"),
+            _server_frame(0x1, b'{"id":2}'),
+        ])
+        self.assertEqual(json.loads(ws.recv()), {"id": 1})
+        self.assertEqual(json.loads(ws.recv()), {"id": 2})
+
+    def test_orphan_continuation_rejected(self):
+        ws = self._ws([_server_frame(0x0, b"bad"), _server_frame(0x1, b"{}")])
+        with self.assertRaisesRegex(AssertionError, "unexpected continuation"):
+            ws.recv()
+
+    def test_new_data_frame_mid_message_rejected(self):
+        ws = self._ws([
+            _server_frame(0x1, b"{", fin=False),
+            _server_frame(0x1, b"{}"),
+        ])
+        with self.assertRaisesRegex(AssertionError, "unfinished fragmented message"):
+            ws.recv()
+
+    def test_fragmented_control_frame_rejected(self):
+        ws = self._ws([
+            _server_frame(0x1, b"{", fin=False),
+            _server_frame(0x9, b"ping", fin=False),
+            _server_frame(0x0, b"}"),
+        ])
+        with self.assertRaisesRegex(AssertionError, "invalid control frame"):
+            ws.recv()
 
 
 class _Cdp:

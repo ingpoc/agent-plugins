@@ -50,7 +50,7 @@ Optional Browser Use CDP: start with `--browser-use` and load [`browser-use.md`]
 python3 skills/comet-control/scripts/durable_lease_controller.py closeout --workdir "$WORK"
 ```
 
-Once at terminal boundary. Require `verified_absent: true`. Failed command ≠ boundary.
+Require `verified_absent: true`. Normal failure ≠ boundary. `LEASE_CDP_TIMEOUT` / `LEASE_CLEANUP_REQUIRED`: outcome unknown; close the same lease, do not replay or renew. Expiry cleanup runs on the next visual lifecycle request.
 
 ## Recovery
 

@@ -523,8 +523,10 @@ async function invalidateLeasedConnectionState() {
   for (const record of records) {
     const tabId = Number(record.tabId);
     if (!Number.isInteger(tabId)) continue;
-    await sendContentScriptMessage(tabId, "invalidateConnectionState", []).catch(() => {});
-    await chrome.debugger.detach({ tabId }).catch(() => {});
+    if (!record.cdpCleanupRequired) {
+      await withTimeout(sendContentScriptMessage(tabId, "invalidateConnectionState", []), 1000, "invalidate connection").catch(() => {});
+    }
+    await detachDebuggerBounded(tabId);
     attachedTabs.delete(tabId);
     injectedTabs.delete(tabId);
     tabScriptingPoisoned.delete(tabId);
@@ -538,6 +540,7 @@ async function invalidateLeasedConnectionState() {
 async function restoreLeasedConnectionState() {
   await requireSessionStateReady();
   for (const record of Array.from(sessionLeases.values())) {
+    if (record.cdpCleanupRequired) continue;
     const targets = await readOwnedLeaseTargets(record);
     if (!ownedLeaseTargetsComplete(record, targets)) continue;
     const status = await ensureContentScript(record.tabId).catch(() => null);
@@ -733,6 +736,7 @@ function publicLease(record, extra = {}) {
     cursor_color: record.cursorColor,
     watchable: record.watchable !== false,
     busy: Boolean(record.busy),
+    ...(record.cdpCleanupRequired ? { cleanup_required: true } : {}),
     expires_at: record.lastSeen + record.ttlMs,
     display_id: layout.displayId,
     display_name: layout.displayName,
@@ -1163,6 +1167,7 @@ async function sessionPreflight(message) {
     const tokenOk = Boolean(message.leaseToken) && message.leaseToken === existing.leaseToken;
     const targets = await readOwnedLeaseTargets(existing);
     if (tokenOk) {
+      assertLeaseUsable(existing);
       if (ownedLeaseTargetsComplete(existing, targets)) {
         existing.agentLabel = String(message.agentLabel || existing.agentLabel).slice(0, 80);
         if (message.silent === true || message.watchable === false) existing.watchable = false;
@@ -1302,7 +1307,14 @@ function requireSessionLease(message) {
   if (!message.leaseToken || message.leaseToken !== record.leaseToken) {
     throw new Error(`Invalid browser lease token for ${sessionId}`);
   }
+  assertLeaseUsable(record);
   return record;
+}
+
+function assertLeaseUsable(record) {
+  if (record?.cdpCleanupRequired) {
+    throw codedError("LEASE_CLEANUP_REQUIRED", "A debugger command timed out with unknown outcome; close this lease before retrying");
+  }
 }
 
 function chromeTargetLookupProvesAbsent(error, kind) {
@@ -1314,7 +1326,10 @@ function chromeTargetLookupProvesAbsent(error, kind) {
 
 async function readExactCometTarget(kind, id) {
   try {
-    return kind === "tab" ? await chrome.tabs.get(id) : await chrome.windows.get(id);
+    return await withTimeout(
+      kind === "tab" ? chrome.tabs.get(id) : chrome.windows.get(id),
+      3000, `verify owned ${kind}`
+    );
   } catch (error) {
     if (chromeTargetLookupProvesAbsent(error, kind)) return null;
     throw codedError(
@@ -1459,13 +1474,17 @@ async function closeSession(sessionId, { reason = "closeout" } = {}) {
   }
   record.closing = true;
   let cursorsHidden = 0;
-  await dismissParityDialog(record.tabId, send).catch(() => {});
-  try {
-    await sendToContentScript(record.tabId, "hide", []);
-    await sendToContentScript(record.tabId, "clearIdentity", []);
-    cursorsHidden = 1;
-  } catch { /* closing the owned target remains authoritative cleanup */ }
-  await chrome.debugger.detach({ tabId: record.tabId }).catch(() => {});
+  // Never reinject or wait on the failing debugger to dismiss visual theater.
+  // Exact target removal below is authoritative even if cosmetic cleanup fails.
+  if (!record.cdpCleanupRequired) {
+    await dismissParityDialog(record.tabId, send).catch(() => {});
+    try {
+      await withTimeout(sendContentScriptMessage(record.tabId, "hide", []), 1000, "hide cursor");
+      await withTimeout(sendContentScriptMessage(record.tabId, "clearIdentity", []), 1000, "clear cursor");
+      cursorsHidden = 1;
+    } catch { /* closing the owned target remains authoritative cleanup */ }
+  }
+  await detachDebuggerBounded(record.tabId);
   attachedTabs.delete(record.tabId);
   injectedTabs.delete(record.tabId);
   tabConsoleCdp.delete(record.tabId);
@@ -1483,7 +1502,7 @@ async function closeSession(sessionId, { reason = "closeout" } = {}) {
   for (let attempt = 1; attempt <= 2 && !ownedLeaseTargetsAbsent(verified); attempt += 1) {
     if (verified.windowPresent) {
       try {
-        await chrome.windows.remove(record.windowId);
+        await withTimeout(chrome.windows.remove(record.windowId), 5000, "remove owned window");
       } catch (error) {
         removalErrors.push(`window:${String(error?.message || error)}`);
       }
@@ -1494,7 +1513,7 @@ async function closeSession(sessionId, { reason = "closeout" } = {}) {
     const afterWindowAttempt = await readOwnedLeaseTargetsForCleanup(record);
     if (afterWindowAttempt.tabPresent) {
       try {
-        await chrome.tabs.remove(record.tabId);
+        await withTimeout(chrome.tabs.remove(record.tabId), 5000, "remove owned tab");
       } catch (error) {
         removalErrors.push(`tab:${String(error?.message || error)}`);
       }
@@ -1601,7 +1620,7 @@ async function ensureAttached(tabId) {
     attachedTabs.add(tabId);
   } catch (error) {
     attachedTabs.delete(tabId);
-    if (attachedHere) await chrome.debugger.detach({ tabId }).catch(() => {});
+    if (attachedHere) await detachDebuggerBounded(tabId);
     const msg = String(error?.message || error);
     if (msg.includes("chrome-extension://")) {
       throw new Error(`Comet debugger for tab ${tabId} hit a foreign-extension URL/frame restriction: ${msg}`);
@@ -1631,9 +1650,37 @@ async function attachForClick(tabId) {
   }
 }
 
+// CDP may never settle (e.g. Input.dispatchMouseEvent mouseWheel on Comet).
+// A broker timeout does not cancel Chrome's promise. Leaving it awaited would
+// permanently own the session FIFO, blocking renewal, closeout and expiry reap.
+// Bound individual operations, not the entire action coroutine: only the exact
+// command may still settle late, and its target is quarantined until removal.
 async function send(tabId, method, params = {}) {
+  const record = leaseForTab(tabId);
+  assertLeaseUsable(record);
+  const state = Array.from(activeRunStates).find((run) => run.tabId === tabId);
+  if (state) assertRequestLive(state);
   await ensureAttached(tabId);
-  return chrome.debugger.sendCommand({ tabId }, method, params);
+  if (state) assertRequestLive(state);
+  const remaining = state?.deadlineAt ? state.deadlineAt - Date.now() - 1000 : 30000;
+  const maxMs = method.startsWith("Input.") ? 10000 : remaining;
+  if (remaining <= 0) throw codedError("REQUEST_EXPIRED", "No time remains for a debugger command");
+  const timeoutMs = Math.min(maxMs, remaining);
+  const timeout = codedError("LEASE_CDP_TIMEOUT", `${method} did not settle within ${timeoutMs}ms; outcome unknown, closeout required`);
+  try {
+    return await withTimeout(chrome.debugger.sendCommand({ tabId }, method, params), timeoutMs, method, timeout);
+  } catch (error) {
+    if (error !== timeout) throw error;
+    if (record) record.cdpCleanupRequired = true;
+    if (state) state.cancelled = true;
+    throw error;
+  }
+}
+
+async function detachDebuggerBounded(tabId, { bestEffort = true } = {}) {
+  const detached = withTimeout(chrome.debugger.detach({ tabId }), 2000, "debugger.detach");
+  if (bestEffort) await detached.catch(() => {});
+  else await detached;
 }
 
 async function evaluate(tabId, expression) {
@@ -1651,6 +1698,7 @@ async function evaluate(tabId, expression) {
     }
     return result.result?.value;
   } catch (cdpError) {
+    if (cdpError?.code === "LEASE_CDP_TIMEOUT" || cdpError?.code === "LEASE_CLEANUP_REQUIRED") throw cdpError;
     // CDP failed — try content script path (works when debugger can't attach
     // due to extension frames, but content script is still injected)
     try {
@@ -2000,7 +2048,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   if (changeInfo.status !== "complete") return;
   if (!tab?.url || !isControllableUrl(tab.url)) return;
   const lease = leaseForTab(tabId);
-  if (!lease || lease.busy) return;
+  if (!lease || lease.busy || lease.cdpCleanupRequired) return;
   try {
     // Identity refresh only when the script is already alive — never reinject here.
     if (await probeContentScript(tabId)) {
@@ -2367,10 +2415,10 @@ async function captureVisibleTabBounded(windowId, options, ms = VIEWPORT_CAPTURE
   }
 }
 
-function withTimeout(promise, ms, label) {
+function withTimeout(promise, ms, label, timeoutError = new Error(`${label} timed out after ${ms}ms`)) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(
-      () => reject(new Error(`${label} timed out after ${ms}ms`)), ms
+      () => reject(timeoutError), ms
     );
     Promise.resolve(promise).then(
       (value) => {
@@ -2411,7 +2459,7 @@ async function executeScriptOnTab(tabId, options, ms, label) {
   // same tab; a stuck debugger session makes even `() => true` hang (Dispatch
   // injectCanary). Detach before any scripting op.
   if (attachedTabs.has(tabId)) {
-    await chrome.debugger.detach({ tabId }).catch(() => {});
+    await detachDebuggerBounded(tabId, { bestEffort: false });
     attachedTabs.delete(tabId);
   }
   return enqueueTabScripting(tabId, async () => {
@@ -3193,11 +3241,7 @@ async function runBrowserAction(action, state) {
     // exceed Comet's 1 MB native-messaging limit.
     const params = { format, captureBeyondViewport: Boolean(action.full) };
     if (format === 'jpeg') params.quality = action.quality != null ? Number(action.quality) : 75;
-    const capture = await chrome.debugger.sendCommand(
-      { tabId: state.tabId },
-      "Page.captureScreenshot",
-      params
-    );
+    const capture = await send(state.tabId, "Page.captureScreenshot", params);
     return { type, format, base64: capture.data };
   }
 
@@ -3206,10 +3250,7 @@ async function runBrowserAction(action, state) {
     const { x0 = 0, y0 = 0, x1, y1 } = action;
     if (x1 == null || y1 == null) throw new Error("zoom requires x0, y0, x1, y1");
     const quality = action.quality != null ? Number(action.quality) : 85;
-    const capture = await chrome.debugger.sendCommand(
-      { tabId: state.tabId },
-      "Page.captureScreenshot",
-      {
+    const capture = await send(state.tabId, "Page.captureScreenshot", {
         format: 'jpeg',
         quality,
         clip: { x: Number(x0), y: Number(y0), width: Number(x1) - Number(x0), height: Number(y1) - Number(y0), scale: 1 },
@@ -3939,7 +3980,7 @@ function compactFailureAction(action, index) {
 }
 
 async function captureFailureRecord({ message, state, action, index, beforeUrl, startedAt, error }) {
-  const tab = await chrome.tabs.get(state.tabId).catch(() => null);
+  const tab = state.leaseRecord?.cdpCleanupRequired ? null : await chrome.tabs.get(state.tabId).catch(() => null);
   const consoleTail = (tabConsoleCdp.get(state.tabId) || []).slice(-10);
   const network = tabNetworkCdp.get(state.tabId);
   const networkTail = Array.isArray(network?.errors) ? network.errors.slice(-10) : [];
@@ -4393,7 +4434,7 @@ async function handleUnlockedHostMessage(message) {
     activeRunStates.delete(state);
     if (leaseRecord && sessionLeases.get(leaseRecord.sessionId) === leaseRecord) {
       leaseRecord.busy = false;
-      leaseRecord.lastSeen = Date.now();
+      if (!leaseRecord.cdpCleanupRequired) leaseRecord.lastSeen = Date.now();
       await persistSessionLeases();
     }
   }

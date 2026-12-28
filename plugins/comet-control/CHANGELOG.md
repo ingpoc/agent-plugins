@@ -2,6 +2,10 @@
 
 Built from commit history (`git log -- plugins/comet-control`). Dates are commit dates.
 
+## 0.1.28
+
+- Bound leased CDP commands and quarantine unknown-outcome timeouts so closeout and expiry reaping can progress; retain ownership until exact window/tab absence is proved.
+
 ## 0.1.27
 
 - Restore the 22 Markdown references removed by the 0.1.26 ablation, routed on demand by the slim skill; reconcile current safety and ownership contracts.

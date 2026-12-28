@@ -783,8 +783,8 @@ async function check(actions, expected) {
 
         # Ownership is verified by exact IDs. A tab moved out of its original
         # window remains owned and therefore makes the target incomplete.
-        self.assertIn('await chrome.tabs.get(id)', targets)
-        self.assertIn('await chrome.windows.get(id)', targets)
+        self.assertIn('chrome.tabs.get(id)', targets)
+        self.assertIn('chrome.windows.get(id)', targets)
         self.assertIn('chromeTargetLookupProvesAbsent(error, kind)', targets)
         self.assertIn('"LEASE_TARGET_READ_FAILED"', targets)
         self.assertIn('{ retryable: true }', targets)
@@ -797,16 +797,16 @@ async function check(actions, expected) {
         # after window removal so a moved tab cannot be abandoned.
         self.assertIn('const initialTargets = await readOwnedLeaseTargetsForCleanup(record);', closeout)
         self.assertIn('attempt <= 2', closeout)
-        self.assertIn('await chrome.windows.remove(record.windowId);', closeout)
+        self.assertIn('await withTimeout(chrome.windows.remove(record.windowId)', closeout)
         self.assertIn('const afterWindowAttempt = await readOwnedLeaseTargetsForCleanup(record);', closeout)
-        self.assertIn('await chrome.tabs.remove(record.tabId);', closeout)
+        self.assertIn('await withTimeout(chrome.tabs.remove(record.tabId)', closeout)
         self.assertLess(
-            closeout.index('await chrome.windows.remove(record.windowId);'),
+            closeout.index('await withTimeout(chrome.windows.remove(record.windowId)'),
             closeout.index('const afterWindowAttempt = await readOwnedLeaseTargetsForCleanup(record);'),
         )
         self.assertLess(
             closeout.index('const afterWindowAttempt = await readOwnedLeaseTargetsForCleanup(record);'),
-            closeout.index('await chrome.tabs.remove(record.tabId);'),
+            closeout.index('await withTimeout(chrome.tabs.remove(record.tabId)'),
         )
         self.assertIn('removalErrors.push(`window:', closeout)
         self.assertIn('removalErrors.push(`tab:', closeout)
@@ -1757,7 +1757,7 @@ function element(seq) {
         cursor = CURSOR_AGENT.read_text()
         worker = SERVICE_WORKER.read_text()
         assert_packaged_version(self)
-        self.assertEqual(json.loads(PLUGIN_JSON.read_text())["version"], "0.1.27")
+        self.assertEqual(json.loads(PLUGIN_JSON.read_text())["version"], "0.1.28")
 
         miss = worker.split("function isLocatorMissError(error) {", 1)[1].split(
             "function isContentScriptTimeoutError", 1
