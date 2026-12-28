@@ -413,9 +413,25 @@ def _wait_for_port(port):
 
 def locate(path, adopt=False, render_path=None):
     path = Path(path).resolve()
+    records = registry()
     if path.is_relative_to(STATE.resolve()):
-        for key, record in registry().items():
+        for key, record in records.items():
             if Path(record["live"]).resolve() == path: return key, record, path
+    if not adopt:
+        # An adopted in-repo snapshot path is already keyed in the registry.
+        # Re-running git rev-parse and remote -v on every CLI call was repeated
+        # subprocess work for a lookup the registry already answered.
+        for key, record in records.items():
+            home = record.get("home") if isinstance(record, dict) else None
+            snapshot = record.get("snapshot") if isinstance(record, dict) else None
+            live = record.get("live") if isinstance(record, dict) else None
+            if not (isinstance(home, str) and isinstance(snapshot, str) and isinstance(live, str)):
+                continue
+            try:
+                if (Path(home) / snapshot).resolve() == path:
+                    return key, record, Path(live).resolve()
+            except OSError:
+                continue
     doc = json.loads(path.read_text())
     repo = repo_id(path.parent); ident = list_id(doc, path)
     key = f"{repo}/{ident}"
@@ -843,7 +859,7 @@ def _active_snapshot_jobs(document):
             active.append(str(group.get("id", "unknown")))
     return active
 
-def snapshot(record, live, *, pending_only=False):
+def snapshot(record, live, *, pending_only=False, html=None, html_for=None):
     home = Path(record["home"])
     snapshot_path = home / record["snapshot"]; html_path = home / record["html"]
     _guard_output(snapshot_path, (("tracker", live),))
@@ -870,7 +886,12 @@ def snapshot(record, live, *, pending_only=False):
         doc = json.loads(captured)
         snapshot_path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            rendered = render.render(doc, snapshot_path.parent)
+            # The stage batch already rendered this tracker. Reuse that page when
+            # the live bytes are still the ones that produced it.
+            if isinstance(html, str) and html_for == captured:
+                rendered = html
+            else:
+                rendered = render.render(doc, snapshot_path.parent)
         except FileNotFoundError as error:
             missing = Path(error.filename or "")
             if not missing.is_absolute() or not missing.resolve().is_relative_to(snapshot_path.parent.resolve()):

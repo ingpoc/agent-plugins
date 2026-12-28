@@ -732,11 +732,28 @@ def _branch_name(value):
 def _utc_now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
+def _rendered_report(record, live):
+    if not isinstance(record, dict) or not all(record.get(key) for key in ("home", "snapshot", "html")):
+        return None, None
+    report, _base = live_state.report_paths(record, live)
+    captured = Path(live).read_bytes()
+    html = report.read_text(encoding="utf-8") if report.is_file() else None
+    return html, captured
+
+
+def _snapshot_after_write(record, live):
+    """Snapshot the live tracker, reusing the page the batch just rendered."""
+    html, captured = _rendered_report(record, live)
+    if html is None:
+        return live_state.snapshot(record, live)
+    return live_state.snapshot(record, live, html=html, html_for=captured)
+
+
 def _snapshot_after_job_write(record, live):
     """Retry only the snapshot. The batch already landed; never re-apply it here."""
     for attempt in range(5):
         try:
-            live_state.snapshot(record, live)
+            _snapshot_after_write(record, live)
             return
         except Exception as error:
             retryable = (isinstance(error, RuntimeError)
@@ -1829,6 +1846,65 @@ KNOWN_STAGES = frozenset((
 ))
 
 
+SUMMARY_LIMIT = 2048
+
+
+def agent_summary(data):
+    """Compact agent-facing tracker view. Stays under SUMMARY_LIMIT bytes."""
+    tracking = data.get("tracking") if isinstance(data.get("tracking"), dict) else {}
+    findings = [row for row in data.get("findings", []) if isinstance(row, dict) and isinstance(row.get("id"), str)]
+    recorded_stage = (tracking.get("workflow") or {}).get("stage") if isinstance(tracking.get("workflow"), dict) else None
+    plan = tracking.get("plan")
+    groups = lane_render.plan_groups_for_round(plan, lane_render.rollover_round(tracking))
+    current_stage = lane_render.current_workflow_stage(recorded_stage, groups)
+    fixed, threshold, report_met = workflow_definition.run_check("gate", data)
+    verified_fixed, verified_threshold, verified_met = manage_findings.check_gate_count.verified_gate_count(data)
+    _, rollover_threshold, rollover_met = manage_findings.check_gate_count.rollover_gate_count(data)
+    blocked = [row["id"] for row in findings if row.get("status") == "blocked"]
+    open_rows = [row for row in findings if row.get("status") not in manage_findings.CLOSED_STATUSES]
+    closed_rows = [row for row in findings if row.get("status") in manage_findings.CLOSED_STATUSES]
+    lanes = [[group.get("id"), group.get("status")]
+             for group in (plan.get("groups") if isinstance(plan, dict) else []) or []
+             if isinstance(group, dict)]
+    payload = {
+        "stage": current_stage,
+        "cycle": tracking.get("cycle", 1),
+        "round": lane_render.rollover_round(tracking),
+        "open": len(open_rows),
+        "blocked": blocked,
+        "gates": {
+            "report": [fixed, threshold, report_met],
+            "verified": [verified_fixed, verified_threshold, verified_met],
+            "rollover": [fixed, rollover_threshold, rollover_met],
+        },
+        "findings": [[row["id"], row.get("status")] for row in open_rows + closed_rows],
+        "lanes": lanes,
+    }
+
+    def encode(value):
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n"
+
+    text = encode(payload)
+    if len(text.encode("utf-8")) <= SUMMARY_LIMIT:
+        return text
+    payload["findings"] = [[row["id"], row.get("status")] for row in open_rows]
+    payload["omitted_closed"] = len(closed_rows)
+    text = encode(payload)
+    if len(text.encode("utf-8")) <= SUMMARY_LIMIT:
+        return text
+    kept = []
+    for row in open_rows:
+        kept.append([row["id"], row.get("status")])
+        payload["findings"] = kept
+        payload["omitted"] = len(open_rows) - len(kept)
+        if len(encode(payload).encode("utf-8")) > SUMMARY_LIMIT:
+            kept.pop()
+            payload["findings"] = kept
+            payload["omitted"] = len(open_rows) - len(kept)
+            break
+    return encode(payload)
+
+
 def _main():
     parser = argparse.ArgumentParser(
         epilog="bcl record FINDING-ID --outcome verified|wont-fix|blocked --note TEXT")
@@ -1856,6 +1932,7 @@ def _main():
     parser.add_argument("--open", action="store_true", help="status: show open issues and recorded costs without starting a viewer")
     parser.add_argument("--full", action="store_true", help="status: include the long lane message for every lane")
     parser.add_argument("--delta", action="store_true", help="status: print only finding and lane changes since the last delta")
+    parser.add_argument("--summary", action="store_true", help="status: print the compact agent summary under 2 KB")
     parser.add_argument("--before", type=Path, help="verify-shots: screenshot from before the fix")
     parser.add_argument("--after", type=Path, help="verify-shots: screenshot from after the fix")
     parser.add_argument("--shows", help="verify-shots: what the after screenshot shows; must match the finding done_when")
@@ -1882,10 +1959,10 @@ def _main():
         parser.error("unknown stage")
     if args.hook and args.stage != "sync":
         parser.error("--hook is only valid with sync")
-    if (args.open or args.full or args.delta) and args.stage != "status":
-        parser.error("--open, --full, and --delta are only valid with status")
-    if sum((args.open, args.full, args.delta)) > 1:
-        parser.error("status accepts only one of --open, --full, or --delta")
+    if (args.open or args.full or args.delta or args.summary) and args.stage != "status":
+        parser.error("--open, --full, --delta, and --summary are only valid with status")
+    if sum((args.open, args.full, args.delta, args.summary)) > 1:
+        parser.error("status accepts only one of --open, --full, --delta, or --summary")
     if (args.before or args.after or args.shows) and args.stage != "verify-shots":
         parser.error("--before, --after, and --shows are only valid with verify-shots")
     if args.install is not None and (args.stage != "verify" or not args.ids or args.shared or args.force or args.reason or args.dry_run):
@@ -1944,7 +2021,7 @@ def _main():
     resuming_hotfix = args.hotfix_resume or (args.stage == "rollover" and args.hotfix_id)
     if (record and record.get("home") and not record.get("rollover_pending")
             and args.stage not in ("closeout", "stop-viewer", "merged", "repair-merged", "snapshot", "release-check", "merge-check", "sync", "brief", "verify-shots")
-            and not (args.open or args.full or args.delta or drafting_introspect or resuming_hotfix)):
+            and not (args.open or args.full or args.delta or args.summary or drafting_introspect or resuming_hotfix)):
         _ensure_viewer(parser, key, record, live, plugin_version, args.stage)
     if args.stage == "adopt":
         if not record: parser.error("could not register tracker")
@@ -2023,7 +2100,7 @@ def _main():
         if result.returncode:
             sys.stderr.write(result.stderr or result.stdout)
             raise SystemExit(result.returncode)
-        live_state.snapshot(record, live)
+        _snapshot_after_write(record, live)
         return
     if args.stage in ("pause", "resume"):
         if args.stage == "pause":
@@ -2045,7 +2122,7 @@ def _main():
         except json.JSONDecodeError:
             payload = {}
         if payload.get("changed", True):
-            live_state.snapshot(record, live)
+            _snapshot_after_write(record, live)
         return
     if args.stage == "brief":
         if not args.ids:
@@ -2078,6 +2155,9 @@ def _main():
                          ensure_ascii=False))
         return
     if args.stage == "status":
+        if args.summary:
+            sys.stdout.write(agent_summary(data))
+            return
         if args.open:
             open_rows = [{key: row.get(key) for key in ("id", "status", "summary", "done_when")}
                          for row in data["findings"] if row["status"] not in manage_findings.CLOSED_STATUSES]
@@ -2165,7 +2245,7 @@ def _main():
         if result.returncode:
             sys.stderr.write(result.stderr or result.stdout)
             raise SystemExit(result.returncode)
-        live_state.snapshot(record, live)
+        _snapshot_after_write(record, live)
         saved = next(row for row in json.loads(live.read_text())["findings"] if row.get("id") == identifier)
         print(json.dumps({"id": saved["id"], "status": saved["status"], "verification": saved.get("verification")},
                          ensure_ascii=False))
@@ -2429,7 +2509,7 @@ def _main():
         operations = ([link] if link else []) + [operation]
         result = _manage_batch(live, report, base, operations, extra)
         if result.returncode: sys.stderr.write(result.stderr or result.stdout); raise SystemExit(result.returncode)
-        live_state.snapshot(record, live)
+        _snapshot_after_write(record, live)
         try: live_state.stop_viewer(key, record)
         except (OSError, RuntimeError, ValueError) as error: parser.error(str(error))
         if stacked["status"] != "complete":
@@ -2706,7 +2786,7 @@ def _main():
         bcl_events.stage_event(live.resolve(), stage, "start", state_dir=os.environ.get("BCL_STATE_DIR"), ids=args.ids)
         result = _manage_batch(live, report, base, operations, batch_extra)
         if result.returncode: sys.stderr.write(result.stderr or result.stdout); raise SystemExit(result.returncode)
-        live_state.snapshot(record, live)
+        _snapshot_after_write(record, live)
         bcl_events.stage_event(live.resolve(), stage, "finish", state_dir=os.environ.get("BCL_STATE_DIR"), ids=args.ids, outcome="completed")
         if rerun_op:
             print(f"Rerunning the check for {', '.join(rerun_op['ids'])}: {args.reason.strip()}")
@@ -2721,7 +2801,7 @@ def _main():
             if saved.returncode:
                 sys.stderr.write(saved.stderr or saved.stdout)
                 raise SystemExit(saved.returncode)
-            live_state.snapshot(record, live)
+            _snapshot_after_write(record, live)
             if code:
                 raise SystemExit(code if code > 0 else 128 - code)
             print("Shared checks passed once for this install")
@@ -2803,7 +2883,7 @@ def _main():
                     else:
                         recorded = True
                 if recorded:
-                    live_state.snapshot(record, live)
+                    _snapshot_after_write(record, live)
                 raise SystemExit(code if code > 0 else 128 - code)
             finished = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
             result = _manage_batch(live, report, base, [{
@@ -2821,7 +2901,7 @@ def _main():
                     bcl_events.trail_event(Path(live).resolve(), "fix_verified", group_id=verified_group.get("id"),
                                            finding_ids=verified_group.get("finding_ids", []),
                                            result=trail[-1].get("result"), state_dir=os.environ.get("BCL_STATE_DIR"))
-            live_state.snapshot(record, live)
+            _snapshot_after_write(record, live)
         elif args.then_command: subprocess.run(args.then_command, shell=True, check=True)
         elif command_args: subprocess.run(command_args, check=True)
         if args.progress:

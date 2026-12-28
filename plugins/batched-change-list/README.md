@@ -48,11 +48,11 @@ Evidence: JSON mutations validate the whole file and write atomically; a failed 
 
 ### Context efficiency
 
-Evidence: `get --include-evidence` keeps screenshot bytes out of the default read, `list` stays compact, and the tracker is queried by ID instead of re-reading the report. The skill page is the command router; thresholds stay in `workflow_definition.json`.
+Evidence: `bcl status --summary` is the agent view under 2 KB. `get --include-evidence` keeps screenshot bytes out of the default read, `list` stays compact, and the tracker is queried by ID instead of re-reading the report. The skill page is the command router; thresholds stay in `workflow_definition.json`.
 
 ### Speed
 
-Evidence: one `batch --render` call applies several tracker changes and renders once, instead of a mutation-plus-render per finding.
+Evidence: one `batch --render` call applies several tracker changes and renders once, instead of a mutation-plus-render per finding. The following snapshot reuses that page instead of rendering it again.
 
 ### Efficiency
 
