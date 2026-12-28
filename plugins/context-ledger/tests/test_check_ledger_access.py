@@ -143,6 +143,11 @@ class CheckLedgerAccessTests(unittest.TestCase):
             err,
         )
 
+    def test_remote_probe_does_not_import_ledger_runtime(self) -> None:
+        text = SCRIPT.read_text(encoding="utf-8")
+        self.assertNotIn("remote_bridge.py", text)
+        self.assertNotIn("context_ledger", text)
+
 
 if __name__ == "__main__":
     unittest.main()
