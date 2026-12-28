@@ -18,6 +18,11 @@ final class SamanthaMenuBarIslandPanel {
     nonisolated(unsafe) static var pointerLocation: () -> NSPoint = { NSEvent.mouseLocation }
 
     private var panel: IslandPanel?
+    private let orderFront: (IslandPanel) -> Void
+
+    init(orderFront: @escaping (IslandPanel) -> Void = { $0.orderFrontRegardless() }) {
+        self.orderFront = orderFront
+    }
     private weak var model: IslandModel?
     private var screenObserver: NSObjectProtocol?
     private var trackingWindows: [IslandTrackingPanel] = []
@@ -30,6 +35,11 @@ final class SamanthaMenuBarIslandPanel {
     private var wantsVisible = false
     private(set) var envHidden = false
     private var fullscreenStreak = 0
+    private var lastObservedVisible = false
+    private var loggedOrderRefusal = false
+    private var hasBeenVisible = false
+    private var startupOrderRefusals = 0
+    private var replacedStartupWindow = false
 
     // Settings (General), pushed by applySettings.
     private(set) var expandOnHover = false
@@ -110,11 +120,9 @@ final class SamanthaMenuBarIslandPanel {
         reposition(on: target)
         applyCaptureSharing()
         startEnvTimer()
+        // One owner of ordering and pointer tracking. A second order on this
+        // launch turn cannot demonstrate that AppKit had a chance to settle.
         evaluateEnvironment()
-        if !envHidden {
-            setPanelVisibility(true, reason: "allowed")
-            startPointerTracking()
-        }
     }
 
     // MARK: Key window (choice text field only)
@@ -172,14 +180,69 @@ final class SamanthaMenuBarIslandPanel {
     var isShown: Bool { wantsVisible }
     var actualVisible: Bool { panel?.isVisible ?? false }
     var actualFrame: NSRect? { panel?.frame }
+    func debugEvaluateEnvironment() { evaluateEnvironment(timerTick: true) }
 
-    private func setPanelVisibility(_ visible: Bool, reason: String) {
-        guard let panel else { return }
-        let changed = panel.isVisible != visible
-        if visible { panel.orderFrontRegardless() } else { panel.orderOut(nil) }
-        if changed { logLayout(trigger: visible ? "show" : "hide") }
-        if changed {
+    /// Compare actual visibility, not the requested order. In particular, an
+    /// orderFrontRegardless() call can return without putting a window onscreen.
+    @discardableResult
+    private func observePanelVisibility(reason: String) -> Bool {
+        let visible = panel?.isVisible ?? false
+        if visible {
+            hasBeenVisible = true
+            startupOrderRefusals = 0
+        }
+        if visible != lastObservedVisible {
+            lastObservedVisible = visible
+            logLayout(trigger: visible ? "show" : "hide")
             Self.gateLog.info("Island panel visible=\(visible, privacy: .public) reason=\(reason, privacy: .public)")
+            return true
+        }
+        return false
+    }
+
+    @discardableResult
+    private func setPanelVisibility(_ visible: Bool, reason: String) -> Bool {
+        guard let panel else { return !visible }
+        if visible { orderFront(panel) } else { panel.orderOut(nil) }
+        observePanelVisibility(reason: reason)
+        let actual = panel.isVisible
+        if actual != visible {
+            if !loggedOrderRefusal {
+                // One receipt per outstanding refusal; report what AppKit knows,
+                // without window titles, user content, or pretending success.
+                Self.gateLog.warning("Island order refused requested=\(visible, privacy: .public) actual=\(actual, privacy: .public) reason=\(reason, privacy: .public) window=\(panel.windowNumber, privacy: .public) appHidden=\(NSApp.isHidden, privacy: .public) policy=\(NSApp.activationPolicy().rawValue, privacy: .public) activeSpace=\(panel.isOnActiveSpace, privacy: .public) screens=\(NSScreen.screens.count, privacy: .public)")
+            }
+            loggedOrderRefusal = true
+        } else { loggedOrderRefusal = false }
+        return actual == visible
+    }
+
+    /// A newly made window which cannot be ordered on two separate environment
+    /// evaluations is unusable. The incident recovered only after a fresh
+    /// instance; retire just its never-visible panel once, not the service.
+    private func showAllowedPanel(on screen: NSScreen, timerTick: Bool) {
+        if setPanelVisibility(true, reason: "allowed") {
+            startPointerTracking()
+            return
+        }
+        stopPointerTracking()
+        guard !hasBeenVisible, !replacedStartupWindow, let model else { return }
+        if startupOrderRefusals == 0 {
+            startupOrderRefusals = 1
+            return
+        }
+        // A settings/gate callback may call show again on the same run-loop
+        // turn. Only the one-second environment timer can confirm persistence.
+        guard timerTick else { return }
+        replacedStartupWindow = true
+        panel?.orderOut(nil)
+        panel = makePanel(model: model)
+        Self.gateLog.warning("Island startup window replaced after two refused orders")
+        loggedOrderRefusal = false
+        reposition(on: screen, logCorrection: true)
+        applyCaptureSharing()
+        if setPanelVisibility(true, reason: "startup_window_replaced") {
+            startPointerTracking()
         }
     }
 
@@ -189,6 +252,7 @@ final class SamanthaMenuBarIslandPanel {
         model?.endKeyboard(close: false)
         if let m = keyMonitor { NSEvent.removeMonitor(m); keyMonitor = nil }
         wantsVisible = false
+        startupOrderRefusals = 0
         setPanelVisibility(false, reason: reason)
         stopPointerTracking()
         envTimer?.invalidate()
@@ -220,7 +284,7 @@ final class SamanthaMenuBarIslandPanel {
     private func startEnvTimer() {
         guard envTimer == nil else { return }
         let t = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.evaluateEnvironment() }
+            Task { @MainActor in self?.evaluateEnvironment(timerTick: true) }
         }
         RunLoop.main.add(t, forMode: .common)
         envTimer = t
@@ -228,14 +292,22 @@ final class SamanthaMenuBarIslandPanel {
 
     /// 1 s tick: hide in fullscreen spaces / Mission Control when those settings are on.
     /// Fullscreen needs two consecutive hits so a menubar redraw never blinks the island.
-    private func evaluateEnvironment() {
+    private func evaluateEnvironment(timerTick: Bool = false) {
         guard wantsVisible, let panel else { return }
         let screen = Self.menuBarScreen()
         let fs = hideInFullscreen && IslandEnvironment.fullscreenActive(on: screen)
         fullscreenStreak = fs ? fullscreenStreak + 1 : 0
         let mc = hideInMissionControl && IslandEnvironment.missionControlActive()
         let hidden = fullscreenStreak >= 2 || mc
-        if panel.isVisible && !hidden { reposition(on: screen, logCorrection: true) }
+        // An earlier order may settle asynchronously; reconcile the actual
+        // transition before the no-op gate so a newly visible panel gets tracking.
+        let visibilityChanged = observePanelVisibility(reason: "environment_readback")
+        if panel.isVisible && !hidden {
+            reposition(on: screen, logCorrection: true)
+            if visibilityChanged { startPointerTracking() }
+        } else if visibilityChanged {
+            stopPointerTracking()
+        }
         if hidden == envHidden && panel.isVisible == !hidden { return }
         if hidden != envHidden {
             SamanthaActivityLog.startup(phase: hidden ? "island_env_hidden" : "island_env_shown", status: "ok",
@@ -243,12 +315,12 @@ final class SamanthaMenuBarIslandPanel {
         }
         envHidden = hidden
         if hidden {
+            startupOrderRefusals = 0
             setPanelVisibility(false, reason: "env_hidden")
             stopPointerTracking()
         } else {
             reposition(on: screen, logCorrection: true)
-            setPanelVisibility(true, reason: "allowed")
-            startPointerTracking()
+            showAllowedPanel(on: screen, timerTick: timerTick)
         }
     }
 
