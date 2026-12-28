@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.70
+
+- Keep sidebar counts on one line, and explain that New counts issues first seen in the last 48 hours in any open state while Triage counts only active issues and ones that need a decision.
+
 ## 0.1.69
 
 - Separate triage from rechecks and verification. Show verified recoveries only in history and omit missing dates instead of showing the Unix epoch. Read dated, attributable tracker verification receipts without hiding failures.
