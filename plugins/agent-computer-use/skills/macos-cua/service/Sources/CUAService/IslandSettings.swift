@@ -44,7 +44,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 }
 
 enum AgentSource: String, CaseIterable, Codable {
-    case samantha, grokBot = "grok", cursor, codex, claude, agentRoster = "agent"
+    case samantha, grokBot = "grok", cursor, codex, claude, dot, agentRoster = "agent"
     var title: String {
         switch self {
         case .samantha: return "Samantha"
@@ -52,6 +52,7 @@ enum AgentSource: String, CaseIterable, Codable {
         case .cursor: return "Cursor"
         case .codex: return "Codex"
         case .claude: return "Claude"
+        case .dot: return "Dot"
         case .agentRoster: return "Agent Roster"
         }
     }
@@ -61,13 +62,14 @@ enum AgentSource: String, CaseIterable, Codable {
         if l.contains("samantha") { return .samantha }
         if l.contains("grok") || l == "comet" { return .grokBot }  // Grok Bot drives Comet
         if l.contains("cursor") { return .cursor }
+        if l == "dot" || l.contains("openai dot") { return .dot }
         if l.contains("codex") { return .codex }
         if l.contains("claude") { return .claude }
         if l == "agent" || l.contains("agent roster") { return .agentRoster }
         return nil
     }
-    /// Codex and Claude are observed read-only (thread state / hooks); they cannot take a decision back.
-    var canDecide: Bool { self != .codex && self != .claude }
+    /// Codex, Claude, and Dot are observed read-only; they cannot take a decision back.
+    var canDecide: Bool { self != .codex && self != .claude && self != .dot }
     var keyPrefix: String { "island.agent.\(rawValue)." }
     /// CLI / wire name (island-post --source).
     var cliName: String { self == .grokBot ? "grok-bot" : rawValue }
@@ -78,6 +80,7 @@ enum AgentSource: String, CaseIterable, Codable {
         case .cursor: return "Cursor"
         case .codex: return "Codex"
         case .claude: return "Claude"
+        case .dot: return "Dot"
         case .agentRoster: return ""
         }
     }
@@ -89,6 +92,7 @@ enum AgentSource: String, CaseIterable, Codable {
         case "cursor": return .cursor
         case "codex": return .codex
         case "claude": return .claude
+        case "dot", "openai-dot", "openai_dot": return .dot
         case "agent": return .agentRoster
         default: return nil
         }
@@ -319,7 +323,7 @@ enum IslandSettingsSchema {
               caption: "Drag files onto the island to hold them here."),
     ]
 
-    static let tableSources: [AgentSource] = [.samantha, .grokBot, .codex, .claude, .cursor]
+    static let tableSources: [AgentSource] = [.samantha, .grokBot, .codex, .claude, .dot, .cursor]
     static let alertOptions = [("info", "List only"), ("attention", "Needs you"), ("critical", "Needs you, done and errors")]
     static let sourceSettings: [SettingDef] = AgentSource.allCases.flatMap { s -> [SettingDef] in
         let p = s.keyPrefix
@@ -342,7 +346,7 @@ enum IslandSettingsSchema {
               caption: "No peeks or sounds. Screen sharing also hides titles."),
         .init(tab: .agents, section: nil, key: hideFromScreenCapture, label: "Hide island in screenshots and recordings", kind: .toggle, defaultValue: .bool(false)),
         .init(tab: .agents, section: nil, key: tokensExpanded, label: "Setup tokens", kind: .disclosure, defaultValue: .bool(false)),
-    ] + [AgentSource.codex, .claude, .cursor, .grokBot, .agentRoster].map { s in
+    ] + [AgentSource.codex, .claude, .dot, .cursor, .grokBot, .agentRoster].map { s in
         .init(tab: .agents, section: "Setup tokens", key: s.keyPrefix + "token", label: s.title, kind: .token, defaultValue: .none,
               visibleWhen: tokensExpanded)
     } + [
@@ -459,7 +463,8 @@ final class IslandSettingsStore: ObservableObject {
 
     func bool(_ key: String) -> Bool {
         if key == IslandSettingsSchema.openAtLogin { return loginItem.isOn }
-        if key == AgentSource.codex.keyPrefix + "canRaiseApprovals" || key == AgentSource.claude.keyPrefix + "canRaiseApprovals" { return false }
+        if key == AgentSource.codex.keyPrefix + "canRaiseApprovals" || key == AgentSource.claude.keyPrefix + "canRaiseApprovals"
+            || key == AgentSource.dot.keyPrefix + "canRaiseApprovals" { return false }
         if key == IslandSettingsSchema.hideInMissionControl { return true }
         if key == IslandSettingsSchema.agentPeeks, defaults.object(forKey: key) == nil { return true }
         if defaults.object(forKey: key) != nil { return defaults.bool(forKey: key) }

@@ -68,6 +68,54 @@ class IslandPostRosterTests(unittest.TestCase):
         self.assertEqual(requests[0]["id"], "claude-code:session")
         self.assertEqual(requests[0]["initiator"], "acu_exec.grokbot.cursor")
 
+    def test_dot_source_working_maps_to_running(self):
+        requests = []
+
+        class FakeSocketTransport:
+            def __init__(self, path):
+                pass
+
+            def call(self, method, path, body=None, **kwargs):
+                requests.append(body)
+                return 200, {"id": body["id"]}
+
+        argv = ["island-post", "--source", "dot", "--id", "dot-1",
+                "--kind", "working", "--title", "Dot run"]
+        with patch.object(sys, "argv", argv), \
+             patch.object(island_post, "socket_path", return_value="/tmp/island.sock"), \
+             patch.object(island_post, "valid_socket", return_value=True), \
+             patch.object(island_post, "SocketTransport", FakeSocketTransport), \
+             contextlib.redirect_stdout(StringIO()):
+            self.assertEqual(island_post.main(), 0)
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0]["source"], "dot")
+        self.assertEqual(requests[0]["kind"], "running")
+        self.assertEqual(requests[0]["id"], "dot-1")
+
+    def test_dot_source_start_done_error_clear(self):
+        requests = []
+
+        class FakeSocketTransport:
+            def __init__(self, path):
+                pass
+
+            def call(self, method, path, body=None, **kwargs):
+                requests.append(body)
+                return 200, {"id": body["id"]}
+
+        for kind in ("start", "done", "error", "clear"):
+            requests.clear()
+            argv = ["island-post", "--source", "dot", "--id", "dot-1",
+                    "--kind", kind, "--title", "Dot run"]
+            with patch.object(sys, "argv", argv), \
+                 patch.object(island_post, "socket_path", return_value="/tmp/island.sock"), \
+                 patch.object(island_post, "valid_socket", return_value=True), \
+                 patch.object(island_post, "SocketTransport", FakeSocketTransport), \
+                 contextlib.redirect_stdout(StringIO()):
+                self.assertEqual(island_post.main(), 0, kind)
+            self.assertEqual(requests[0]["source"], "dot")
+            self.assertEqual(requests[0]["kind"], "running" if kind == "start" else kind)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,6 +2,8 @@
 """island-post — post a status row, an approval, or a choice card to the Dynamic Island (CUAService hub).
 
   island-post --source grok-bot --kind running --title "Booking table" --app Comet
+  island-post --source dot --kind working --title "Dot run" --id dot-1
+  island-post --source dot --kind done --title "Dot run" --id dot-1
   island-post --source cursor --kind approval --id deploy-1 --title "Deploy to staging?" --wait 120
   island-post --source grok-bot --kind choice --id q1 --prompt "Which one?" \\
       --option "Looks great=great" --option "Needs work=needs_work" --allow-text --wait 300
@@ -36,8 +38,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-SOURCES = {"grok-bot": "grok", "grok": "grok", "cursor": "cursor", "codex": "codex", "samantha": "samantha", "agent": "agent", "claude": "claude"}
-KINDS = ("running", "needs_you", "done", "stopped", "error", "approval", "choice", "clear", "peek")
+SOURCES = {"grok-bot": "grok", "grok": "grok", "cursor": "cursor", "codex": "codex", "samantha": "samantha", "agent": "agent", "claude": "claude", "dot": "dot"}
+KINDS = ("running", "needs_you", "done", "stopped", "error", "approval", "choice", "clear", "peek", "start", "working")
 CONTROLS = ("stop", "retry")
 MAX_WAIT = 3600
 CHOICE_TTL = 900.0   # 15 min unless --ttl
@@ -242,6 +244,8 @@ def main() -> int:
     a = p.parse_args()
 
     kind = a.kind or ("choice" if (a.prompt or a.option) else "running")
+    if kind in ("start", "working"):
+        kind = "running"
     if len(a.option) > 6:
         print("island-post: at most 6 --option", file=sys.stderr)
         return 3

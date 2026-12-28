@@ -60,6 +60,24 @@ struct BrandMarkShape: Shape {
     func path(in rect: CGRect) -> Path { BrandMark.path(d, in: rect) }
 }
 
+/// Distinct Dot source mark: a filled disc with a ring, ink that flips for light and dark.
+/// Island chrome is always dark, so callers on the pill pass `ink: .white`.
+struct DotMark: View {
+    var size: CGFloat = 18
+    var ink: Color? = nil
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let color = ink ?? (scheme == .dark ? Color.white : Color.black)
+        ZStack {
+            Circle().stroke(color, lineWidth: max(1.2, size * 0.08))
+            Circle().fill(color).frame(width: size * 0.42, height: size * 0.42)
+        }
+        .frame(width: size, height: size)
+        .accessibilityLabel("Dot")
+    }
+}
+
 /// Wherever an app icon appears (onboarding headers, About): the real AppIcon artwork (the mark on
 /// its light tile). Falls back to the vector mark on a light tile if the icon isn't bundled.
 struct BrandTile: View {

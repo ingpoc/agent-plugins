@@ -94,6 +94,13 @@ final class IslandLayoutGateTests: XCTestCase {
         add("tray-card-worst") { $0.addToTray(Self.files(99, long: true)); $0.toggleCard() }
         // Agents + focus
         let rows = Self.rows(3)
+        add("agents-dot") { m in
+            m.idleActivity = "agents"
+            m.apply(IslandSnapshot(kind: "idle", agents: [
+                IslandAgent(id: "local:dot:working", name: "Dot", app: "Dot", title: "Dot", status: "running", elapsed_s: 42)
+            ]))
+            m.toggleCard()
+        }
         add("agents-card") { m in m.idleActivity = "agents"; m.apply(IslandSnapshot(kind: "idle", agents: rows)); m.toggleCard() }
         add("agents-card-worst") { m in m.idleActivity = "agents"; m.apply(IslandSnapshot(kind: "idle", agents: Self.rows(9, long: true))); m.toggleCard() }
         add("agents-stop-armed") { m in m.idleActivity = "agents"; m.apply(IslandSnapshot(kind: "idle", agents: rows)); m.toggleCard(); m.tapRowControl(rows[0]) }

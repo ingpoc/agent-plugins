@@ -53,6 +53,7 @@ final class IslandController {
     private var promptGateObserver: NSObjectProtocol?
     private var claudeDesktopWatcher: IslandClaudeDesktopWatcher?
     private var grokBotWatcher: IslandGrokBotWatcher?
+    private var dotWatcher: IslandDotWatcher?
     /// A2 HUD (media-key tap + CoreAudio), A4 calendar, A9 tray store — production only (`startsSystem`).
     private(set) lazy var hud = IslandHUDController(model: model)
     let calendar = IslandCalendarController()
@@ -455,6 +456,9 @@ final class IslandController {
         let claude = IslandClaudeDesktopWatcher { [weak self] snapshot in self?.hub.updateClaudeDesktop(snapshot) }
         claude.start()
         claudeDesktopWatcher = claude
+        let dot = IslandDotWatcher { [weak self] title in self?.hub.updateDotWorking(title) }
+        dot.start()
+        dotWatcher = dot
         // Warm every activity offscreen once so the first real open drops no frames.
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { MainActor.assumeIsolated { IslandPrewarm.run() } }
         hud.onOutputChanged = { [weak self] name, symbol in

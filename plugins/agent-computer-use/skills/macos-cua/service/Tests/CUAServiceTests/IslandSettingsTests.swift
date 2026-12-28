@@ -244,6 +244,9 @@ final class IslandSettingsTests: XCTestCase {
         XCTAssertEqual(AgentSource.match("Cursor Agent"), .cursor)
         XCTAssertNil(AgentSource.match("Terminal"))
         XCTAssertEqual(AgentSource.match("Comet"), .grokBot)
+        XCTAssertEqual(AgentSource.match("Dot"), .dot)
+        XCTAssertEqual(AgentSource.parse("dot"), .dot)
+        XCTAssertFalse(s.mayRaiseApproval(.dot), "Dot is observed read-only and cannot take a decision back")
         s.set("garbage", for: AgentSource.codex.keyPrefix + "cap")
         XCTAssertEqual(s.cap(.codex), .attention, "corrupt prefs fall back to the per-source default")
     }
