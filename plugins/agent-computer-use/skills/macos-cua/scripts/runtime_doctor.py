@@ -8,6 +8,9 @@ restarts anything; never calls the retired cua-driver.
 from __future__ import annotations
 
 import importlib.util
+import json
+import subprocess
+import sys
 from pathlib import Path
 
 _LEGACY = Path(__file__).resolve().parent / "legacy_operator_migration.py"
@@ -18,15 +21,61 @@ _spec.loader.exec_module(_legacy)
 retire_legacy_operator = _legacy.retire_legacy_operator
 
 
+def cuaservice_tcc_status():
+    """Read Accessibility and Screen Recording from CUAService `status --json`.
+
+    These grants belong to the service process. They do not depend on Finder,
+    or any other app, having an on-screen window.
+    """
+    service_dir = str(Path(__file__).resolve().parents[1] / "service")
+    if service_dir not in sys.path:
+        sys.path.insert(0, service_dir)
+    import cua_client  # noqa: WPS433
+
+    binary = Path(cua_client.SERVICE_BIN)
+    if not binary.is_file():
+        return {"error": f"CUAService binary missing: {binary}"}
+    try:
+        proc = subprocess.run(
+            [str(binary), "status", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"error": str(exc)}
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "status failed").strip()[:200]
+        return {"error": detail or "CUAService status failed"}
+    try:
+        payload = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return {"error": "CUAService status returned invalid JSON"}
+    perms = payload.get("permissions") if isinstance(payload, dict) else None
+    if not isinstance(perms, dict):
+        return {"error": "CUAService status omitted permissions"}
+    return {
+        "accessibility": perms.get("accessibility"),
+        "screen_recording": perms.get("screen_recording"),
+    }
+
+
 def _doctor_permissions():
-    pid, window_id, _, error = resolve_app("Finder", launch_if_missing=False)
-    probe = {} if error else (cua_snapshot(pid, window_id, 1) or {})
+    status = cuaservice_tcc_status() or {}
     perms = {
-        "accessibility": probe.get("ax_trusted"),
-        "screen_recording": probe.get("screen_capture"),
+        "accessibility": status.get("accessibility"),
+        "screen_recording": status.get("screen_recording"),
     }
     ok = all(value is True for value in perms.values())
-    return {"ok": ok, **perms, **({"error": error} if error else {})}
+    error = status.get("error")
+    result = {"ok": ok, **perms}
+    if error:
+        result["error"] = error
+    elif not ok:
+        missing = [name for name, value in perms.items() if value is not True]
+        result["error"] = "PERMISSION_MISSING:" + ",".join(missing)
+    return result
 
 
 def _doctor_legacy_operator():

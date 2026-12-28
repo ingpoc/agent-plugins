@@ -135,34 +135,42 @@ class SliderDragTests(unittest.TestCase):
 
 
 class DoctorTests(unittest.TestCase):
-    def _run(self, *, health=True, probe=None, app_error=None, retirement=None):
+    def _run(self, *, health=True, tcc=None, retirement=None):
         retirement = retirement or {
             "ok": True,
             "already_retired": True,
             "unloaded": False,
             "trashed": [],
         }
-        calls = []
+        tcc = {"accessibility": True, "screen_recording": True} if tcc is None else tcc
+        resolve_calls = []
 
         def resolve(name, **kwargs):
-            calls.append(kwargs)
-            return (1, 2, name, app_error)
+            resolve_calls.append((name, kwargs))
+            return (None, None, None, f"No on-screen window matches '{name}'")
 
         with mock.patch.object(macos_cua, "cuaservice_health", return_value={"ok": health}), \
+             mock.patch.object(macos_cua, "cuaservice_tcc_status", return_value=tcc), \
              mock.patch.object(macos_cua, "resolve_app", side_effect=resolve), \
-             mock.patch.object(macos_cua, "cua_snapshot", return_value=probe or {}), \
              mock.patch.object(DOCTOR_MOD, "retire_legacy_operator", return_value=retirement):
-            return macos_cua.doctor(), calls
+            return macos_cua.doctor(), resolve_calls
 
     def test_all_green(self):
-        report, calls = self._run(probe={"ax_trusted": True, "screen_capture": True})
+        report, calls = self._run()
         self.assertTrue(report["ok"], report)
-        self.assertEqual(calls, [{"launch_if_missing": False}])  # read-only: never launches
+        self.assertEqual(calls, [])  # permission preflight is target-independent
 
     def test_missing_or_none_permissions_fail(self):
-        for probe in ({}, {"ax_trusted": True, "screen_capture": None}, {"ax_trusted": None, "screen_capture": True}):
-            report, _ = self._run(probe=probe)
+        for tcc in (
+            {},
+            {"accessibility": True, "screen_recording": None},
+            {"accessibility": None, "screen_recording": True},
+            {"accessibility": False, "screen_recording": True},
+            {"accessibility": True, "screen_recording": False},
+        ):
+            report, _ = self._run(tcc=tcc)
             self.assertEqual(report["failed"], ["permissions"])
+            self.assertIn("PERMISSION_MISSING", report["checks"]["permissions"]["error"])
 
     def test_unhealthy_service_skips_probe(self):
         report, calls = self._run(health=False)
@@ -171,7 +179,6 @@ class DoctorTests(unittest.TestCase):
 
     def test_legacy_operator_retirement_is_informational(self):
         report, _ = self._run(
-            probe={"ax_trusted": True, "screen_capture": True},
             retirement={"ok": False, "reason": "move failed"},
         )
         self.assertTrue(report["ok"], report)
