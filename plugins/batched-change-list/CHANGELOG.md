@@ -1,3 +1,8 @@
+## 0.2.2
+
+- `bcl status --summary` prints a compact agent view under 2 KB. The HTML change-list page stays the developer viewer.
+- Stage snapshots reuse the page the batch just rendered, and an adopted in-repo tracker is located from the registry without repeating `git rev-parse` and `git remote`.
+
 ## 0.2.1
 
 - `bcl install-local` no longer recreates `~/.agents/skills/batched-change-list`. Plugins are the only source; the command prints a pointer to `plugins/batched-change-list/AGENTS.md`.

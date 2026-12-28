@@ -3,7 +3,7 @@ import importlib.util
 import contextlib
 import io
 from importlib.machinery import SourceFileLoader
-import errno, json, os, shlex, shutil, socket, subprocess, sys, tempfile, threading, time, unittest, urllib.request
+import errno, json, os, re, shlex, shutil, socket, subprocess, sys, tempfile, threading, time, unittest, urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import call, patch
@@ -1952,7 +1952,7 @@ elif args[:2] != ['pr', 'edit']:
         operations = self.root / 'change-plan.json'
         operations.write_text(json.dumps([{'action':'update-plan-group','id':'A',
                                            'patch':{'verify_summary':'Changed after activity commit'}}]))
-        def change_plan(record, live_path):
+        def change_plan(record, live_path, **_kwargs):
             result = subprocess.run([sys.executable, str(manager), 'batch', str(live_path), str(operations),
                                      '--render', str(self.page)], env=self.env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -2139,7 +2139,7 @@ elif args[:2] != ['pr', 'edit']:
         self.prepare_review(["ISSUE-01"])
         invoke('install','--ids','ISSUE-01')
         manager = PLUGIN / 'skills/batched-change-list/scripts/manage_findings.py'
-        def change_prerequisite_check(record, live_path):
+        def change_prerequisite_check(record, live_path, **_kwargs):
             def apply(operation):
                 ops = self.root / 'check-update.json'; ops.write_text(json.dumps([operation]))
                 result = subprocess.run([sys.executable, str(manager), 'batch', str(live_path), str(ops),
@@ -2534,6 +2534,117 @@ elif args[:2] != ['pr', 'edit']:
         second = json.loads(self.call_without_viewer("status", "--delta").stdout)
         self.assertEqual(second["changed"], [
             {"id": doc["findings"][0]["id"], "kind": "finding", "change": "status", "from": before, "to": "failing"}])
+
+    def _real_shaped_findings(self, count, *, closed=2):
+        findings = []
+        for index in range(count):
+            identifier = f"ISSUE-{index + 1:02d}"
+            status = "verified_fixed" if index < closed else ("blocked" if index == closed else "untested")
+            row = {
+                "id": identifier,
+                "title": f"The selected item {index + 1} does not open",
+                "source": "Agent reported",
+                "status": status,
+                "summary": f"Selecting item {index + 1} does not open its details.",
+                "impact": "Readers cannot review the selected item's information.",
+                "done_when": f"Selecting item {index + 1} opens its details in the installed view.",
+                "observed": "The previous pass left the details closed.",
+                "recommendation": "Restore the selection action and verify it on the installed build.",
+                "details": {"Expected": "Selecting the item opens its details.",
+                            "Verification steps": "Select the item and check its details open."},
+                "evidence": [],
+            }
+            if status == "verified_fixed":
+                row["verification"] = "The installed build displayed the corrected item."
+                row["verification_refs"] = ["Example live capture, build 1.2.3"]
+            findings.append(row)
+        return findings
+
+    def _write_live_tracker(self, document):
+        live = Path(json.loads((self.state / "registry.json").read_text())["example/project/123"]["live"])
+        payload = json.dumps(document)
+        live.write_text(payload)
+        self.data.write_text(payload)
+        return live
+
+    def test_status_summary_is_compact_agent_view_for_a_multi_item_batch(self):
+        document = json.loads(self.data.read_text())
+        document["findings"] = self._real_shaped_findings(24)
+        document.setdefault("tracking", {})["workflow"] = {"stage": "collect", "updated_at": "2026-12-28T00:00:00Z"}
+        self._write_live_tracker(document)
+        viewer = self.state / "viewers" / "example--project.json"
+        before = viewer.read_text() if viewer.exists() else None
+        result = subprocess.run(
+            [sys.executable, str(BCL), "--data", str(self.data), "status", "--summary"],
+            env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        encoded = result.stdout.encode("utf-8")
+        self.assertLessEqual(len(encoded), 2048, result.stdout)
+        self.assertNotIn("<html", result.stdout.lower())
+        self.assertEqual(payload["open"], 22)
+        self.assertEqual(payload["blocked"], ["ISSUE-03"])
+        ids = [row[0] for row in payload["findings"]]
+        self.assertIn("ISSUE-03", ids)
+        self.assertIn("ISSUE-24", ids)
+        self.assertEqual(payload["findings"][0], ["ISSUE-03", "blocked"])
+        html = self.page.read_text(encoding="utf-8")
+        self.assertIn("<html", html.lower())
+        self.assertGreater(self.page.stat().st_size, 2048)
+        after = viewer.read_text() if viewer.exists() else None
+        self.assertEqual(before, after)
+
+    def test_status_summary_stays_under_2kb_when_the_list_is_long(self):
+        document = json.loads(self.data.read_text())
+        document["findings"] = self._real_shaped_findings(90, closed=0)
+        self._write_live_tracker(document)
+        result = subprocess.run(
+            [sys.executable, str(BCL), "--data", str(self.data), "status", "--summary"],
+            env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLessEqual(len(result.stdout.encode("utf-8")), 2048, result.stdout)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["open"], 90)
+        self.assertTrue(payload["findings"])
+        self.assertIn("ISSUE-01", [row[0] for row in payload["findings"]])
+
+    def test_adopted_status_summary_reads_the_registry_without_git(self):
+        env = {**self.env, "PATH": str(self.bin)}
+        result = subprocess.run(
+            [sys.executable, str(BCL), "--data", str(self.data), "status", "--summary"],
+            env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["findings"][0][0], "ISSUE-01")
+        self.assertLessEqual(len(result.stdout.encode("utf-8")), 2048)
+
+    def test_pause_snapshot_keeps_live_tracker_and_html_in_sync(self):
+        document = json.loads(self.data.read_text())
+        document["findings"] = self._real_shaped_findings(8, closed=1)
+        self._write_live_tracker(document)
+        started = subprocess.run(
+            [sys.executable, str(BCL), "--data", str(self.data), "start"],
+            env=self.env, capture_output=True, text=True)
+        self.assertEqual(started.returncode, 0, started.stderr)
+        paused = subprocess.run(
+            [sys.executable, str(BCL), "--data", str(self.data), "pause", "--reason", "hold the multi-item batch"],
+            env=self.env, capture_output=True, text=True)
+        self.assertEqual(paused.returncode, 0, paused.stderr)
+        live = Path(json.loads((self.state / "registry.json").read_text())["example/project/123"]["live"])
+        self.assertEqual(self.data.read_bytes(), live.read_bytes())
+        saved = json.loads(self.data.read_text())
+        self.assertEqual(saved["tracking"]["workflow"]["paused"]["reason"], "hold the multi-item batch")
+        html = self.page.read_text(encoding="utf-8")
+        rendered = re.search(r'<script[^>]*id="findings-data"[^>]*>(.*?)</script>', html, re.S)
+        self.assertIsNotNone(rendered)
+        self.assertEqual({row["id"]: row["status"] for row in json.loads(rendered[1])},
+                         {row["id"]: row["status"] for row in saved["findings"]})
+        summary = subprocess.run(
+            [sys.executable, str(BCL), "--data", str(self.data), "status", "--summary"],
+            env=self.env, capture_output=True, text=True)
+        self.assertEqual(summary.returncode, 0, summary.stderr)
+        self.assertLessEqual(len(summary.stdout.encode("utf-8")), 2048)
+        self.assertEqual(json.loads(summary.stdout)["open"], 7)
 
     def test_rollover_sets_new_home_from_worktree(self):
         self.git(self.home, "worktree", "add", "-qb", "feature-124", str(self.root / "feature-124"))
