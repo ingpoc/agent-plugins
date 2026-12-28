@@ -26,6 +26,18 @@ STOP = frozenset(
 )
 TOKEN_RE = re.compile(r"[0-9a-z]+")
 
+# Small, explicit UK/US aliases on stemmed terms. Avoid general suffix rewriting
+# (e.g. treating unrelated -ise and -ize words as interchangeable).
+SPELLING = {
+    "favourite": "favorite",
+    "colour": "color", "colourful": "colorful", "colourless": "colorless",
+    "behaviour": "behavior", "behavioural": "behavioral",
+    "normalise": "normalize", "normalis": "normaliz",
+    "optimise": "optimize", "optimis": "optimiz",
+    "organise": "organize", "organis": "organiz", "organisation": "organization",
+    "recognise": "recognize", "recognis": "recogniz",
+}
+
 # Field weights: the decision line and its why carry the signal; summary text is support.
 W_DECISION = 2.0
 W_WHY = 1.5
@@ -33,7 +45,7 @@ W_OTHER = 1.0
 K1 = 1.2
 B = 0.6
 # Relevance floor: share of the query's IDF mass the record must match, and the minimum
-# number of distinct query terms (1 for a one- or two-term query, else 2).
+# number of distinct query terms (1 for a single term, else 2).
 MIN_COVERAGE = 0.40
 NOT_HELPED_FACTOR = 0.5  # an old decision's text score in a context where it did not help
 # An observation that can carry a usefulness vote: latest final, evidenced outcome of a task
@@ -63,7 +75,8 @@ def terms(text: str) -> list[str]:
     for tok in TOKEN_RE.findall(text.casefold()):
         if len(tok) < 2 or tok in STOP:
             continue
-        out.append(stem(tok))
+        term = stem(tok)
+        out.append(SPELLING.get(term, term))
     return out
 
 
@@ -165,7 +178,7 @@ class Corpus:
 
 
 def relevant(coverage: float, matched: int, n_terms: int) -> bool:
-    need = 1 if n_terms <= 2 else 2
+    need = 1 if n_terms == 1 else 2
     return matched >= need and coverage >= MIN_COVERAGE
 
 
