@@ -2,7 +2,7 @@
 
 ## 0.1.48
 
-- `ledger_loop.py find` with a non-UUID task id exits nonzero. A restored ledger whose directories are not `700` or files not `600` still refuses to open, and `doctor` plus MCP `find` name the owner-only mode instead of a bare `UNAVAILABLE`.
+- A restored ledger whose directories are not `700` or files not `600` still refuses to open. `doctor` names the path and required owner-only mode. MCP `find` returns a sanitized owner-only error and does not include ledger paths or raw database diagnostics.
 
 ## 0.1.47
 

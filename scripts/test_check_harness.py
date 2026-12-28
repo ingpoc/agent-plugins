@@ -341,6 +341,48 @@ class InventoryTests(unittest.TestCase):
             )
             self.assertNotIn("check ok", out.getvalue())
 
+    def test_failed_jobs_do_not_run_live_integration(self) -> None:
+        with self._tmp() as root:
+            marker = root / "live-ran"
+            suite = root / "plugins" / "demo" / "tests" / "integration_live.py"
+            suite.parent.mkdir(parents=True)
+            suite.write_text(
+                'INTEGRATION_REQUIRES = "macOS DemoService"\n'
+                "from pathlib import Path\n"
+                f"Path({str(marker)!r}).write_text('ran', encoding='utf-8')\n"
+                "import unittest\nclass L(unittest.TestCase):\n    def test_live(self):\n        pass\n",
+                encoding="utf-8",
+            )
+            plugins = [root / "plugins" / "demo"]
+            env = {k: v for k, v in os.environ.items() if k != check_inventory.INTEGRATION_ENV}
+            env[check_inventory.INTEGRATION_ENV] = "1"
+            out = io.StringIO()
+            with (
+                mock.patch.object(check, "ROOT", root),
+                mock.patch.object(check, "selected_plugins", return_value=(plugins, "test")),
+                mock.patch.object(check, "check_catalogs", return_value=[]),
+                mock.patch.object(check.release_agent_computer_use, "policy", return_value={}),
+                mock.patch.object(check, "plugin_dirs", return_value=plugins),
+                mock.patch.object(check, "validate_plugin", return_value=[]),
+                mock.patch.object(check, "check_host_dest", return_value=[]),
+                mock.patch.object(check, "check_triage_renders", return_value=[]),
+                mock.patch.object(check, "skill_shape_errors", return_value=[]),
+                mock.patch.object(check, "swift_jobs", return_value=[]),
+                mock.patch.object(check, "plugin_jobs", return_value=[]),
+                mock.patch.object(check, "collection_jobs", return_value=[]),
+                mock.patch.object(check, "run_jobs", return_value=1),
+                mock.patch.dict(os.environ, env, clear=True),
+                contextlib.redirect_stdout(out),
+            ):
+                self.assertEqual(check.main([]), 1)
+            self.assertFalse(marker.exists(), out.getvalue())
+            self.assertIn(
+                "integration: blocked plugins/demo/tests/integration_live.py, earlier check failed",
+                out.getvalue(),
+            )
+            self.assertNotIn("integration plugins/demo/tests/integration_live.py", out.getvalue())
+            self.assertNotIn("check ok", out.getvalue())
+
     def test_integration_suites_are_opt_in_and_reported(self) -> None:
         with self._tmp() as root:
             suite = root / "plugins" / "demo" / "tests" / "integration_live.py"

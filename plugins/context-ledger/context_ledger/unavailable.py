@@ -8,6 +8,10 @@ MESSAGE = (
     "Or add the macOS Keychain item service context-ledger.mcp account bearer_token. "
     "Fail open and continue the task."
 )
+PERMISSION_MESSAGE = (
+    "ledger files must be owner-only (directories 0700, files 0600). "
+    "Fail open and continue the task."
+)
 
 
 def unavailable_body() -> dict:
@@ -18,3 +22,11 @@ def unavailable_body() -> dict:
         "escalate": "no_local_reach",
         "message": MESSAGE,
     }
+
+
+def mcp_unavailable_body(message: str | None = None) -> dict:
+    """MCP never forwards store diagnostics; only a sanitized permission error."""
+    body = unavailable_body()
+    if message and "owner-only mode" in message:
+        return {**body, "message": PERMISSION_MESSAGE}
+    return body

@@ -63,6 +63,75 @@ def _boot(data: Path, command: str, extra: list[str] | None = None) -> subproces
     return _run([sys.executable, str(BOOT), "--data", str(data), command, *(extra or [])])
 
 
+def _mcp_find(data: Path, query: str = "sqlite ledger") -> dict[str, Any]:
+    """Call MCP find through the production serve entry point."""
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(ROOT)
+    env["PYTHONNOUSERSITE"] = "1"
+    proc = subprocess.Popen(
+        [sys.executable, str(BOOT), "--data", str(data), "serve"],
+        cwd=str(ROOT),
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert proc.stdin is not None and proc.stdout is not None
+
+    def send(message: dict[str, Any]) -> None:
+        proc.stdin.write(json.dumps(message) + "\n")
+        proc.stdin.flush()
+
+    try:
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "contract", "version": "0"},
+                },
+            }
+        )
+        init_line = proc.stdout.readline()
+        if not init_line:
+            err = proc.stderr.read() if proc.stderr else ""
+            raise AssertionError(f"MCP serve produced no initialize response: {err}")
+        send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "find", "arguments": {"query": query}},
+            }
+        )
+        line = proc.stdout.readline()
+        if not line:
+            err = proc.stderr.read() if proc.stderr else ""
+            raise AssertionError(f"MCP serve produced no find response: {err}")
+        payload = json.loads(line)
+        text = payload["result"]["content"][0]["text"]
+        body = json.loads(text)
+        body["_raw"] = text
+        return body
+    finally:
+        if proc.stdin:
+            proc.stdin.close()
+        if proc.stdout:
+            proc.stdout.close()
+        if proc.stderr:
+            proc.stderr.close()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
 def _body(**overrides):
     base = {
         "kind": "decision",
@@ -668,28 +737,57 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 2, proc.stderr)
         err = json.loads(proc.stderr)
         self.assertEqual(err["error"]["code"], "UNAVAILABLE")
-        self.assertIn("owner-only mode 0", err["error"].get("message", ""))
-        from context_ledger.server import _call
-        from context_ledger.store import Store
-
-        def _find(_args):
-            return Store(restored).find(
-                {"query": "sqlite ledger", "actor": "example-agent",
-                 "task_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"},
-                mcp=True,
-            )
-
-        mcp = _call(_find, {"query": "sqlite ledger"})
-        self.assertTrue(mcp.is_error)
-        payload = json.loads(mcp.content[0].text)
+        doctor_message = err["error"].get("message", "")
+        self.assertIn("owner-only mode 0", doctor_message)
+        self.assertIn(str(restored), doctor_message)
+        payload = _mcp_find(restored)
         self.assertEqual(payload["code"], "LEDGER_UNAVAILABLE")
-        self.assertIn("owner-only mode 0", payload.get("message", ""))
+        mcp_text = payload.get("_raw", "")
+        self.assertIn("owner-only", payload.get("message", ""))
+        self.assertIn("0700", payload.get("message", ""))
+        self.assertIn("0600", payload.get("message", ""))
+        self.assertNotIn(str(restored), mcp_text)
+        self.assertNotIn("binding.json", mcp_text)
+        self.assertNotIn("ledger.sqlite3", mcp_text)
         os.chmod(restored, 0o700)
         os.chmod(restored / "ledger", 0o700)
         os.chmod(restored / "binding.json", 0o600)
         os.chmod(restored / "ledger" / "ledger.sqlite3", 0o600)
         proc = _boot(restored, "doctor")
         self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_mcp_hides_paths_and_raw_database_errors(self) -> None:
+        import sqlite3
+
+        data = Path(self.tmp.name) / "sqlite-leak"
+        data.mkdir()
+        os.chmod(data, 0o700)
+        setup = _boot(data, "setup")
+        self.assertEqual(setup.returncode, 0, setup.stderr)
+        init = _boot(data, "init", ["--scope", "example-project", "--actor", "example-agent"])
+        self.assertEqual(init.returncode, 0, init.stderr)
+        db = data / "ledger" / "ledger.sqlite3"
+        db.unlink()
+        conn = sqlite3.connect(db)
+        conn.execute("CREATE TABLE v2_meta (oops TEXT)")
+        conn.commit()
+        conn.close()
+        os.chmod(db, 0o600)
+        proc = _boot(data, "doctor")
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        err = json.loads(proc.stderr)
+        doctor_message = err["error"].get("message", "")
+        self.assertEqual(err["error"]["code"], "UNAVAILABLE")
+        self.assertIn(str(db), doctor_message)
+        self.assertIn("no such column: key", doctor_message)
+        payload = _mcp_find(data)
+        self.assertEqual(payload["code"], "LEDGER_UNAVAILABLE")
+        mcp_text = payload.get("_raw", "")
+        self.assertNotIn(str(data), mcp_text)
+        self.assertNotIn(str(db), mcp_text)
+        self.assertNotIn("no such column", mcp_text)
+        self.assertNotIn("v2 tables could not be created", mcp_text)
+        self.assertNotIn("ledger.sqlite3", mcp_text)
 
     def test_record_append_replay(self) -> None:
         rec = self.store.record(
