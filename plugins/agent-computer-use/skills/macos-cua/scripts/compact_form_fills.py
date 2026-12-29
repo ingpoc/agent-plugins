@@ -190,7 +190,16 @@ def step_mutates_layout(step: dict[str, Any]) -> bool:
 
 
 def plan_must_be_sequential(steps: list) -> bool:
-    """execute_plan cannot re-resolve labels or toggle a checkbox by boolean."""
+    """execute_plan cannot re-resolve labels or toggle a checkbox by boolean.
+
+    Scroll runs the verified ladder in the MCP process, not the service plan.
+    """
+    if any(
+        isinstance(step, dict)
+        and "scroll" in (str(step.get("op") or "").lower(), str(step.get("action") or "").lower())
+        for step in steps
+    ):
+        return True
     if any(
         isinstance(step, dict) and str(step.get("action") or "").lower() == "set_checked"
         for step in steps

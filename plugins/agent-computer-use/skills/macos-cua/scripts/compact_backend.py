@@ -46,6 +46,20 @@ META_CLIENT_CAPS = "io.modelcontextprotocol/clientCapabilities"
 META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"
 INSTRUCTIONS = (SCRIPT_DIR / "compact_instructions.txt").read_text()
 NEW_DOCUMENT_SETTLE_S = 0.6
+_CLI_FACADE: Any = None
+
+
+def _cli_facade() -> Any:
+    """The macos-cua CLI facade, which owns the verified scroll ladder."""
+    global _CLI_FACADE
+    if _CLI_FACADE is None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("macos_cua_mcp_cli", SCRIPT_DIR / "macos-cua.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _CLI_FACADE = module
+    return _CLI_FACADE
 
 
 NO_WINDOW_HINT = "App has no open window: cua_act op=open with just app shows it (no path), then act."
@@ -440,6 +454,8 @@ class CUABackend:
                     )
             if payload.get("app_running") is False:
                 policy["fetch"] = None
+            if not ok and last.get("error_code") == "scroll_no_effect":
+                payload["error_code"] = "scroll_no_effect"
             return apply_screenshot_policy(payload, **policy)
 
         try:
@@ -537,10 +553,7 @@ class CUABackend:
                 kwargs["reveal"] = True
             return client.open_item(app, **kwargs)
         if op == "scroll":
-            kwargs = {"pages": int(step.get("pages") or 1)}
-            if step.get("element") is not None:
-                kwargs["element_index"] = int(step["element"])
-            return client.scroll(app, str(step.get("direction") or "down"), **kwargs)
+            return self._verified_scroll(client, app, step)
         if op == "drag":
             return client.drag(
                 app,
@@ -638,6 +651,41 @@ class CUABackend:
         if isinstance(result, dict) and result.get("app"):
             return {"ok": True, "method": "focus", "app": result.get("app")}
         return {"ok": False, "error": f"could not focus {app}"}
+
+    def _verified_scroll(self, client: Any, app: str, step: dict[str, Any]) -> dict[str, Any]:
+        """MCP scroll through the CLI's verified ladder (runtime_scroll.scroll).
+
+        Wheel, then AX page action, then Page key; each judged by the content
+        moving. Nothing moved -> ok False, error_code scroll_no_effect.
+        """
+        state = self._get_app_state(client, app, includeElements=True, disableDiff=True)
+        pid, wid = state.get("pid"), observed_window_id(state)
+        if pid is None or wid is None:
+            return {"ok": False, "error": "scroll needs the target pid and window",
+                    "error_code": "window_mismatch"}
+        elements = [e for e in state.get("elements") or [] if isinstance(e, dict)]
+        if step.get("element") is not None:
+            index = int(step["element"])
+        else:
+            # No element: measure from a scroll area / text area, else the window.
+            preferred = ("AXScrollArea", "AXTextArea", "AXList", "AXTable", "AXOutline", "AXWebArea")
+            pick = next((e for role in preferred for e in elements if e.get("role") == role), None)
+            pick = pick or next((e for e in elements if e.get("role") == "AXWindow"), None)
+            if pick is None or pick.get("element_index") is None:
+                return {"ok": False, "error": "scroll found no element to measure",
+                        "error_code": "scroll_no_effect"}
+            index = int(pick["element_index"])
+        result = _cli_facade().scroll(
+            int(pid), int(wid), str(step.get("direction") or "down"),
+            int(step.get("pages") or 1), by="page", element_index=index,
+            visible_set=True,
+        )
+        if result.get("ok") is True and result.get("moved") is not True:
+            # The ladder accepts an unmeasurable scroll; MCP must not report ok unmeasured.
+            result = {**result, "ok": False, "moved": result.get("moved"),
+                      "error": "scroll movement could not be measured",
+                      "error_code": "scroll_no_effect"}
+        return result
 
     def _get_app_state(self, client: Any, app: str, **kwargs: Any) -> dict[str, Any]:
         for attempt in range(3):

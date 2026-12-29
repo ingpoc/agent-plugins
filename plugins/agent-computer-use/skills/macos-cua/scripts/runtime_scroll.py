@@ -66,6 +66,7 @@ def scroll(
     x=None,
     y=None,
     delivery_mode="background",
+    visible_set=False,
 ):
     if x is not None or y is not None:
         return {"ok": False, "error": "CUAService scroll targets an element or the window; use --element N",
@@ -79,14 +80,19 @@ def scroll(
                     "error_code": snap.get("error_code") or "window_mismatch",
                     "window_id": window_id, "engine": "CUAService"}
     page = by == "page" and element_index is not None and snap is not None
-    before = _visible_marker(pid, window_id, element_index, snap) if page else None
+    before = (_visible_marker(pid, window_id, element_index, snap, direction, visible_set)
+                  if page else None)
     gestured = cua_scroll(
         pid, direction, amount, by=by, element_index=element_index, x=x, y=y,
         window_id=window_id,
     )
     if not page:
         return gestured
-    if gestured.get("ok") is False or gestured.get("error"):
+    horizontal = str(direction).lower() in ("left", "right")
+    wheel_ok = gestured.get("ok") is not False and not gestured.get("error")
+    # The wheel RPC has no horizontal axis on older services; left/right then
+    # start the ladder at the AX page action instead of stopping here.
+    if not wheel_ok and not (horizontal and "Invalid direction" in str(gestured.get("error"))):
         return gestured
     landing = gestured.get("cursor_landing")
     measurable = before is not None
@@ -97,7 +103,7 @@ def scroll(
             return None
         deadline = time.monotonic() + 0.6
         while True:
-            now = _visible_marker(pid, window_id, element_index, snap)
+            now = _visible_marker(pid, window_id, element_index, snap, direction, visible_set)
             if now is not None and now != before:
                 return True
             if time.monotonic() >= deadline:
@@ -112,7 +118,8 @@ def scroll(
 
     # The wheel RPC is accepted even when a text view ignores it, so each path
     # is judged by the visible range actually moving.
-    attempts.append({"path": "service_scroll", "ok": True, "moved": moved()})
+    attempts.append({"path": "service_scroll", "ok": wheel_ok, "error": gestured.get("error"),
+                     "moved": moved() if wheel_ok else False})
     if attempts[-1]["moved"]:
         return done(gestured, "service_scroll")
     ax = _page_scroll_ax(pid, window_id, element_index, direction, amount, observation=snap)
@@ -137,32 +144,55 @@ def scroll(
     return out
 
 
-def _visible_marker(pid, window_id, element_index, snap):
-    """Visible character range (or vertical scroll bar value) of the target, or None."""
+def _visible_marker(pid, window_id, element_index, snap, direction="down", visible_set=False):
+    """Visible character range (or scroll bar value) of the target, or None.
+
+    Left/right read the horizontal scroll bar; up/down read the visible
+    character range, else the vertical scroll bar.
+    """
     try:
         snap = {**snap, "window_id": snap.get("window_id") or window_id}
         resolved, error = _resolve_native_ax_element(pid, snap, element_index)
         if error:
-            return None
+            return _visible_elements_marker(pid, window_id) if visible_set else None
         element, services = resolved
-        raw = _ax_value(element, getattr(services, "kAXVisibleCharacterRangeAttribute",
-                                         "AXVisibleCharacterRange"), services)
-        if raw is not None:
-            ok, value = services.AXValueGetValue(raw, services.kAXValueCFRangeType, None)
-            if ok:
-                return ("range", int(value[0] if isinstance(value, tuple) else value.location))
+        horizontal = str(direction).lower() in ("left", "right")
+        if not horizontal:
+            raw = _ax_value(element, getattr(services, "kAXVisibleCharacterRangeAttribute",
+                                             "AXVisibleCharacterRange"), services)
+            if raw is not None:
+                ok, value = services.AXValueGetValue(raw, services.kAXValueCFRangeType, None)
+                if ok:
+                    return ("range", int(value[0] if isinstance(value, tuple) else value.location))
         current = element
         for _ in range(8):
-            bar = _ax_value(current, "AXVerticalScrollBar", services)
+            bar = _ax_value(current, "AXHorizontalScrollBar" if horizontal else "AXVerticalScrollBar", services)
             if bar is not None:
                 value = _ax_value(bar, "AXValue", services)
-                return None if value is None else ("bar", round(float(value), 4))
+                if value is not None:
+                    return ("bar", round(float(value), 4))
+                if not visible_set:
+                    return None
+                break
             current = _ax_value(current, "AXParent", services)
             if current is None:
                 break
     except Exception:
+        pass
+    return _visible_elements_marker(pid, window_id) if visible_set else None
+
+
+def _visible_elements_marker(pid, window_id):
+    """Frames of the window's elements, for targets with no range or scroll bar."""
+    fresh = cua_snapshot(pid, window_id, 200, retries=0)
+    if not isinstance(fresh, dict) or fresh.get("error"):
         return None
-    return None
+    frames = tuple(
+        (e.get("element_index"), e.get("role"), (e.get("frame") or {}).get("x"),
+         (e.get("frame") or {}).get("y"))
+        for e in fresh.get("elements") or []
+    )
+    return ("frames", frames) if frames else None
 
 
 def _log_scroll_path(result):
