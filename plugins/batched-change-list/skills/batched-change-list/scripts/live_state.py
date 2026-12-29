@@ -956,6 +956,29 @@ def snapshot(record, live, *, pending_only=False, html=None, html_for=None):
             if current != captured:
                 marker.write_text(hashlib.sha256(current).hexdigest() + "\n")
                 raise RuntimeError("live tracker changed during snapshot; retry")
+            if stripped_generation:
+                live_doc = json.loads(current)
+                live_findings = live_doc.get("findings") if isinstance(live_doc, dict) else None
+                if isinstance(live_findings, list):
+                    for row in live_findings:
+                        if isinstance(row, dict):
+                            row.pop("record_generation", None)
+                stripped_live = (json.dumps(live_doc, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+                if stripped_live != current:
+                    descriptor, temp_name = tempfile.mkstemp(prefix=f".{live.name}.", suffix=".tmp", dir=live.parent)
+                    try:
+                        with os.fdopen(descriptor, "wb") as temp:
+                            temp.write(stripped_live)
+                            temp.flush()
+                            os.fsync(temp.fileno())
+                        os.replace(temp_name, live)
+                    except Exception:
+                        Path(temp_name).unlink(missing_ok=True)
+                        raise
+                current = live.read_bytes()
+                if current != snapshot_path.read_bytes():
+                    marker.write_text(hashlib.sha256(current).hexdigest() + "\n")
+                    raise RuntimeError("live tracker changed during snapshot; retry")
             if pending_only:
                 marker.unlink(missing_ok=True)
                 if committed:

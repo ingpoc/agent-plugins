@@ -561,6 +561,31 @@ class RecordNoHeadTests(unittest.TestCase):
         if self.live.read_bytes() != self.data.read_bytes():
             self.assertTrue(self.live.with_suffix(".unsnapshotted").exists())
 
+    def test_pending_snapshot_strips_record_generation_from_live_and_repo(self):
+        recorded = self.bcl("record", "ISSUE-01", "--outcome", "blocked", "--note", "first")
+        self.assertEqual(recorded.returncode, 0, recorded.stderr)
+        batch = subprocess.run(
+            [sys.executable, str(MANAGE), "batch", str(self.live), "-",
+             "--render", str(self.page)],
+            input=json.dumps([{"action": "record-outcome", "id": "ISSUE-02",
+                               "outcome": "blocked", "note": "after record"}]),
+            env=self.env, capture_output=True, text=True,
+        )
+        self.assertEqual(batch.returncode, 0, batch.stderr)
+        self.assertIn("record_generation", self.finding(self.live, "ISSUE-02"))
+        snapshot = subprocess.run(
+            [sys.executable, str(BCL), "--data", str(self.live), "snapshot"],
+            env=self.env, capture_output=True, text=True,
+        )
+        self.assertEqual(snapshot.returncode, 0, snapshot.stderr)
+        self.assertNotIn("record_generation", self.finding(self.live, "ISSUE-02"))
+        self.assertNotIn("record_generation", self.finding(self.data, "ISSUE-02"))
+        self.assertEqual(self.finding(self.live, "ISSUE-02")["status"], "blocked")
+        self.assertEqual(self.live.read_bytes(), self.data.read_bytes())
+        self.assertFalse(self.live.with_suffix(".unsnapshotted").exists())
+        status = self.bcl("status", "--open")
+        self.assertEqual(status.returncode, 0, status.stderr)
+
     def test_changelog_keeps_prior_history(self):
         text = (PLUGIN / "CHANGELOG.md").read_text()
         self.assertTrue(text.startswith("## 0.2.3\n"))
