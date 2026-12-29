@@ -255,5 +255,24 @@ class McpNewlineGuardTests(unittest.TestCase):
                     self.assertEqual(client.writes, [("type_text", text)])
 
 
+    def test_plan_newline_refusal_names_one_based_failed_step(self):
+        class B(compact_mcp.CUABackend):
+            def __init__(self):
+                pass
+
+            def _rpc(self, fn, **kw):
+                raise AssertionError("newline refusal must not dispatch")
+
+        for steps, expected in (
+            ([{"text": "first"}, {"text": "a\nb"}], 2),
+            ([{"text": "a\nb"}], 1),
+            ([{"key": "cmd+n"}, {"text": "first"}, {"text": "a\nb"}], 3),
+        ):
+            with self.subTest(steps=steps):
+                out = B().act("TextEdit", {"steps": steps, "expect": "first"})
+                self.assertEqual(out.get("error_type"), "newline_may_submit", out)
+                self.assertIs(out.get("dispatched"), False, out)
+                self.assertEqual(out["failure"]["failed_step"], expected, out)
+
 if __name__ == "__main__":
     unittest.main()

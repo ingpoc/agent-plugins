@@ -5,6 +5,7 @@
 - MCP `act` typing refuses newlines with `newline_may_submit` (matching the CLI) unless `allow_newline: true` is set; `set_value` still writes multiline content.
 - Multi-step MCP plans pause with `error_type: user_takeover` (`completed_steps`, `stopped_step`, `resume_from`, `hint`) when user input occurs between steps or during a `wait` step (a wait no longer moves the takeover baseline); sequential MCP plans check for user input right before the next step's action instead of right after the previous step, so input between steps is no longer missed; `act` `resume_from` continues without replaying completed steps.
 - MCP `act` accepts opt-in `expect: {visual_change: true, region?}` to verify AX-silent changes via before/after window image diff (`changed_ratio`, `bbox`, `no_visual_change`), cleaning up temporary captures by default.
+- Resuming a plan that starts with `cmd+n`/`cmd+t` no longer reopens the document: `resume_from`, `completed_steps`, `stopped_step` and `failed_step` use the caller's original step numbering across the new-document split; the MCP newline refusal reports `failure.failed_step` 1-based like other failures.
 
 ## 0.2.173
 

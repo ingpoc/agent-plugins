@@ -240,5 +240,69 @@ class Gaps1To5IntegrationTests(unittest.TestCase):
         self.assertFalse(before_png.exists())
 
 
+
+class SplitPlanResumeNumberingTests(unittest.TestCase):
+    """cmd+n plans are split; resume_from and step numbers stay in the caller's numbering."""
+
+    class Recorder:
+        def __init__(self, pause_at=None, fail_at=None):
+            self.events = []
+            self.pause_at = pause_at
+            self.fail_at = fail_at
+
+        def get_app_state(self, *a, **kw):
+            return {"text": "[0] AXWindow Doc", "window_id": 12 + self.events.count("cmd+n")}
+
+        def execute_plan(self, app, steps, window_id=None, resume_from=0):
+            results = []
+            out = dict(before={"text": "Doc"}, after={"text": "Doc"}, results=results, ok=True)
+            for i, s in enumerate(steps[resume_from:], resume_from):
+                if self.pause_at is not None and i == self.pause_at:
+                    self.pause_at = None
+                    out.update(ok=False, error_type="user_takeover", completed_steps=i,
+                               stopped_step=i, resume_from=i, dispatched=True)
+                    break
+                if self.fail_at is not None and i == self.fail_at:
+                    results.append(dict(ok=False, method=s["method"], dispatched=False,
+                                        error="Label not found: Nothing", error_type="target_missing"))
+                    out.update(ok=False)
+                    break
+                self.events.append(s["params"].get("key") or s["params"].get("text"))
+                results.append(dict(ok=True, method=s["method"], dispatched=True))
+            return out
+
+    def backend(self, recorder):
+        rec = recorder
+
+        class B(compact_mcp.CUABackend):
+            def __init__(self):
+                self.r = rec
+
+            def _rpc(self, fn, **kw):
+                return fn(self.r)
+
+        return B()
+
+    def test_resume_after_cmd_n_split_does_not_reopen_document(self):
+        b = self.backend(self.Recorder(pause_at=1))
+        args = dict(steps=[{"key": "cmd+n"}, {"text": "first"}, {"text": "second"}], allow_unverified=True)
+        with mock.patch("compact_backend.time.sleep", lambda s: None):
+            paused = b.act("TextEdit", args)
+            self.assertEqual(paused.get("error_type"), "user_takeover", paused)
+            self.assertEqual(b.r.events, ["cmd+n", "first"])
+            self.assertEqual(paused.get("resume_from"), 2, paused)
+            self.assertEqual(paused.get("completed_steps"), 2, paused)
+            self.assertIn("resume_from=2", paused.get("hint", ""), paused)
+            b.act("TextEdit", dict(args, resume_from=paused["resume_from"]))
+        self.assertEqual(b.r.events, ["cmd+n", "first", "second"])
+
+    def test_partial_failure_after_cmd_n_split_reports_original_failed_step(self):
+        b = self.backend(self.Recorder(fail_at=1))
+        args = dict(steps=[{"key": "cmd+n"}, {"text": "first"}, {"label": "Nothing"}], allow_unverified=True)
+        with mock.patch("compact_backend.time.sleep", lambda s: None):
+            out = b.act("TextEdit", args)
+        self.assertEqual(b.r.events, ["cmd+n", "first"])
+        self.assertEqual(out.get("failed_step"), 3, out)
+
 if __name__ == "__main__":
     unittest.main()

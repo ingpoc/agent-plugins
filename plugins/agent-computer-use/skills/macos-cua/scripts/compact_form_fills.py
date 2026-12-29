@@ -356,7 +356,7 @@ def plan_newline_refusal(steps: list) -> dict[str, Any] | None:
                     "dispatched": False,
                     "completion": "unverified",
                     "error_type": refused["error_code"],
-                    "failure": {"completed_steps": 0, "failed_step": index},
+                    "failure": {"completed_steps": 0, "failed_step": index + 1},  # 1-based, as elsewhere
                 }
     return None
 
