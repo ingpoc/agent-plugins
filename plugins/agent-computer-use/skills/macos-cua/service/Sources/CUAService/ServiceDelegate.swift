@@ -80,6 +80,7 @@ final class ServiceDelegate: NSObject, NSApplicationDelegate {
         let settleEngine = SettleEngine(logger: logger)
         let inputActions = InputActions(logger: logger)
         inputActions.axTree = axTree
+        inputActions.cursorOverlay = cursorOverlay
 
         router = MethodRouter(
             appResolver: appResolver,

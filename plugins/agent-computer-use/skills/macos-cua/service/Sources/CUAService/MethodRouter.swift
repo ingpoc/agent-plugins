@@ -938,7 +938,6 @@ final class MethodRouter: @unchecked Sendable {
         )
 
         let clickCount = max(1, min(req.paramInt("click_count") ?? 1, 3))
-        cursorOverlay.pressPulse(count: clickCount)
         let pressResult: [String: Any]
         if let target, clickCount == 1 {
             pressResult = inputActions.performPress(
@@ -1079,8 +1078,6 @@ final class MethodRouter: @unchecked Sendable {
             )
         }
         try await syncCursorToFocusedInput(resolved: resolved, snapshot: snapshot)
-        cursorOverlay.typingIndicator(active: true)
-        defer { cursorOverlay.typingIndicator(active: false) }
         return inputActions.typeText(
             resolved: resolved, text: text, afterNewDocument: afterNew, target: target
         )
@@ -1114,7 +1111,6 @@ final class MethodRouter: @unchecked Sendable {
             try await syncCursorToWindow(resolved: resolved, snapshot: snapshot)
         }
         let pages: Int = req.paramInt("pages") ?? 1
-        cursorOverlay.scrollNudge(direction: direction)
         return inputActions.scroll(
             resolved: resolved,
             element: element,
@@ -1236,8 +1232,6 @@ final class MethodRouter: @unchecked Sendable {
             windowID: resolved.windowID,
             axBounds: bounds
         )
-        cursorOverlay.setDragging(true)
-        defer { cursorOverlay.setDragging(false) }
         let result = inputActions.drag(
             resolved: resolved,
             fromX: fromX, fromY: fromY,

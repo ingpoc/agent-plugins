@@ -1,4 +1,5 @@
 import AppKit
+import Logging
 import XCTest
 @testable import CUAService
 
@@ -65,10 +66,6 @@ final class CursorOverlayVisibilityTests: XCTestCase {
             body.contains("cursorOverlay.hide"),
             "handleExecutePlan must leave the agent cursor visible"
         )
-        XCTAssertTrue(router.contains("cursorOverlay.pressPulse(count: clickCount)"))
-        XCTAssertTrue(router.contains("cursorOverlay.typingIndicator(active: true)"))
-        XCTAssertTrue(router.contains("cursorOverlay.scrollNudge(direction: direction)"))
-        XCTAssertTrue(router.contains("cursorOverlay.setDragging(true)"))
     }
 
     func testClickPressAndTypingRecordOverlayFeedback() throws {
@@ -89,6 +86,94 @@ final class CursorOverlayVisibilityTests: XCTestCase {
         )
         overlay.typingIndicator(active: false)
         overlay.hide(reason: "explicit")
+    }
+
+    func testSetValueAndTypeTextRecordTypingOnSharedInputPath() throws {
+        let overlay = try makeOverlay()
+        let actions = InputActions(logger: Logger(label: "InputActionsFeedbackTests"))
+        actions.cursorOverlay = overlay
+        let resolved = Self.fixtureApp()
+        let element = Self.fixtureElement()
+
+        _ = actions.setValue(resolved: resolved, element: element, value: "hello")
+        var events = overlay.status(includeEvents: true)["events"] as? [[String: Any]] ?? []
+        XCTAssertTrue(
+            events.contains {
+                ($0["event"] as? String) == "typing_indicator"
+                    && ($0["active"] as? Bool) == true
+            },
+            "AX set-value must show typing feedback: \(events)"
+        )
+
+        overlay.hide(reason: "explicit")
+        let overlay2 = try makeOverlay()
+        actions.cursorOverlay = overlay2
+        _ = actions.typeText(resolved: resolved, text: "hello")
+        events = overlay2.status(includeEvents: true)["events"] as? [[String: Any]] ?? []
+        XCTAssertTrue(
+            events.contains {
+                ($0["event"] as? String) == "typing_indicator"
+                    && ($0["active"] as? Bool) == true
+            },
+            "type_text keystrokes and AX insert must show typing feedback: \(events)"
+        )
+        overlay2.hide(reason: "explicit")
+    }
+
+    func testClickScrollAndDragRecordFeedbackOnSharedInputPath() throws {
+        let overlay = try makeOverlay()
+        let actions = InputActions(logger: Logger(label: "InputActionsFeedbackTests"))
+        actions.cursorOverlay = overlay
+        let resolved = Self.fixtureApp()
+        let element = Self.fixtureElement()
+        let snapshot = AXSnapshot(
+            elements: [element], markdown: "", windowFrame: CGRect(x: 0, y: 0, width: 100, height: 100),
+            timestamp: 0
+        )
+
+        _ = actions.performPress(resolved, element: element, snapshot: snapshot)
+        _ = actions.coordinateClick(resolved: resolved, point: CGPoint(x: 10, y: 10), clickCount: 1)
+        _ = actions.scroll(
+            resolved: resolved, element: element, direction: "down", pages: 1,
+            windowFrame: snapshot.windowFrame
+        )
+        _ = actions.drag(resolved: resolved, fromX: 10, fromY: 10, toX: 40, toY: 40)
+
+        let events = overlay.status(includeEvents: true)["events"] as? [[String: Any]] ?? []
+        XCTAssertTrue(
+            events.contains { ($0["event"] as? String) == "press_pulse" },
+            "AX press and HID click must pulse: \(events)"
+        )
+        XCTAssertGreaterThanOrEqual(
+            events.filter { ($0["event"] as? String) == "press_pulse" }.count, 2,
+            "both AX press and HID click paths must pulse: \(events)"
+        )
+        XCTAssertTrue(
+            events.contains { ($0["event"] as? String) == "scroll_nudge" },
+            "scroll must nudge the cursor: \(events)"
+        )
+        XCTAssertTrue(
+            events.contains {
+                ($0["event"] as? String) == "dragging" && ($0["active"] as? Bool) == true
+            },
+            "drag must hold the pressed state: \(events)"
+        )
+        overlay.hide(reason: "explicit")
+    }
+
+    private static func fixtureApp() -> ResolvedApp {
+        ResolvedApp(
+            pid: 0, bundleID: nil, name: "Fixture", windowID: 0, windowTitle: nil,
+            axApp: AXUIElementCreateSystemWide()
+        )
+    }
+
+    private static func fixtureElement() -> AXElement {
+        AXElement(
+            index: 0, role: "AXTextField", label: "Field", value: nil,
+            frame: CGRect(x: 10, y: 10, width: 80, height: 20),
+            actions: [], children: [], parentIndex: nil, depth: 1
+        )
     }
 
     private static func methodRouterURL() -> URL {

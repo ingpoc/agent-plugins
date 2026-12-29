@@ -2216,7 +2216,7 @@ class CursorProofTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertFalse(result["using_generic_arrow"])
         self.assertEqual(result["engine"], "CUAService")
-        self.assertEqual(result["glide_ms"], 220)
+        self.assertEqual(result["glide_ms"], 120)
         self.assertEqual(status["engine"], "CUAService")
         self.assertTrue(ensured["ok"])
         call_driver.assert_not_called()
