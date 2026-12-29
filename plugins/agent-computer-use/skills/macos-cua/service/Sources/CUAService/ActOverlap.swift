@@ -50,6 +50,16 @@ enum DispatchGate {
         guard hitMatches else { return "element hit-test does not match the target" }
         return nil
     }
+
+    /// Aim at the middle of the part of the element that is inside the window.
+    /// A document taller than its window must not aim below the visible page.
+    static func visibleAim(window: CGRect, element: CGRect) -> CGPoint {
+        let visible = window.intersection(element)
+        guard visible.width > 0, visible.height > 0 else {
+            return CGPoint(x: window.midX, y: window.midY)
+        }
+        return CGPoint(x: visible.midX, y: visible.midY)
+    }
 }
 
 /// Click x/y may arrive window-relative. Convert only after the window frame

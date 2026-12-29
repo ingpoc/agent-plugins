@@ -758,6 +758,13 @@ final class MethodRouter: @unchecked Sendable {
         )
     }
 
+    static func aim(_ element: CGRect, in window: CGRect?) -> CGPoint {
+        guard let window, window.width > 0, window.height > 0 else {
+            return CGPoint(x: element.midX, y: element.midY)
+        }
+        return DispatchGate.visibleAim(window: window, element: element)
+    }
+
     /// Input with no window frame cannot show a tip: same contract as a miss.
     @MainActor
     private func requireWindowFrame(_ snapshot: AXSnapshot) throws {
@@ -776,7 +783,7 @@ final class MethodRouter: @unchecked Sendable {
         resolved: ResolvedApp,
         snapshot: AXSnapshot
     ) async throws {
-        let point = CGPoint(x: element.frame.midX, y: element.frame.midY)
+        let point = Self.aim(element.frame, in: snapshot.windowFrame)
         if !ActTiming.waitsForOverlay(cursorOverlay.speedProfile) {
             try requireSafeTarget(
                 point: point, windowID: resolved.windowID,
@@ -894,7 +901,7 @@ final class MethodRouter: @unchecked Sendable {
                 if let matched = walker.findElementByIndex(snapshot, index: elementIndex),
                    walker.elementMatchesLabel(matched, label: rawLabel) {
                     if walker.clickIndexAgrees(snapshot, element: matched, label: rawLabel) {
-                        return (matched, CGPoint(x: matched.frame.midX, y: matched.frame.midY))
+                        return (matched, Self.aim(matched.frame, in: snapshot.windowFrame))
                     }
                     throw RPCMethodError(
                         code: -32602,
@@ -909,7 +916,7 @@ final class MethodRouter: @unchecked Sendable {
             } else {
                 switch walker.resolveClickLabel(snapshot, label: rawLabel) {
                 case .match(let matched):
-                    return (matched, CGPoint(x: matched.frame.midX, y: matched.frame.midY))
+                    return (matched, Self.aim(matched.frame, in: snapshot.windowFrame))
                 case .ambiguous(let candidates):
                     throw RPCMethodError(
                         code: -32602,
@@ -942,7 +949,7 @@ final class MethodRouter: @unchecked Sendable {
         }
         if let elementIndex {
             if let matched = walker.findElementByIndex(snapshot, index: elementIndex) {
-                return (matched, CGPoint(x: matched.frame.midX, y: matched.frame.midY))
+                return (matched, Self.aim(matched.frame, in: snapshot.windowFrame))
             }
             throw RPCMethodError(
                 code: -32602,

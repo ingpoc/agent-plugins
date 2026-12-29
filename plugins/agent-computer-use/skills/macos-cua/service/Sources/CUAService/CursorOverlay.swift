@@ -28,28 +28,6 @@ final class CursorOverlay: @unchecked Sendable {
         CGPoint(x: artHotspot.x + trailMargin, y: artHotspot.y + trailMargin)
     }
 
-    /// Thinking lens sits below and right of the tip, clear of the arrow body.
-    static func badgeFrame(arrow: CGSize = CGSize(width: 11, height: 18)) -> NSRect {
-        NSRect(
-            x: trailMargin + artHotspot.x + arrow.width + FogCursorView.badgeGap,
-            y: trailMargin + artHotspot.y - arrow.height - FogCursorView.badgeGap - FogCursorView.badgeSize,
-            width: FogCursorView.badgeSize,
-            height: FogCursorView.badgeSize
-        )
-    }
-
-    /// Arrow path in panel coordinates, tip at the hotspot.
-    static func arrowPathInPanel() -> CGPath {
-        let size = FogCursorView.systemArrowSize()
-        let rect = NSRect(
-            x: trailMargin + artHotspot.x,
-            y: trailMargin + artHotspot.y - size.height,
-            width: size.width,
-            height: size.height
-        )
-        return FogCursorView.arrowPath(in: rect, compact: false)
-    }
-
     // MARK: Motion settings (`cursor configure --motion-style/--recording`)
     static let motionStyleDefaultsKey = "cursorMotionStyle"
     static let motionRecordingDefaultsKey = "cursorMotionRecording"
@@ -58,7 +36,6 @@ final class CursorOverlay: @unchecked Sendable {
     private(set) var motionStyle: CursorMotionStyle = .default
     private(set) var motionRecording = false
     private(set) var speedProfile: ACUSpeedProfile = .balanced
-    private var lensView: SkyLensView!
     /// Max |panel origin - target| (pt) that counts as "tip landed".
     private let landTolerance: CGFloat = 0.5
     /// Extra time past animDuration before an unacknowledged glide is a miss.
@@ -190,6 +167,34 @@ final class CursorOverlay: @unchecked Sendable {
         overlayOwner?.release()
     }
 
+    /// Snapshot of the restored pointer on a square canvas.
+    func renderPointer(scale: CGFloat, canvasPoints: CGFloat = 120) -> NSBitmapImageRep {
+        overlayView.layoutSubtreeIfNeeded()
+        let pixels = Int((canvasPoints * scale).rounded())
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        )!
+        rep.size = NSSize(width: canvasPoints, height: canvasPoints)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor(calibratedWhite: 0.93, alpha: 1).setFill()
+        NSRect(x: 0, y: 0, width: canvasPoints, height: canvasPoints).fill()
+        // Panel hotspot is the tip. Shift so the tip lands at (28, 92) on the canvas.
+        let tip = Self.hotspot
+        let shift = NSPoint(x: 28 - tip.x, y: 92 - tip.y)
+        if let root = panel.contentView {
+            let ctx = NSGraphicsContext.current!.cgContext
+            ctx.saveGState()
+            ctx.translateBy(x: shift.x, y: shift.y)
+            root.displayIgnoringOpacity(root.bounds, in: NSGraphicsContext.current!)
+            ctx.restoreGState()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        return rep
+    }
+
     private func setupPanel() {
         panel = NSPanel(
             contentRect: NSRect(
@@ -220,9 +225,6 @@ final class CursorOverlay: @unchecked Sendable {
             frame: NSRect(x: Self.trailMargin, y: Self.trailMargin, width: 210, height: 90)
         )
         root.addSubview(overlayView)
-        lensView = SkyLensView(frame: Self.badgeFrame(arrow: FogCursorView.systemArrowSize()))
-        lensView.isHidden = true
-        root.addSubview(lensView)
         panel.contentView = root
     }
 
@@ -385,16 +387,10 @@ final class CursorOverlay: @unchecked Sendable {
     }
 
     func setLensVisible(_ visible: Bool) {
-        guard let lensView else { return }
-        if visible && panel.isVisible {
-            lensView.start()
-            record("lens", ["visible": true])
-        } else {
-            lensView.stop()
-        }
+        _ = visible
     }
 
-    var lensVisible: Bool { lensView?.isHidden == false }
+    var lensVisible: Bool { false }
 
     /// The cursor art around its tip, as an `island_layout` overlay (global top-left points).
     private func logLayout(trigger: String) {
@@ -912,7 +908,7 @@ private extension CGRect {
 /// Dark angular pointer shape with cyan glow + depth shadow + floating label.
 final class CUACursorView: NSView {
     private let cursorContainer = NSView()
-    private let pointerView = FogCursorView()
+    private let pointerView = HermesPointerView()
     private let label = NSTextField(labelWithString: "macos-cua · Agent")
     private let typingDots = NSTextField(labelWithString: "···")
     private let ringLayer = CAShapeLayer()
@@ -957,22 +953,22 @@ final class CUACursorView: NSView {
         typingDots.wantsLayer = true
         addSubview(typingDots)
 
+        let floatAnimation = CABasicAnimation(keyPath: "transform.translation.y")
+        floatAnimation.fromValue = 0
+        floatAnimation.toValue = 1
+        floatAnimation.duration = 0.85
+        floatAnimation.autoreverses = true
+        floatAnimation.repeatCount = .infinity
+        floatAnimation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        cursorContainer.layer?.add(floatAnimation, forKey: "hermes-pointer-idle")
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     override func layout() {
         super.layout()
-        let arrow = FogCursorView.systemArrowSize()
-        let pad = FogCursorView.outlineWidth + FogCursorView.shadowBlurRadius + 1
-        // Tip stays on the art hotspot (15, 76) inside this 210x90 view.
-        cursorContainer.frame = bounds
-        pointerView.frame = NSRect(
-            x: 15 - pad,
-            y: 76 - arrow.height - pad,
-            width: arrow.width + pad * 2,
-            height: arrow.height + pad * 2
-        )
+        cursorContainer.frame = NSRect(x: -4, y: 30, width: 64, height: 64)
+        pointerView.frame = cursorContainer.bounds
         label.frame = NSRect(x: 37, y: 20, width: 160, height: 26)
         typingDots.frame = NSRect(x: 28, y: 52, width: 36, height: 16)
         let ring = CGRect(x: 8, y: 28, width: 22, height: 22)
@@ -1031,12 +1027,10 @@ final class CUACursorView: NSView {
 
     func setDragging(_ dragging: Bool) {
         self.dragging = dragging
-        pointerView.setPressed(dragging)
         applyPressScale(dragging ? 0.85 : 1)
     }
 
     private func dipAndRing() {
-        pointerView.setPressed(true)
         applyPressScale(0.85)
         ringLayer.removeAllAnimations()
         ringLayer.opacity = 1
@@ -1052,7 +1046,6 @@ final class CUACursorView: NSView {
         ringLayer.add(fade, forKey: "ring-fade")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
             guard let self, !self.dragging else { return }
-            self.pointerView.setPressed(false)
             self.applyPressScale(1)
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in

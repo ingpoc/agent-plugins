@@ -163,19 +163,6 @@ final class CursorOverlayVisibilityTests: XCTestCase {
         overlay.hide(reason: "explicit")
     }
 
-    func testFogStyleHaloAtRestAndNoneWhenPressed() {
-        let arrow = FogCursorView.systemArrowSize()
-        let view = FogCursorView(frame: NSRect(x: 0, y: 0, width: arrow.width + 8, height: arrow.height + 8))
-        view.setPressed(false)
-        XCTAssertTrue(view.showsHalo)
-        let restHalo = view.haloPixelCount()
-        XCTAssertGreaterThan(restHalo, 8, "resting pointer must draw a solid white outline")
-        view.setPressed(true)
-        XCTAssertFalse(view.showsHalo)
-        XCTAssertEqual(view.haloPixelCount(), 0, "pressed pointer must drop the outline")
-        XCTAssertLessThan(view.arrowBounds().width, arrow.width, "press keeps the compact arrow")
-    }
-
     func testSpeedProfilesScaleGlideAndDwell() {
         XCTAssertEqual(ACUSpeedProfile.resolve(env: [:], stored: nil, request: nil), .balanced)
         XCTAssertEqual(ACUSpeedProfile.resolve(env: ["ACU_SPEED": "fast"], stored: nil, request: nil), .fast)
@@ -188,19 +175,6 @@ final class CursorOverlayVisibilityTests: XCTestCase {
         XCTAssertEqual(ACUSpeedProfile.deliberate.dwellSeconds, 0.15, accuracy: 1e-9)
         XCTAssertLessThanOrEqual(ACUSpeedProfile.balanced.dwellSeconds, 0.06)
         XCTAssertEqual(ACUSpeedProfile.fast.dwellSeconds, 0)
-    }
-
-    func testLensShowsBetweenActionsAndHidesWhileActing() throws {
-        let overlay = try makeOverlay()
-        _ = overlay.glideTo(screenPoint: CGPoint(x: 200, y: 200), windowID: nil)
-        overlay.beginAction("click")
-        XCTAssertFalse(overlay.lensVisible)
-        overlay.endAction("click")
-        XCTAssertTrue(overlay.lensVisible, "lens should show while waiting between actions")
-        overlay.beginAction("type_text")
-        XCTAssertFalse(overlay.lensVisible)
-        overlay.endAction("type_text")
-        overlay.hide(reason: "explicit")
     }
 
     func testDwellRecordsProfileTiming() async throws {
