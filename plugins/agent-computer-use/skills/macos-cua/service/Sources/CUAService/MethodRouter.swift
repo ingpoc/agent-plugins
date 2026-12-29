@@ -305,15 +305,27 @@ final class MethodRouter: @unchecked Sendable {
             let value: Any
             do {
                 value = try await dispatch(child)
-            } catch let e as RPCMethodError where e.code == Self.cursorNotLandedCode {
-                // Refused press: stop the plan, keep before/after evidence.
-                results.append([
-                    "ok": false, "error": e.message,
-                    "error_code": "CURSOR_NOT_LANDED", "method": method,
-                ])
+            } catch let e as RPCMethodError {
+                // Step threw (refused press, unmatched/ambiguous/weak label, ...):
+                // stop the plan but return earlier step results so callers see
+                // which steps already ran and do not replay them.
+                var failure: [String: Any] = [
+                    "ok": false, "error": e.message, "method": method,
+                    "dispatched": false, "step": results.count + 1,
+                ]
+                if e.code == Self.cursorNotLandedCode {
+                    failure["error_code"] = "CURSOR_NOT_LANDED"
+                }
+                if let errorType = e.errorType {
+                    failure["error_type"] = errorType
+                }
+                results.append(failure)
                 break
             }
             var result = value as? [String: Any] ?? ["ok": false, "error": "invalid step result"]
+            if result["dispatched"] == nil {
+                result["dispatched"] = result["ok"] as? Bool != false && result["error"] == nil
+            }
             if method == "get_app_state" && result["error"] == nil {
                 result["ok"] = true
                 result["method"] = "focus"
@@ -324,12 +336,17 @@ final class MethodRouter: @unchecked Sendable {
             }
         }
         let after = await planState(app: app, windowID: pin)
-        return [
+        var plan: [String: Any] = [
             "ok": results.count == steps.count && results.allSatisfy { $0["ok"] as? Bool == true },
             "before": before,
             "after": after,
             "results": results,
-        ] as [String: Any]
+        ]
+        if let failed = results.firstIndex(where: { $0["ok"] as? Bool != true || $0["error"] != nil }) {
+            plan["failed_step"] = failed + 1
+            plan["dispatched"] = results[..<failed].contains { $0["dispatched"] as? Bool == true }
+        }
+        return plan
     }
 
     @MainActor
@@ -761,7 +778,18 @@ final class MethodRouter: @unchecked Sendable {
             if let elementIndex {
                 if let matched = walker.findElementByIndex(snapshot, index: elementIndex),
                    walker.elementMatchesLabel(matched, label: rawLabel) {
-                    return (matched, CGPoint(x: matched.frame.midX, y: matched.frame.midY))
+                    if walker.clickIndexAgrees(snapshot, element: matched, label: rawLabel) {
+                        return (matched, CGPoint(x: matched.frame.midX, y: matched.frame.midY))
+                    }
+                    throw RPCMethodError(
+                        code: -32602,
+                        message: "weak_match: element_index \(elementIndex) "
+                            + Self.describeClickCandidates([matched])
+                            + " matches label \(rawLabel) only loosely and is not its unique target."
+                            + " Nothing clicked; retry with the exact label or the element_index of the intended control.",
+                        errorType: "weak_match",
+                        hint: "Retry with the exact label or the element_index of the intended control."
+                    )
                 }
             } else {
                 switch walker.resolveClickLabel(snapshot, label: rawLabel) {

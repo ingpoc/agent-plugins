@@ -366,6 +366,15 @@ class CUABackend:
 
             before_text = str(before.get("text") or "") if isinstance(before, dict) else ""
             dispatched = all(item.get("ok") is True for item in results) and bool(results)
+            # A later step refused before dispatch must not hide earlier steps that ran.
+            partial = (
+                not dispatched
+                and any(item.get("ok") is True for item in results[:-1])
+                and bool(results)
+                and results[-1].get("ok") is not True
+            )
+            if partial:
+                dispatched = True
             if dispatched and effectful and expectation_is_supported(expect):
                 # AX trees can lag shell and TextEdit updates by a few hundred milliseconds.
                 deadline = time.monotonic() + 2.0
@@ -411,6 +420,12 @@ class CUABackend:
                 ),
                 "error_type": "completion_unverified" if dispatched and not verified else None,
             }
+            if partial:
+                # Report the failing step's own error, not "completion_unverified".
+                payload["partial"] = True
+                payload["error"] = last.get("error")
+                payload["error_type"] = last.get("error_type")
+                payload["failed_step"] = len(results)
             if isinstance(after, dict) and after.get("running") is False:
                 payload["app_running"] = False
                 payload.update(error_type="app_not_running", error="App is not running",

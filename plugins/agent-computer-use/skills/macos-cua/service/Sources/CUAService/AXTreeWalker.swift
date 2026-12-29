@@ -301,6 +301,37 @@ final class AXTreeWalker: @unchecked Sendable {
         return .missing
     }
 
+    /// Label + element_index: the indexed element must match exactly or by
+    /// explicit alias, or be the one control the label resolves to uniquely.
+    /// A substring hit (index of "Don't Save" for "Save") is refused.
+    func clickIndexAgrees(_ snapshot: AXSnapshot, element: AXElement, label: String) -> Bool {
+        let needle = (axNorm(label) ?? "").lowercased()
+        guard !needle.isEmpty else { return false }
+        if let own = element.label.flatMap({ axNorm($0) })?.lowercased() {
+            if own == needle || (Self.labelAliases[needle] ?? []).contains(own) { return true }
+        }
+        let resolved: AXElement?
+        switch resolveClickLabel(snapshot, label: label) {
+        case .match(let el): resolved = el
+        case .weak(let el, _): resolved = el
+        case .ambiguous, .missing: resolved = nil
+        }
+        guard let resolved else { return false }
+        return resolved.index == element.index || isDescendant(element, of: resolved, in: snapshot)
+    }
+
+    private func isDescendant(_ element: AXElement, of ancestor: AXElement, in snapshot: AXSnapshot) -> Bool {
+        let byIndex = Dictionary(snapshot.elements.map { ($0.index, $0) }, uniquingKeysWith: { a, _ in a })
+        var parent = element.parentIndex
+        var hops = 0
+        while let p = parent, hops < snapshot.elements.count {
+            if p == ancestor.index { return true }
+            parent = byIndex[p]?.parentIndex
+            hops += 1
+        }
+        return false
+    }
+
     private func clickOutcome(
         _ matches: [AXElement], in snapshot: AXSnapshot, weakKind: String?
     ) -> ClickLabelResolution {

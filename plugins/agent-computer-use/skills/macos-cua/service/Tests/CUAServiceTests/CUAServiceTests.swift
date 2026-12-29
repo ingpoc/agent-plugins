@@ -493,6 +493,29 @@ final class ClickTargetResolutionTests: XCTestCase {
         XCTAssertEqual(point.point, CGPoint(x: 120, y: 240))
     }
 
+    func testStaleIndexOnLooseMatchRefusesWhenExactLabelExists() {
+        // "Don't Save" contains "Save"; a stale index must not click it while "Save" exists.
+        let snap = snapshot([node(0, label: "Save"), node(1, label: "Don't Save"), node(2, label: "Cancel")])
+        assertRefused(snap, label: "Save", elementIndex: 1, errorType: "weak_match",
+                      contains: ["element_index 1", "Don't Save", "Nothing clicked"])
+    }
+
+    func testStaleIndexOnLooseMatchRefusesWhenLabelIsAmbiguous() {
+        let snap = snapshot([node(0, label: "Save As…"), node(1, label: "Save All"), node(2, label: "Don't Save")])
+        assertRefused(snap, label: "Save", elementIndex: 2, errorType: "weak_match", contains: ["Don't Save"])
+    }
+
+    func testIndexOnExactOrUniqueLooseMatchStillClicks() throws {
+        let exact = snapshot([node(0, label: "Save"), node(1, label: "Don't Save")])
+        XCTAssertEqual(try resolve(exact, label: "Save", elementIndex: 0).target?.index, 0)
+        let loose = snapshot([node(0, label: "Cancel"), node(1, label: "Save As…")])
+        XCTAssertEqual(try resolve(loose, label: "Save", elementIndex: 1).target?.index, 1)
+        let nested = snapshot([node(0, label: "Save"), node(1, role: "AXStaticText", label: "Save", parent: 0)])
+        XCTAssertEqual(try resolve(nested, label: "Save", elementIndex: 1).target?.index, 1)
+        let alias = snapshot([node(0, label: "All Clear"), node(1, label: "Delete")])
+        XCTAssertEqual(try resolve(alias, label: "Clear", elementIndex: 0).target?.index, 0)
+    }
+
     func testPureCoordinateClickWithoutLabelStillResolves() throws {
         let walker = AXTreeWalker(logger: Logger(label: "ClickTargetResolutionTests"))
         let snap = snapshot([element(0, label: "Save")])

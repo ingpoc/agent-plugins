@@ -120,6 +120,15 @@ def classify_failure(
         if any(token in blob for token in ("stale", "detached", "out of range", "no longer")):
             return STALE_ID
 
+    partial = (
+        bool(results)
+        and isinstance(results[-1], dict)
+        and results[-1].get("ok") is not True
+        and any(isinstance(r, dict) and r.get("ok") is True for r in results[:-1])
+    )
+    if partial:
+        # Earlier steps ran; classify by the failing step's own error.
+        dispatched = False
     if not dispatched:
         if any(
             token in blob

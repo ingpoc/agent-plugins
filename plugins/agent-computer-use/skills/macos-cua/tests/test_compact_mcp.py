@@ -1482,6 +1482,45 @@ class CompactMcpDispatchTests(unittest.TestCase):
         self.assertEqual(out.get("error_type"), "weak_match")
         self.assertIn("All Clear", out.get("text", ""))
 
+
+    def test_act_later_step_refusal_keeps_earlier_step_dispatched(self):
+        """Step 1 ran, step 2 label unmatched: report partial dispatch + failed step."""
+        class Backend(compact_mcp.CUABackend):
+            def __init__(self):
+                pass
+
+            def _rpc(self, fn, *, retry=True):
+                class Client:
+                    def get_app_state(self, app, **kwargs):
+                        return {"text": '[0] AXWindow "Doc"\n[1] AXButton "Save"'}
+
+                    def execute_plan(self, app, steps, **kwargs):
+                        return {
+                            "ok": False,
+                            "failed_step": 2,
+                            "dispatched": True,
+                            "before": {"text": '[0] AXWindow "Doc"\n[1] AXButton "Save"'},
+                            "after": {"text": '[0] AXWindow "Doc"\n[1] AXButton "Save"'},
+                            "results": [
+                                {"ok": True, "dispatched": True, "method": "ax-press", "element_index": 1},
+                                {"ok": False, "dispatched": False, "step": 2, "method": "click",
+                                 "error": "RPC error -32602: Label not found: Nope. elementCount=2 axTrusted=true"},
+                            ],
+                        }
+
+                return fn(Client())
+
+        out = Backend().act(
+            "App",
+            {"steps": [{"label": "Save"}, {"label": "Nope"}], "expect": {"text": "Saved"}},
+        )
+        self.assertFalse(out.get("ok"))
+        self.assertTrue(out.get("dispatched"), out)
+        self.assertTrue(out.get("partial"), out)
+        self.assertEqual(out.get("failed_step"), 2)
+        self.assertEqual(out.get("error_type"), "target_missing")
+        self.assertEqual((out.get("failure") or {}).get("completed_steps"), 1)
+
 class CompactMcpSpecTests(unittest.TestCase):
     def test_legacy_initialize_tools_list_shape(self):
         listed = compact_mcp.handle_rpc(
