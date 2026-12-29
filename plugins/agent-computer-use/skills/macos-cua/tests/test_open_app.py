@@ -72,6 +72,10 @@ class SequentialFakeBackend(compact_mcp.CUABackend):
                 return {"before": {"text": WINDOW}, "after": {"text": WINDOW}, "results": []}
 
             def call(self, method, params=None, **_kw):
+
+                if method == "execute_plan" and (params or {}).get("validate_only"):
+
+                    return {"ok": True, "validated": True, "dispatched": False}  # preflight
                 return {"ok": True, "user_takeover": False}
 
             def press_key(self, app, key, window_id=None):

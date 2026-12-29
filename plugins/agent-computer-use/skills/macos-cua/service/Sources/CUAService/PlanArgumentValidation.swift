@@ -1,15 +1,135 @@
 import Foundation
 
-/// The single validation boundary for execute_plan arguments. Callers (MCP act,
-/// cua_client, CLI) pass values through unchanged; every type and range rule is
-/// checked here on the raw JSON, before any step is dispatched.
+/// One declared schema table per method. The decoder (JSONRPCRequest.param and
+/// friends) reads a field only if the method's table declares it, and every
+/// execute_plan argument, every step included, is validated against these
+/// tables on the raw JSON before step 0 is dispatched.
 enum PlanArgumentValidation {
+    enum Kind {
+        case string(nonEmpty: Bool)
+        case integer(min: Int, max: Int)
+        case number(min: Double?, max: Double?)
+        case boolean
+        case windowID
+        case direction
+        case steps
+        case any
+    }
+
+    struct Field {
+        let name: String
+        let kind: Kind
+        let required: Bool
+        init(_ name: String, _ kind: Kind, required: Bool = false) {
+            self.name = name
+            self.kind = kind
+            self.required = required
+        }
+    }
+
     static let methods: Set<String> = [
         "click", "press_key", "type_text", "scroll", "set_value",
         "select_text", "perform_secondary_action", "drag", "open_item",
         "get_app_state", "wait",
     ]
     static let directions: Set<String> = ["up", "down", "left", "right", "u", "d", "l", "r"]
+
+    /// Keys every request may carry: the runtime contract and the landing flag
+    /// read by dispatch for every method.
+    static let common: [Field] = [
+        Field("runtimeContract", .any),
+        Field("allow_unlanded", .boolean),
+    ]
+
+    static let stepCommon: [Field] = [
+        Field("app", .string(nonEmpty: true)),
+        Field("windowId", .windowID),
+        Field("window_id", .windowID),
+    ]
+
+    static let tables: [String: [Field]] = {
+        var t: [String: [Field]] = [
+            "execute_plan": [
+                Field("app", .string(nonEmpty: true), required: true),
+                Field("steps", .steps, required: true),
+                Field("windowId", .windowID),
+                Field("window_id", .windowID),
+                Field("resume_from", .integer(min: 0, max: Int.max)),
+                Field("validate_only", .boolean),
+            ],
+            "click": [
+                Field("label", .string(nonEmpty: false)),
+                Field("element_index", .integer(min: 0, max: Int.max)),
+                Field("x", .number(min: nil, max: nil)),
+                Field("y", .number(min: nil, max: nil)),
+                Field("click_count", .integer(min: Int.min, max: Int.max)),
+            ],
+            "press_key": [Field("key", .string(nonEmpty: true), required: true)],
+            "type_text": [
+                Field("text", .string(nonEmpty: false), required: true),
+                Field("element_index", .integer(min: 0, max: Int.max)),
+                Field("after_new_document", .boolean),
+                Field("allow_newline", .boolean),
+            ],
+            "scroll": [
+                Field("direction", .direction, required: true),
+                Field("pages", .integer(min: 1, max: 20)),
+                Field("element_index", .integer(min: 0, max: Int.max)),
+            ],
+            "set_value": [
+                Field("element_index", .integer(min: 0, max: Int.max), required: true),
+                Field("value", .string(nonEmpty: false), required: true),
+            ],
+            "select_text": [
+                Field("element_index", .integer(min: 0, max: Int.max), required: true),
+                Field("text", .string(nonEmpty: false)),
+                Field("prefix", .string(nonEmpty: false)),
+                Field("suffix", .string(nonEmpty: false)),
+                Field("selection_type", .string(nonEmpty: false)),
+            ],
+            "perform_secondary_action": [
+                Field("element_index", .integer(min: 0, max: Int.max), required: true),
+                Field("action", .string(nonEmpty: true)),
+            ],
+            "drag": [
+                Field("from_x", .number(min: nil, max: nil), required: true),
+                Field("from_y", .number(min: nil, max: nil), required: true),
+                Field("to_x", .number(min: nil, max: nil), required: true),
+                Field("to_y", .number(min: nil, max: nil), required: true),
+            ],
+            "open_item": [
+                Field("path", .string(nonEmpty: false)),
+                Field("url", .string(nonEmpty: false)),
+                Field("reveal", .boolean),
+            ],
+            "get_app_state": [
+                Field("app", .string(nonEmpty: true)),
+                Field("disableDiff", .boolean),
+                Field("raiseForInput", .boolean),
+                Field("includeScreenshot", .boolean),
+                Field("includeElements", .boolean),
+                Field("maxElements", .integer(min: 1, max: Int.max)),
+                Field("windowId", .windowID),
+                Field("window_id", .windowID),
+            ],
+            "wait": [Field("seconds", .number(min: 0, max: 45))],
+        ]
+        for m in methods where m != "get_app_state" {
+            t[m]! += stepCommon
+        }
+        for m in Array(t.keys) {
+            t[m]! += common
+        }
+        return t
+    }()
+
+    /// Step envelope keys.
+    static let stepEnvelope: Set<String> = ["method", "params"]
+
+    static func declares(_ method: String, _ key: String) -> Bool {
+        guard let table = tables[method] else { return true }
+        return table.contains { $0.name == key }
+    }
 
     struct Failure {
         let message: String
@@ -44,50 +164,97 @@ enum PlanArgumentValidation {
         return String(describing: v)
     }
 
-    static func present(_ d: [String: Any], _ key: String) -> Any? {
-        guard let v = d[key], !(v is NSNull) else { return nil }
-        return v
-    }
-
     static func fail(_ message: String) -> Failure { Failure(message: message) }
 
-    /// Returns nil when the plan arguments are valid.
+    static func rule(_ kind: Kind) -> String {
+        switch kind {
+        case .string(let ne): return ne ? "must be a non-empty string" : "must be a string"
+        case .integer(let lo, let hi):
+            if lo == Int.min && hi == Int.max { return "must be an integer" }
+            if hi == Int.max { return "must be an integer >= \(lo)" }
+            return "must be an integer in \(lo)...\(hi)"
+        case .number(let lo, let hi):
+            if let lo, let hi { return "must be a number in \(Int(lo))...\(Int(hi))" }
+            return "must be a finite number"
+        case .boolean: return "must be a boolean"
+        case .windowID: return "must be an integer CGWindowID in 0...\(UInt32.max)"
+        case .direction: return "must be one of up, down, left, right"
+        case .steps: return "must be an array of 1...50 steps"
+        case .any: return "any"
+        }
+    }
+
+    static func check(_ v: Any, _ kind: Kind) -> Bool {
+        switch kind {
+        case .string(let ne):
+            guard let s = v as? String else { return false }
+            return !(ne && s.isEmpty)
+        case .integer(let lo, let hi):
+            guard let i = integer(v) else { return false }
+            return i >= lo && i <= hi
+        case .number(let lo, let hi):
+            guard let d = number(v) else { return false }
+            if let lo, d < lo { return false }
+            if let hi, d > hi { return false }
+            return true
+        case .boolean: return isBool(v)
+        case .windowID:
+            guard let i = integer(v) else { return false }
+            return i >= 0 && i <= Int(UInt32.max)
+        case .direction:
+            guard let s = v as? String else { return false }
+            return directions.contains(s.lowercased())
+        case .steps, .any: return true
+        }
+    }
+
+    /// Validate one params object against the method's table. A field that is
+    /// absent is omitted and takes its default; an explicit null is refused.
+    static func validateFields(method: String, params: [String: Any], at: String) -> Failure? {
+        guard let table = tables[method] else { return nil }
+        for key in params.keys.sorted() where !table.contains(where: { $0.name == key }) {
+            return fail("invalid \(at).\(key): unknown field; \(method) accepts \(table.map(\.name).sorted().joined(separator: ", "))")
+        }
+        for f in table {
+            guard let v = params[f.name] else {
+                if f.required { return fail("invalid \(at).\(f.name): missing; \(rule(f.kind))") }
+                continue
+            }
+            if v is NSNull {
+                return fail("invalid \(at).\(f.name) null: \(rule(f.kind)) (omit the field for its default)")
+            }
+            if case .steps = f.kind { continue }
+            if !check(v, f.kind) {
+                return fail("invalid \(at).\(f.name) \(describe(v)): \(rule(f.kind))")
+            }
+        }
+        return nil
+    }
+
+    /// Direct call of a step method: same table as when it runs inside a plan.
+    static func validateMethod(_ method: String, _ raw: [String: Any]?) -> Failure? {
+        guard methods.contains(method) else { return nil }
+        let params = raw ?? [:]
+        if let f = validateFields(method: method, params: params, at: method) { return f }
+        // A step may inherit the plan's app; a direct call must name it.
+        if method == "get_app_state", params["app"] == nil {
+            return fail("invalid get_app_state.app: missing; must be a non-empty string")
+        }
+        return nil
+    }
+
+    /// Returns nil when the whole plan, every step included, is valid.
     static func validate(_ raw: [String: Any]?) -> Failure? {
         let params = raw ?? [:]
-        guard let app = present(params, "app") else { return fail("invalid app: missing; must be a non-empty string") }
-        guard let appName = app as? String, !appName.isEmpty else {
-            return fail("invalid app \(describe(app)): must be a non-empty string")
-        }
-        guard let rawSteps = present(params, "steps") else {
-            return fail("invalid steps: missing; must be an array of 1...50 steps")
-        }
-        guard let steps = rawSteps as? [Any] else {
-            return fail("invalid steps \(describe(rawSteps)): must be an array of 1...50 steps")
+        if let f = validateFields(method: "execute_plan", params: params, at: "execute_plan") { return f }
+        guard let steps = params["steps"] as? [Any] else {
+            return fail("invalid execute_plan.steps \(describe(params["steps"])): must be an array of 1...50 steps")
         }
         guard !steps.isEmpty, steps.count <= 50 else {
-            return fail("invalid steps: \(steps.count) steps; must be an array of 1...50 steps")
+            return fail("invalid execute_plan.steps: \(steps.count) steps; must be an array of 1...50 steps")
         }
-        for key in ["windowId", "window_id"] {
-            if let v = present(params, key) {
-                guard let id = integer(v), id >= 0, id <= Int(UInt32.max) else {
-                    return fail("invalid \(key) \(describe(v)): must be an integer CGWindowID in 0...\(UInt32.max)")
-                }
-            }
-        }
-        if let v = present(params, "resume_from") {
-            let range = "0..\(steps.count - 1)"
-            guard let value = integer(v) else {
-                return fail("invalid resume_from \(describe(v)): must be an integer step index in \(range)")
-            }
-            guard value >= 0, value < steps.count else {
-                return fail("invalid resume_from \(value): must be an integer step index in \(range)")
-            }
-        }
-        if let v = present(params, "validate_only"), !isBool(v) {
-            return fail("invalid validate_only \(describe(v)): must be a boolean")
-        }
-        if let v = present(params, "allow_unlanded"), !isBool(v) {
-            return fail("invalid allow_unlanded \(describe(v)): must be a boolean")
+        if let v = params["resume_from"], let r = integer(v), r >= steps.count {
+            return fail("invalid resume_from \(r): must be an integer step index in 0..\(steps.count - 1)")
         }
         for (index, rawStep) in steps.enumerated() {
             if let f = validateStep(rawStep, index: index) { return f }
@@ -100,94 +267,23 @@ enum PlanArgumentValidation {
         guard let step = rawStep as? [String: Any] else {
             return fail("invalid \(at) \(describe(rawStep)): must be an object with a method")
         }
-        guard let rawMethod = present(step, "method"), let method = rawMethod as? String, methods.contains(method) else {
+        for key in step.keys.sorted() where !stepEnvelope.contains(key) {
+            return fail("invalid \(at).\(key): unknown field; a step accepts method, params")
+        }
+        guard let rawMethod = step["method"], let method = rawMethod as? String, methods.contains(method) else {
             return fail("invalid \(at).method \(describe(step["method"])): must be one of \(methods.sorted().joined(separator: ", "))")
         }
         var p: [String: Any] = [:]
-        if let rawParams = present(step, "params") {
+        if let rawParams = step["params"], !(rawParams is NSNull) {
             guard let dict = rawParams as? [String: Any] else {
                 return fail("invalid \(at).params \(describe(rawParams)): must be an object")
             }
             p = dict
         }
         let pat = "\(at).params"
-        func bad(_ key: String, _ rule: String) -> Failure {
-            fail("invalid \(pat).\(key) \(describe(p[key])): \(rule)")
-        }
-        func string(_ key: String, nonEmpty: Bool = false) -> Failure? {
-            guard let v = present(p, key) else { return nil }
-            guard let s = v as? String, !(nonEmpty && s.isEmpty) else {
-                return bad(key, nonEmpty ? "must be a non-empty string" : "must be a string")
-            }
-            return nil
-        }
-        func elementIndex(_ key: String) -> Failure? {
-            guard let v = present(p, key) else { return nil }
-            guard let i = integer(v), i >= 0 else { return bad(key, "must be an integer >= 0") }
-            return nil
-        }
-        func coordinate(_ key: String) -> Failure? {
-            guard let v = present(p, key) else { return nil }
-            guard number(v) != nil else { return bad(key, "must be a finite number") }
-            return nil
-        }
-        func boolean(_ key: String) -> Failure? {
-            guard let v = present(p, key) else { return nil }
-            guard isBool(v) else { return bad(key, "must be a boolean") }
-            return nil
-        }
-        for key in ["windowId", "window_id"] {
-            if let v = present(p, key) {
-                guard let id = integer(v), id >= 0, id <= Int(UInt32.max) else {
-                    return bad(key, "must be an integer CGWindowID in 0...\(UInt32.max)")
-                }
-            }
-        }
-        if let f = boolean("allow_unlanded") { return f }
-        switch method {
-        case "click":
-            if let f = string("label") ?? elementIndex("element_index") ?? coordinate("x") ?? coordinate("y") { return f }
-            if (present(p, "x") == nil) != (present(p, "y") == nil) {
-                return fail("invalid \(pat): click x and y must be given together")
-            }
-        case "press_key":
-            guard present(p, "key") != nil else { return bad("key", "missing; must be a non-empty string") }
-            if let f = string("key", nonEmpty: true) { return f }
-        case "type_text":
-            guard present(p, "text") != nil else { return bad("text", "missing; must be a string") }
-            if let f = string("text") ?? elementIndex("element_index") ?? boolean("after_new_document") ?? boolean("allow_newline") { return f }
-        case "scroll":
-            guard let d = present(p, "direction") else { return bad("direction", "missing; must be one of up, down, left, right") }
-            guard let ds = d as? String, directions.contains(ds.lowercased()) else {
-                return bad("direction", "must be one of up, down, left, right")
-            }
-            if let v = present(p, "pages") {
-                guard let n = integer(v), n >= 1, n <= 20 else { return bad("pages", "must be an integer in 1...20") }
-            }
-            if let f = elementIndex("element_index") { return f }
-        case "set_value":
-            guard present(p, "element_index") != nil else { return bad("element_index", "missing; must be an integer >= 0") }
-            guard present(p, "value") != nil else { return bad("value", "missing; must be a string") }
-            if let f = elementIndex("element_index") ?? string("value") { return f }
-        case "select_text":
-            guard present(p, "element_index") != nil else { return bad("element_index", "missing; must be an integer >= 0") }
-            if let f = elementIndex("element_index") ?? string("text") ?? string("prefix") ?? string("suffix") ?? string("selection_type") { return f }
-        case "perform_secondary_action":
-            guard present(p, "element_index") != nil else { return bad("element_index", "missing; must be an integer >= 0") }
-            if let f = elementIndex("element_index") ?? string("action", nonEmpty: true) { return f }
-        case "drag":
-            for key in ["from_x", "from_y", "to_x", "to_y"] {
-                guard present(p, key) != nil else { return bad(key, "missing; must be a finite number") }
-                if let f = coordinate(key) { return f }
-            }
-        case "open_item":
-            if let f = string("path") ?? string("url") ?? boolean("reveal") { return f }
-        case "wait":
-            if let v = present(p, "seconds") {
-                guard let s = number(v), s >= 0, s <= 45 else { return bad("seconds", "must be a number in 0...45") }
-            }
-        default:
-            break
+        if let f = validateFields(method: method, params: p, at: pat) { return f }
+        if method == "click", (p["x"] == nil) != (p["y"] == nil) {
+            return fail("invalid \(pat): click x and y must be given together")
         }
         return nil
     }

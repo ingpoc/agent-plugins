@@ -142,6 +142,13 @@ final class MethodRouter: @unchecked Sendable {
         // Per-request landing contract (requests are serialized above).
         lastLanding = nil
         allowUnlanded = (req.param("allow_unlanded") as Bool?) == true
+        // Step methods called directly use the same schema table as plan steps.
+        if let failure = PlanArgumentValidation.validateMethod(req.method, req.rawParams ?? req.params?.mapValues(\.value)) {
+            return [
+                "ok": false, "dispatched": false, "error_type": "invalid_argument",
+                "error": failure.message,
+            ] as [String: Any]
+        }
         let value = try await route(req)
         // Every input result reports how the tip landed before its press.
         if var dict = value as? [String: Any], dict["cursor_landing"] == nil,

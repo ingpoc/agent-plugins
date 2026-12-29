@@ -74,7 +74,7 @@ def plan_params(**extra):
 RESUME_ROWS = [
     ("resume_from", False, True), ("resume_from", True, True), ("resume_from", 1.0, True),
     ("resume_from", "1", True), ("resume_from", -1, True), ("resume_from", 2, True),
-    ("resume_from", 0, False), ("resume_from", 1, False), ("resume_from", None, False),
+    ("resume_from", 0, False), ("resume_from", 1, False), ("resume_from", None, True),  # explicit null is not omitted
 ]
 WINDOW_ROWS = [
     ("window_id", True, True), ("window_id", 1.0, True), ("window_id", "7", True), ("window_id", -1, True),
@@ -226,6 +226,7 @@ class ExecutePlanEntryPointTableTests(unittest.TestCase):
             rows.append(({"app": APP, "steps": [step, {"method": "wait", "params": {"seconds": 0.01}}]}, bad, f"step={step!r}"))
         for extra, bad in TOP_ROWS:
             rows.append(({"app": APP, **extra} if "steps" in extra else plan_params(**extra), bad, f"{extra!r}"))
+        rows.extend(field_rows())
         for name in ("rpc", "client", "cli"):
             entry = getattr(EntryPoints, name)
             for params, bad, label in rows:
@@ -242,6 +243,7 @@ class ExecutePlanEntryPointTableTests(unittest.TestCase):
             rows.append(({"app": APP, "steps": [MCP_STEP, MCP_STEP], "allow_unverified": True, arg: value}, bad, f"{arg}={value!r}"))
         for step, bad in MCP_STEP_ROWS:
             rows.append(({"app": APP, "steps": [step, MCP_STEP], "allow_unverified": True}, bad, f"step={step!r}"))
+        rows.extend(mcp_field_rows())
         for args, bad, label in rows:
             with self.subTest(entry="mcp", case=label):
                 try:
@@ -253,3 +255,109 @@ class ExecutePlanEntryPointTableTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --- Schema-table coverage: every declared field of every method, plus an unknown field. ---
+import test_schema_table_reads as _schema  # noqa: E402
+
+BAD_BY_KIND = {
+    "string": [5, True, ["a"]],
+    "integer": ["1", True, 1.0],
+    "number": ["1", True, [1]],
+    "boolean": ["yes", 1],
+    "windowID": [True, 1.0, "7", -1],
+    "direction": [1, True, "sideways"],
+    "steps": ["wait", {}],
+    "any": [],
+}
+GOOD_BY_KIND = {
+    "string": "x", "integer": 1, "number": 1, "boolean": True, "windowID": 0,
+    "direction": "down", "any": {},
+}
+# Safe good values: nothing here may act on the UI even if validation were broken.
+SAFE_GOOD = {
+    "seconds": 0.01, "text": "", "windowId": 0, "window_id": 0, "allow_unlanded": False,
+    "validate_only": True, "after_new_document": False, "allow_newline": False,
+    "disableDiff": True, "includeScreenshot": False, "includeElements": False,
+    "raiseForInput": False, "maxElements": 5, "resume_from": 0, "app": APP,
+}
+
+
+def schema_kinds():
+    text = (_schema.SRC / "PlanArgumentValidation.swift").read_text()
+    kinds = {}
+    for m in re.finditer(r'Field\("([^"]+)", \.(\w+)', text):
+        kinds.setdefault(m.group(1), m.group(2))
+    return kinds
+
+
+import re  # noqa: E402
+
+
+def field_rows():
+    """(params, expect_refusal, label) rows for rpc/client/cli."""
+    tables, methods = _schema.tables()
+    kinds = schema_kinds()
+    rows = []
+    base_step = {"method": "wait", "params": {"seconds": 0.01}}
+    for method in sorted(methods):
+        for field in sorted(tables[method]):
+            if field == "runtimeContract":
+                continue
+            kind = kinds[field]
+            for bad in BAD_BY_KIND[kind]:
+                step = {"method": method, "params": {field: bad}}
+                # Step 2 carries the bad field: refusal must precede step 0.
+                rows.append(({"app": APP, "steps": [base_step, base_step, step]}, True, f"{method}.{field}={bad!r}"))
+            if field == "app" and method != "get_app_state":
+                pass
+        step = {"method": method, "params": {"no_such_field": 1}}
+        rows.append(({"app": APP, "steps": [base_step, base_step, step]}, True, f"{method} unknown field"))
+        rows.append(({"app": APP, "steps": [base_step, {"method": method, "params": {}, "extra": 1}]}, True, f"{method} unknown step key"))
+    for field in sorted(tables["execute_plan"]):
+        if field in ("runtimeContract", "steps", "app"):
+            continue
+        for bad in BAD_BY_KIND[kinds[field]]:
+            rows.append(({"app": APP, "steps": [base_step], field: bad}, True, f"execute_plan.{field}={bad!r}"))
+    for bad in BAD_BY_KIND["string"]:
+        rows.append(({"app": bad, "steps": [base_step]}, True, f"execute_plan.app={bad!r}"))
+    rows.append(({"app": APP, "steps": [base_step], "no_such_field": 1}, True, "execute_plan unknown field"))
+    rows.append(({"app": APP, "steps": [base_step], "resume_from": None}, True, "resume_from=null"))
+    # Good rows: validate_only so a valid plan is checked without dispatch.
+    for method in sorted(methods):
+        params = {k: SAFE_GOOD[k] for k in sorted(tables[method]) if k in SAFE_GOOD}
+        if method == "press_key":
+            params["key"] = "shift"
+        if method == "scroll":
+            params["direction"] = "down"
+        if method in ("set_value", "select_text", "perform_secondary_action", "drag", "click", "open_item"):
+            continue  # required targets would act; bad rows above cover their fields
+        rows.append(({"app": APP, "steps": [{"method": method, "params": params}], "validate_only": True}, False, f"{method} declared fields good"))
+    return rows
+
+
+MCP_FIELD_BAD = {
+    "op": [5], "label": [3], "element": ["1", True, 1.0], "action": [5], "text": [5],
+    "allow_newline": ["yes", 1], "key": [1], "path": [5], "url": [5], "direction": [1, "sideways"],
+    "pages": ["2", 1.0, 0], "x": ["1"], "y": ["1"], "from_x": ["1"], "from_y": ["1"],
+    "to_x": ["1"], "to_y": ["1"], "prefix": [5], "suffix": [5], "selection_type": [5],
+    "wait": ["1", True, 46], "value": [4], "checked": ["yes", 1],
+}
+
+
+def mcp_field_rows():
+    rows = []
+    for field, bads in MCP_FIELD_BAD.items():
+        for bad in bads:
+            step = {field: bad}
+            if field in ("direction", "pages"):
+                step["op"] = "scroll"
+            rows.append(({"app": APP, "steps": [MCP_STEP, MCP_STEP, step], "allow_unverified": True}, True, f"mcp step.{field}={bad!r}"))
+    rows.append(({"app": APP, "steps": [MCP_STEP, MCP_STEP, {"wait": 0.01, "no_such_field": 1}], "allow_unverified": True}, True, "mcp unknown step field"))
+    rows.append(({"app": APP, "steps": [MCP_STEP], "allow_unverified": True, "no_such_field": 1}, True, "mcp unknown act field"))
+    for bad in (5, True, ["TextEdit"], 1.0):
+        rows.append(({"app": bad, "steps": [MCP_STEP], "allow_unverified": True}, True, f"mcp app={bad!r}"))
+    for bad in (False, "1", 1.0):
+        rows.append(({"app": APP, "steps": [MCP_STEP], "allow_unverified": True, "allow_newline": bad}, True, f"mcp allow_newline={bad!r}"))
+    rows.append(({"app": APP, "steps": [MCP_STEP, MCP_STEP], "allow_unverified": True, "resume_from": None}, False, "mcp resume_from=null"))
+    return rows

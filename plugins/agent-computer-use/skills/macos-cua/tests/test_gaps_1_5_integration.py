@@ -261,6 +261,10 @@ class NewDocumentPlanTests(unittest.TestCase):
                     "elementCount": 2}
 
         def call(self, method, params=None, *a, **kw):
+
+            if method == "execute_plan" and (params or {}).get("validate_only"):
+
+                return {"ok": True, "validated": True, "dispatched": False}  # preflight
             assert method == "takeover_probe", method
             if (params or {}).get("op") == "mark":
                 self.marks += 1

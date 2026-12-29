@@ -127,6 +127,10 @@ def seq_backend(takeover_before_check, log):
                     return {"ok": True, "method": "ax-set-value"}
 
                 def call(self, method, params=None, **kwargs):
+
+                    if method == "execute_plan" and (params or {}).get("validate_only"):
+
+                        return {"ok": True, "validated": True, "dispatched": False}  # preflight
                     log.append(f"{method}:{params.get('op')}")
                     if params.get("op") == "check":
                         checks["n"] += 1
@@ -240,6 +244,10 @@ def wait_backend(guard, log):
                     return {"ok": True, "method": "ax-set-value"}
 
                 def call(self, method, params=None, **kwargs):
+
+                    if method == "execute_plan" and (params or {}).get("validate_only"):
+
+                        return {"ok": True, "validated": True, "dispatched": False}  # preflight
                     op = (params or {}).get("op")
                     log.append(f"{method}:{op}")
                     if method == "takeover_probe" and op == "mark":
@@ -387,6 +395,10 @@ class BetweenStepsTakeoverTests(unittest.TestCase):
                         return {"ok": True, "method": "ax-press"}
 
                     def call(self, method, params=None, **kwargs):
+
+                        if method == "execute_plan" and (params or {}).get("validate_only"):
+
+                            return {"ok": True, "validated": True, "dispatched": False}  # preflight
                         op = (params or {}).get("op")
                         log.append(f"{method}:{op}")
                         if method == "takeover_probe" and op == "mark":

@@ -366,13 +366,16 @@ class CUABackend:
                 try:
                     verdict = raw_call("execute_plan", probe_params, retry=False)
                 except Exception as exc:
-                    verdict = None
-                    if getattr(exc, "code", None) == -32602 and "invalid" in str(exc):
-                        verdict = {"error_type": "invalid_argument", "error": str(exc)}
-                if isinstance(verdict, dict) and verdict.get("error_type") == "invalid_argument":
+                    verdict = {"error": f"preflight failed: {exc}"}
+                # Fail closed: only an explicit validated verdict lets the plan run.
+                if not (isinstance(verdict, dict) and verdict.get("validated") is True
+                        and verdict.get("error_type") != "invalid_argument"):
+                    invalid = isinstance(verdict, dict) and verdict.get("error_type") == "invalid_argument"
                     return {
                         "ok": False, "verified": False, "dispatched": False,
-                        "error": verdict.get("error"), "error_type": "invalid_argument",
+                        "error": (verdict.get("error") if isinstance(verdict, dict) else None)
+                                 or "preflight did not validate the plan",
+                        "error_type": "invalid_argument" if invalid else "preflight_failed",
                     }
             if native_steps and use_execute_plan:
                 # Pin keyboard plans to the observed window so press_key /

@@ -356,7 +356,12 @@ def tool_schemas() -> list[dict[str, Any]]:
 
 
 def _state_payload(arguments: dict[str, Any]) -> dict[str, Any]:
-    app = str(arguments.get("app") or "").strip()
+    # No coercion: app must be a string as sent.
+    app = arguments.get("app")
+    if app is not None and not isinstance(app, str):
+        return {"ok": False, "dispatched": False, "error_type": "invalid_argument",
+                "error": f"invalid app {json.dumps(app)}: must be a string"}
+    app = (app or "").strip()
     if not app:
         return {"ok": False, "error": "app is required"}
     max_elements = int(arguments.get("max") or DEFAULT_MAX)
@@ -372,10 +377,38 @@ def _state_payload(arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 def handle_act(arguments: dict[str, Any]) -> dict[str, Any]:
-    app = str(arguments.get("app") or "").strip()
+    # No coercion: app must be a string as sent.
+    app = arguments.get("app")
+    if app is not None and not isinstance(app, str):
+        return {"ok": False, "verified": False, "dispatched": False, "error_type": "invalid_argument",
+                "error": f"invalid app {json.dumps(app)}: must be a string"}
+    app = (app or "").strip()
     if not app:
         return {"ok": False, "error": "app is required"}
+    refused = _unknown_act_fields(arguments)
+    if refused is not None:
+        return refused
     return _backend().act(app, arguments)
+
+
+def _unknown_act_fields(arguments: dict[str, Any]):
+    """Refuse act fields the advertised act schema does not declare."""
+    schema = next(t["inputSchema"] for t in tool_schemas() if t["name"] == "act")
+    top = set(schema["properties"])
+    step_keys = set(schema["properties"]["steps"]["items"]["properties"])
+    bad = sorted(k for k in arguments if k not in top)
+    if bad:
+        return {"ok": False, "verified": False, "dispatched": False, "error_type": "invalid_argument",
+                "error": f"invalid act.{bad[0]}: unknown field; act accepts {', '.join(sorted(top))}"}
+    steps = arguments.get("steps")
+    if isinstance(steps, list):
+        for i, step in enumerate(steps):
+            if isinstance(step, dict):
+                bad = sorted(k for k in step if k not in step_keys)
+                if bad:
+                    return {"ok": False, "verified": False, "dispatched": False, "error_type": "invalid_argument",
+                            "error": f"invalid steps[{i}].{bad[0]}: unknown field; a step accepts {', '.join(sorted(step_keys))}"}
+    return None
 
 
 HANDLERS = {

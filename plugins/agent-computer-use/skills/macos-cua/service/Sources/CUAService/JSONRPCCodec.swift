@@ -12,8 +12,13 @@ struct JSONRPCRequest: Codable {
 
     enum CodingKeys: String, CodingKey { case jsonrpc, method, params, id }
 
+    /// Decoder reads go through the method's schema table: a key the table
+    /// does not declare is never returned, so it cannot be consumed unvalidated.
     func param<T>(_ key: String) -> T? {
-        params?[key]?.value as? T
+        guard PlanArgumentValidation.declares(method, key) else {
+            return nil
+        }
+        return params?[key]?.value as? T
     }
 
     func paramInt(_ key: String) -> Int? {
@@ -33,6 +38,9 @@ struct JSONRPCRequest: Codable {
     /// overflowing JSON number would kill the sole backend; return an RPC error.
     func paramCGWindowID(_ keys: String...) throws -> CGWindowID? {
         for key in keys {
+            guard PlanArgumentValidation.declares(method, key) else {
+                continue
+            }
             guard let raw = params?[key]?.value else { continue }
             if raw is NSNull { continue }
             if let value = raw as? Int {
