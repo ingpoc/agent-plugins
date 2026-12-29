@@ -12,6 +12,8 @@ from unittest import mock
 
 from PIL import Image, ImageDraw
 
+from plan_rpc_fixture import PlanRPCFixture
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -165,7 +167,7 @@ class Gaps1To5IntegrationTests(unittest.TestCase):
         shots = [str(before_png), str(after_png)]
         scroll_calls: list[dict] = []
 
-        class FakeClient:
+        class FakeClient(PlanRPCFixture):
             def get_app_state(self, app, **kwargs):
                 st = {
                     "app": app,

@@ -85,6 +85,25 @@ def _is_new_document_key(step: dict[str, Any]) -> bool:
     }
 
 
+def preflight_plan(client, params):
+    try:
+        verdict = client.call("execute_plan", {**params, "validate_only": True}, retry=False)
+    except Exception as exc:
+        verdict = {"error": f"preflight failed: {exc}"}
+    # Fail closed: only an explicit validated verdict lets the plan run.
+    if not (isinstance(verdict, dict) and verdict.get("validated") is True
+            and verdict.get("ok") is True and verdict.get("dispatched") is False
+            and not verdict.get("error_type") and not verdict.get("error")):
+        invalid = isinstance(verdict, dict) and verdict.get("error_type") == "invalid_argument"
+        return {
+            "ok": False, "verified": False, "dispatched": False,
+            "error": (verdict.get("error") if isinstance(verdict, dict) else None)
+                     or "preflight did not validate the plan",
+            "error_type": "invalid_argument" if invalid else "preflight_failed",
+        }
+    return None
+
+
 class CUABackend:
     """Lazy JSON-RPC client. Tests replace compact_mcp._BACKEND."""
 
@@ -224,14 +243,44 @@ class CUABackend:
             **({} if shown else {"error_type": "observation_incomplete", "hint": NO_WINDOW_HINT}),
         }
 
+    @staticmethod
+    def _preflight(client, app, steps, arguments):
+        """Validate sequential or mixed open plans before the first UI effect."""
+        check_steps = []
+        for step in steps:
+            if not isinstance(step, dict):
+                check_steps.append(step)
+                continue
+            try:
+                native = compile_native_step(step)
+            except (KeyError, TypeError, ValueError) as exc:
+                return {"ok": False, "verified": False, "dispatched": False,
+                        "error_type": "invalid_argument", "error": str(exc)}
+            if native.get("compile_error"):
+                if not is_label_fill_step(step):
+                    return compile_error_payload(native["compile_error"], arguments.get("expect"))
+                # Resolve the label after navigation. Validate its value now.
+                native = {"method": "set_value", "params": {
+                    "element_index": 0, "value": fill_value_from_step(step)}}
+            check_steps.append(native)
+        probe_params = {"app": app, "steps": check_steps}
+        if arguments.get("resume_from") is not None:
+            probe_params["resume_from"] = arguments.get("resume_from")
+        return preflight_plan(client, probe_params)
+
     def act(self, app: str, arguments: dict[str, Any]) -> dict[str, Any]:
         steps_in = arguments.get("steps") if isinstance(arguments.get("steps"), list) and arguments.get("steps") else [arguments]
         refused = plan_newline_refusal(steps_in)
         if refused is not None:
             return refused
-        if any(is_app_open_step(step) for step in steps_in):
-            shown = self._show_app_window(app)
+        opening = any(is_app_open_step(step) for step in steps_in)
+        if opening:
             rest = [step for step in steps_in if not is_app_open_step(step)]
+            if rest:
+                refused = self._rpc(lambda client: self._preflight(client, app, rest, arguments), retry=False)
+                if refused:
+                    return refused
+            shown = self._show_app_window(app)
             if not shown.get("ok") or not rest:
                 return shown
             if arguments.get("steps"):
@@ -345,38 +394,10 @@ class CUABackend:
                 check = VisualCheck(visual, keep_files=arguments.get("screenshot") is True)
                 check.take_before(shot)
 
-            raw_call = getattr(client, "call", None)
-            if not (native_steps and use_execute_plan) and callable(raw_call):
-                # Sequential plans never reach execute_plan: check the same
-                # arguments at the Swift boundary without dispatching.
-                check_steps = []
-                for step in steps:
-                    if not isinstance(step, dict):
-                        check_steps.append(step)
-                        continue
-                    try:
-                        native = compile_native_step(step)
-                    except (KeyError, TypeError, ValueError):
-                        native = None
-                    usable = isinstance(native, dict) and not native.get("compile_error")
-                    check_steps.append(native if usable else {"method": "get_app_state", "params": {}})
-                probe_params = {"app": app, "steps": check_steps, "validate_only": True}
-                if arguments.get("resume_from") is not None:
-                    probe_params["resume_from"] = arguments.get("resume_from")
-                try:
-                    verdict = raw_call("execute_plan", probe_params, retry=False)
-                except Exception as exc:
-                    verdict = {"error": f"preflight failed: {exc}"}
-                # Fail closed: only an explicit validated verdict lets the plan run.
-                if not (isinstance(verdict, dict) and verdict.get("validated") is True
-                        and verdict.get("error_type") != "invalid_argument"):
-                    invalid = isinstance(verdict, dict) and verdict.get("error_type") == "invalid_argument"
-                    return {
-                        "ok": False, "verified": False, "dispatched": False,
-                        "error": (verdict.get("error") if isinstance(verdict, dict) else None)
-                                 or "preflight did not validate the plan",
-                        "error_type": "invalid_argument" if invalid else "preflight_failed",
-                    }
+            if not (native_steps and use_execute_plan) and not opening:
+                refused = self._preflight(client, app, steps, arguments)
+                if refused:
+                    return refused
             if native_steps and use_execute_plan:
                 # Pin keyboard plans to the observed window so press_key /
                 # type_text children cannot land in a sibling window after a

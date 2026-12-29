@@ -15,6 +15,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 
+from plan_rpc_fixture import PlanRPCFixture
+
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_ROOT = ROOT.parents[1]
 SCRIPT = ROOT / "scripts" / "compact_mcp.py"
@@ -272,7 +274,7 @@ class CompactMcpDispatchTests(unittest.TestCase):
             client._call_once = Mock(side_effect=[ConnectionResetError('old socket closed'), identity])
             client.connect = Mock()
             backend._cua.return_value = client
-            request = {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {'name': 'act'}}
+            request = {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {'name': 'act', 'arguments': {'app': 'Finder', 'wait': 0}}}
             pending = b'{"jsonrpc":"2.0","id":4,"method":"ping"}\n'
             saved = {}
             class Replaced(BaseException):
@@ -284,6 +286,13 @@ class CompactMcpDispatchTests(unittest.TestCase):
             with patch.object(compact_mcp, 'PLUGIN_ROOT', old), patch.object(compact_mcp, '_backend', return_value=backend), \
                  patch.object(runtime_contract, 'APP', installed.parent), patch.object(runtime_contract, 'RECORD', installed.name), \
                  patch.object(runtime_contract, 'package_identity', return_value=identity), patch.object(compact_mcp.os, 'execv', side_effect=replace):
+                for name, args in (("act", {"app": "Finder", "steps": [{"wait": 0}, {"op": 5}]}),
+                                   ("state", {"app": 42})):
+                    invalid = {**request, "params": {"name": name, "arguments": args}}
+                    with patch.object(compact_mcp.os, "execv") as handoff:
+                        compact_mcp._handoff_if_stale(invalid, compact_mcp.MCPInput(io.BytesIO()))
+                        handoff.assert_not_called()
+                backend._cua.assert_not_called()
                 with self.assertRaises(Replaced):
                     compact_mcp._handoff_if_stale(request, compact_mcp.MCPInput(io.BytesIO(b''), pending=pending))
             self.assertEqual(saved['message'], request)
@@ -322,7 +331,7 @@ class CompactMcpDispatchTests(unittest.TestCase):
             try:
                 init = {'jsonrpc':'2.0','id':1,'method':'initialize','params':{'protocolVersion':'2025-11-25',
                         'capabilities':{},'clientInfo':{'name':'fixture-client','version':'1'}}}
-                act = {'jsonrpc':'2.0','id':2,'method':'tools/call','params':{'name':'state','arguments':{}}}
+                act = {'jsonrpc':'2.0','id':2,'method':'tools/call','params':{'name':'state','arguments':{'app':'Finder'}}}
                 ping = {'jsonrpc':'2.0','id':3,'method':'ping'}
                 body = json.dumps(act).encode()
                 proc.stdin.write(json.dumps(init).encode()+b'\n'+f'Content-Length: {len(body)}\r\n\r\n'.encode()+body+json.dumps(ping).encode()+b'\n')
@@ -454,7 +463,7 @@ class CompactMcpDispatchTests(unittest.TestCase):
                 pass
 
             def _rpc(self, fn, *, retry=True):
-                class Client:
+                class Client(PlanRPCFixture):
                     def get_app_state(self, app, **kwargs):
                         calls.append(kwargs)
                         if len(calls) == 1:
@@ -491,7 +500,7 @@ class CompactMcpDispatchTests(unittest.TestCase):
                 pass
 
             def _rpc(self, fn, *, retry=True):
-                class Client:
+                class Client(PlanRPCFixture):
                     def get_app_state(self, app, **kwargs):
                         return {"text": '[1] AXStaticText value="Applications"'}
 
@@ -551,7 +560,7 @@ class CompactMcpDispatchTests(unittest.TestCase):
                 pass
 
             def _rpc(self, fn, *, retry=True):
-                class Client:
+                class Client(PlanRPCFixture):
                     def __init__(self):
                         self.snaps = [
                             {"text": "", "elements": []},
@@ -608,7 +617,7 @@ class CompactMcpDispatchTests(unittest.TestCase):
                 pass
 
             def _rpc(self, fn, *, retry=True):
-                class Client:
+                class Client(PlanRPCFixture):
                     def get_app_state(self, app, **kwargs):
                         return {
                             "app": app,
@@ -692,7 +701,7 @@ class CompactMcpDispatchTests(unittest.TestCase):
                 pass
 
             def _rpc(self, fn, *, retry=True):
-                class Client:
+                class Client(PlanRPCFixture):
                     def get_app_state(self, app, **kwargs):
                         return {
                             "app": app,
@@ -861,7 +870,7 @@ class CompactMcpDispatchTests(unittest.TestCase):
                 pass
 
             def _rpc(self, fn, *, retry=True):
-                class Client:
+                class Client(PlanRPCFixture):
                     def __init__(self):
                         self.n = 0
 
@@ -894,7 +903,7 @@ class CompactMcpDispatchTests(unittest.TestCase):
                 pass
 
             def _rpc(self, fn, *, retry=True):
-                class Client:
+                class Client(PlanRPCFixture):
                     def get_app_state(self, app, **kwargs):
                         fetches.append(kwargs)
                         return {
@@ -922,7 +931,7 @@ class CompactMcpDispatchTests(unittest.TestCase):
                 pass
 
             def _rpc(self, fn, *, retry=True):
-                class Client:
+                class Client(PlanRPCFixture):
                     def __init__(self):
                         self.n = 0
 
@@ -955,7 +964,7 @@ class CompactMcpDispatchTests(unittest.TestCase):
                 pass
 
             def _rpc(self, fn, *, retry=True):
-                class Client:
+                class Client(PlanRPCFixture):
                     def get_app_state(self, app, **kwargs):
                         return {"text": '[1] AXStaticText value="0"'}
 
@@ -989,7 +998,7 @@ class CompactMcpDispatchTests(unittest.TestCase):
                 pass
 
             def _rpc(self, fn, *, retry=True):
-                class Client:
+                class Client(PlanRPCFixture):
                     def get_app_state(self, app, **kwargs):
                         return {"text": '[1] AXStaticText value="0"'}
 
@@ -1016,7 +1025,7 @@ class CompactMcpDispatchTests(unittest.TestCase):
                 pass
 
             def _rpc(self, fn, *, retry=True):
-                class Client:
+                class Client(PlanRPCFixture):
                     def __init__(self):
                         self.n = 0
 
@@ -1183,7 +1192,7 @@ class CompactMcpDispatchTests(unittest.TestCase):
                 pass
 
             def _rpc(self, fn, *, retry=True):
-                class Client:
+                class Client(PlanRPCFixture):
                     def __init__(self):
                         self.n = 0
 
@@ -1244,7 +1253,7 @@ class CompactMcpDispatchTests(unittest.TestCase):
                 pass
 
             def _rpc(self, fn, *, retry=True):
-                class Client:
+                class Client(PlanRPCFixture):
                     def get_app_state(self, app, **kwargs):
                         if not set_values:
                             els = [
@@ -1291,7 +1300,7 @@ class CompactMcpDispatchTests(unittest.TestCase):
                 pass
 
             def _rpc(self, fn, *, retry=True):
-                class Client:
+                class Client(PlanRPCFixture):
                     def get_app_state(self, app, **kwargs):
                         return {
                             "text": '[16] AXTextArea value="the event horizon is a boundary"',
@@ -1319,7 +1328,7 @@ class CompactMcpDispatchTests(unittest.TestCase):
                 pass
 
             def _rpc(self, fn, *, retry=True):
-                class Client:
+                class Client(PlanRPCFixture):
                     def __init__(self):
                         self.n = 0
 
@@ -1348,7 +1357,7 @@ class CompactMcpDispatchTests(unittest.TestCase):
                 pass
 
             def _rpc(self, fn, *, retry=True):
-                class Client:
+                class Client(PlanRPCFixture):
                     def get_app_state(self, app, **kwargs):
                         return {
                             "text": '[1] AXStaticText value="0"',

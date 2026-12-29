@@ -9,6 +9,8 @@ import sys
 import unittest
 from unittest.mock import patch
 
+from plan_rpc_fixture import PlanRPCFixture
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -23,7 +25,7 @@ def load(name, filename):
     return module
 
 
-class Client:
+class Client(PlanRPCFixture):
     def __init__(self, role, label):
         self.role = role
         self.label = label

@@ -28,6 +28,42 @@ final class PlanArgumentValidationTests: XCTestCase {
         }
     }
 
+    func testDirectAndLateStepValidationAgree() {
+        let sample: [String: Any] = [
+            "app": "Finder", "element_index": 1, "value": "x", "text": "x",
+            "direction": "up", "key": "a", "from_x": 1, "from_y": 1, "to_x": 2, "to_y": 2,
+        ]
+        for method in PlanArgumentValidation.methods {
+            var fields = ["app": ["  ", NSNull(), 1] as [Any]]
+            if method == "click" { fields["click_count"] = [0, 4, true, "2", 1.5] }
+            if method == "get_app_state" {
+                for key in ["disableDiff", "includeElements", "includeScreenshot", "raiseForInput"] {
+                    fields[key] = [1, "true", NSNull()]
+                }
+                fields["maxElements"] = [0, false, 2.5, "1"]
+            }
+            if PlanArgumentValidation.declares(method, "element_index") {
+                fields["element_index"] = [Int.max]
+            }
+            for (key, values) in fields {
+                for value in values {
+                    var params = sample.filter { PlanArgumentValidation.declares(method, $0.key) }
+                    params[key] = value
+                    let child: [String: Any] = ["method": method, "params": params]
+                    let plan: [String: Any] = ["app": "Finder", "steps": [["method": "wait"], child]]
+                    XCTAssertTrue(PlanArgumentValidation.validateMethod(method, params)?.message.contains(".\(key)") == true, "\(method).\(key)=\(value)")
+                    XCTAssertTrue(PlanArgumentValidation.validate(plan)?.message.contains("steps[1].params.\(key)") == true, "\(method).\(key)=\(value)")
+                }
+            }
+        }
+        assertRefused(#"{"app":"Finder","steps":[{"method":"wait","params":null}]}"#)
+        XCTAssertNil(PlanArgumentValidation.integer(NSNumber(value: UInt64.max)))
+        XCTAssertNotNil(PlanArgumentValidation.validateMethod("click", ["x": 1]))
+        for count in 1...3 {
+            XCTAssertNil(PlanArgumentValidation.validateMethod("click", ["click_count": count]))
+        }
+    }
+
     func testUnknownFieldsRefused() {
         assertRefused(#"{"app":"TextEdit","steps":[{"method":"wait","params":{"seconds":0,"bogus":1}}]}"#)
         assertRefused(#"{"app":"TextEdit","steps":[{"method":"wait","params":{},"bogus":1}]}"#)

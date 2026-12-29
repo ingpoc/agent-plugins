@@ -8,6 +8,8 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
+from plan_rpc_fixture import PlanRPCFixture
+
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("compact_mcp", ROOT / "scripts" / "compact_mcp.py")
 compact_mcp = importlib.util.module_from_spec(SPEC)
@@ -36,7 +38,7 @@ STATE = {
 }
 
 
-class _Client:
+class _Client(PlanRPCFixture):
     def __init__(self):
         self.plan_calls = 0
         self.scroll_calls = []

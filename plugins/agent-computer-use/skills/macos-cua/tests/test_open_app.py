@@ -35,6 +35,10 @@ class FakeBackend(compact_mcp.CUABackend):
                 text, count = backend.states.pop(0) if len(backend.states) > 1 else backend.states[0]
                 return {"app": app, "text": text, "elementCount": count, "pid": 42}
 
+            def call(self, method, params, **kwargs):
+                assert method == "execute_plan" and params["validate_only"]
+                return {"ok": True, "validated": True, "dispatched": False}
+
             def execute_plan(self, app, steps):
                 backend.plans.append(steps)
                 return {"before": {"text": WINDOW}, "after": {"text": WINDOW + "\n  [2] AXStaticText value=\"done\""},

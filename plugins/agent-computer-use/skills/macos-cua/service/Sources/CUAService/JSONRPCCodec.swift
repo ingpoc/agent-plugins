@@ -23,7 +23,7 @@ struct JSONRPCRequest: Codable {
 
     func paramInt(_ key: String) -> Int? {
         if let v: Int = param(key) { return v }
-        if let v: Double = param(key) { return Int(v) }
+        if let v: Double = param(key) { return Int(exactly: v) }
         return nil
     }
 

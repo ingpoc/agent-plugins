@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import struct
 import subprocess
@@ -43,11 +44,17 @@ def raw_rpc(method, params, contract=True):
     s.sendall(struct.pack("<I", len(body)) + body)
     header = b""
     while len(header) < 4:
-        header += s.recv(4 - len(header))
+        chunk = s.recv(4 - len(header))
+        if not chunk:
+            raise ConnectionError("unexpected EOF")
+        header += chunk
     length = struct.unpack("<I", header)[0]
     data = b""
     while len(data) < length:
-        data += s.recv(length - len(data))
+        chunk = s.recv(length - len(data))
+        if not chunk:
+            raise ConnectionError("unexpected EOF")
+        data += chunk
     s.close()
     return json.loads(data)
 
@@ -135,7 +142,7 @@ class EntryPoints:
             kwargs["resume_from"] = params["resume_from"]
         extra = {k: v for k, v in params.items() if k not in ("app", "steps", "window_id", "resume_from")}
         try:
-            if extra:
+            if extra or any(v is None for v in kwargs.values()):
                 return c.call("execute_plan", params, retry=False)
             return c.execute_plan(params["app"], params["steps"], **kwargs)
         except ValueError as exc:
@@ -160,35 +167,17 @@ class EntryPoints:
 
 def mcp_act(arguments):
     """MCP act through the production stdio entry point."""
-    mcp = SCRIPTS / "compact_mcp.py"
-    p = subprocess.Popen([sys.executable, "-u", str(mcp)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    def send(o):
-        p.stdin.write(json.dumps(o) + "\n"); p.stdin.flush()
-    def recv(want):
-        while True:
-            line = p.stdout.readline()
-            if not line:
-                return None
-            try:
-                o = json.loads(line)
-            except ValueError:
-                continue
-            if o.get("id") == want:
-                return o
-    send({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "entry-table", "version": "1"}}})
-    recv(0)
-    send({"jsonrpc": "2.0", "method": "notifications/initialized"})
-    send({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "act", "arguments": arguments}})
-    r = recv(1)
-    try:
-        p.stdin.close()
-    except BrokenPipeError:
-        pass
-    try:
-        p.wait(timeout=15)
-    except Exception:
-        p.terminate()
-    res = (r or {}).get("result", {})
+    messages = [
+        {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+            "protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "entry-table", "version": "1"}}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "act", "arguments": arguments}},
+    ]
+    proc = subprocess.run([sys.executable, "-u", str(SCRIPTS / "compact_mcp.py")],
+                          input="".join(json.dumps(m) + "\n" for m in messages),
+                          text=True, capture_output=True, timeout=30, check=True)
+    replies = (json.loads(line) for line in proc.stdout.splitlines())
+    res = next(reply["result"] for reply in replies if reply.get("id") == 1)
     return dict(res.get("structuredContent") or {})
 
 
@@ -215,6 +204,7 @@ class ExecutePlanEntryPointTableTests(unittest.TestCase):
         if expect_refusal:
             self.assertTrue(refused(result), f"{entry} {label}: expected invalid_argument refusal, got {json.dumps(result)[:300]}")
         else:
+            self.assertTrue(result and result.get("ok") is not False, (entry, label, result))
             self.assertFalse(refused(result), f"{entry} {label}: expected acceptance, got {json.dumps(result)[:300]}")
             self.assertNotIn("rpc_error", result or {}, f"{entry} {label}")
 
@@ -253,8 +243,6 @@ class ExecutePlanEntryPointTableTests(unittest.TestCase):
                 self.check("mcp", result, bad, label)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 # --- Schema-table coverage: every declared field of every method, plus an unknown field. ---
@@ -291,9 +279,6 @@ def schema_kinds():
     return kinds
 
 
-import re  # noqa: E402
-
-
 def field_rows():
     """(params, expect_refusal, label) rows for rpc/client/cli."""
     tables, methods = _schema.tables()
@@ -309,8 +294,6 @@ def field_rows():
                 step = {"method": method, "params": {field: bad}}
                 # Step 2 carries the bad field: refusal must precede step 0.
                 rows.append(({"app": APP, "steps": [base_step, base_step, step]}, True, f"{method}.{field}={bad!r}"))
-            if field == "app" and method != "get_app_state":
-                pass
         step = {"method": method, "params": {"no_such_field": 1}}
         rows.append(({"app": APP, "steps": [base_step, base_step, step]}, True, f"{method} unknown field"))
         rows.append(({"app": APP, "steps": [base_step, {"method": method, "params": {}, "extra": 1}]}, True, f"{method} unknown step key"))
@@ -357,7 +340,11 @@ def mcp_field_rows():
     rows.append(({"app": APP, "steps": [MCP_STEP], "allow_unverified": True, "no_such_field": 1}, True, "mcp unknown act field"))
     for bad in (5, True, ["TextEdit"], 1.0):
         rows.append(({"app": bad, "steps": [MCP_STEP], "allow_unverified": True}, True, f"mcp app={bad!r}"))
-    for bad in (False, "1", 1.0):
+    for bad in (0, "1", 1.0):
         rows.append(({"app": APP, "steps": [MCP_STEP], "allow_unverified": True, "allow_newline": bad}, True, f"mcp allow_newline={bad!r}"))
-    rows.append(({"app": APP, "steps": [MCP_STEP, MCP_STEP], "allow_unverified": True, "resume_from": None}, False, "mcp resume_from=null"))
+    rows.append(({"app": APP, "steps": [MCP_STEP, MCP_STEP], "allow_unverified": True, "resume_from": None}, True, "mcp resume_from=null"))
     return rows
+
+
+if __name__ == "__main__":
+    unittest.main()

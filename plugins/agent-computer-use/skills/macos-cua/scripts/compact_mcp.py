@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import importlib.util
 import json
+import math
 import os
 import sys
 import tempfile
@@ -183,7 +184,7 @@ def tool_schemas() -> list[dict[str, Any]]:
     step_properties = {
         "op": {"type": "string", "enum": operations},
         "label": {"type": "string"},
-        "element": {"type": "integer"},
+        "element": {"type": "integer", "minimum": 0},
         "action": {"type": "string"},
         "text": {"type": "string"},
         "allow_newline": {
@@ -355,60 +356,63 @@ def tool_schemas() -> list[dict[str, Any]]:
     ]
 
 
+def _argument_error(name: str, arguments: dict[str, Any]) -> str | None:
+    """Check raw fields before compilation can drop them or open an app."""
+    schema = next(t["inputSchema"] for t in tool_schemas() if t["name"] == name)
+    if not isinstance(arguments, dict):
+        return "invalid arguments: expected an object"
+    if not isinstance(arguments.get("app"), str) or not arguments["app"].strip():
+        return "invalid app: a non-empty string is required"
+
+    def check(fields, properties, path):
+        if not isinstance(fields, dict):
+            return f"invalid {path}: expected an object"
+        for key, value in fields.items():
+            rule = properties.get(key)
+            if rule is None:
+                return f"invalid {path}.{key}: unknown field"
+            kind = rule.get("type")
+            if kind == "array":
+                if not isinstance(value, list) or not rule["minItems"] <= len(value) <= rule["maxItems"]:
+                    return f"invalid {path}.{key}: expected 1...50 steps"
+                for i, step in enumerate(value):
+                    error = check(step, rule["items"]["properties"], f"steps[{i}]")
+                    if error:
+                        return error
+            elif kind in ("integer", "number"):
+                numeric = type(value) is int or (kind == "number" and type(value) is float and math.isfinite(value))
+                if not numeric or not rule.get("minimum", -math.inf) <= value <= rule.get("maximum", math.inf):
+                    return f"invalid {path}.{key}: expected {kind} in range"
+            elif kind == "string" and (not isinstance(value, str) or "enum" in rule and value not in rule["enum"]):
+                return f"invalid {path}.{key}: expected a supported string"
+            elif kind == "boolean" and type(value) is not bool:
+                return f"invalid {path}.{key}: expected boolean"
+        if ("x" in fields) != ("y" in fields):
+            return f"invalid {path}: give x and y together"
+        return None
+
+    return check(arguments, schema["properties"], name)
+
+
 def _state_payload(arguments: dict[str, Any]) -> dict[str, Any]:
-    # No coercion: app must be a string as sent.
-    app = arguments.get("app")
-    if app is not None and not isinstance(app, str):
-        return {"ok": False, "dispatched": False, "error_type": "invalid_argument",
-                "error": f"invalid app {json.dumps(app)}: must be a string"}
-    app = (app or "").strip()
-    if not app:
-        return {"ok": False, "error": "app is required"}
-    max_elements = int(arguments.get("max") or DEFAULT_MAX)
-    max_elements = max(1, min(max_elements, 200))
-    query = arguments.get("query")
+    error = _argument_error("state", arguments)
+    if error:
+        return {"ok": False, "dispatched": False, "error_type": "invalid_argument", "error": error}
     return _backend().state(
-        app,
-        query=str(query) if query else None,
-        diff=bool(arguments.get("diff")),
-        max_elements=max_elements,
-        screenshot=arguments.get("screenshot") is True,
+        arguments["app"].strip(),
+        query=arguments.get("query"),
+        diff=arguments.get("diff", False),
+        max_elements=arguments.get("max", DEFAULT_MAX),
+        screenshot=arguments.get("screenshot", False),
     )
 
 
 def handle_act(arguments: dict[str, Any]) -> dict[str, Any]:
-    # No coercion: app must be a string as sent.
-    app = arguments.get("app")
-    if app is not None and not isinstance(app, str):
-        return {"ok": False, "verified": False, "dispatched": False, "error_type": "invalid_argument",
-                "error": f"invalid app {json.dumps(app)}: must be a string"}
-    app = (app or "").strip()
-    if not app:
-        return {"ok": False, "error": "app is required"}
-    refused = _unknown_act_fields(arguments)
-    if refused is not None:
-        return refused
-    return _backend().act(app, arguments)
-
-
-def _unknown_act_fields(arguments: dict[str, Any]):
-    """Refuse act fields the advertised act schema does not declare."""
-    schema = next(t["inputSchema"] for t in tool_schemas() if t["name"] == "act")
-    top = set(schema["properties"])
-    step_keys = set(schema["properties"]["steps"]["items"]["properties"])
-    bad = sorted(k for k in arguments if k not in top)
-    if bad:
-        return {"ok": False, "verified": False, "dispatched": False, "error_type": "invalid_argument",
-                "error": f"invalid act.{bad[0]}: unknown field; act accepts {', '.join(sorted(top))}"}
-    steps = arguments.get("steps")
-    if isinstance(steps, list):
-        for i, step in enumerate(steps):
-            if isinstance(step, dict):
-                bad = sorted(k for k in step if k not in step_keys)
-                if bad:
-                    return {"ok": False, "verified": False, "dispatched": False, "error_type": "invalid_argument",
-                            "error": f"invalid steps[{i}].{bad[0]}: unknown field; a step accepts {', '.join(sorted(step_keys))}"}
-    return None
+    error = _argument_error("act", arguments)
+    if error:
+        return {"ok": False, "verified": False, "dispatched": False,
+                "error_type": "invalid_argument", "error": error}
+    return _backend().act(arguments["app"].strip(), arguments)
 
 
 HANDLERS = {
@@ -627,6 +631,12 @@ def _handoff_if_stale(message: dict[str, Any], stdin: MCPInput) -> None:
         installed = json.loads((APP / RECORD).read_text())
         if installed == _CLIENT_CONTRACT:
             return
+        # A stale process can hand off to an older build that coerces invalid
+        # fields. Refuse malformed requests here before forwarding anything.
+        params = message.get("params")
+        if isinstance(params, dict) and params.get("name") in ("act", "state"):
+            if _argument_error(params["name"], params.get("arguments")):
+                return
         current = _backend()._cua().call("runtime_contract", retry=True)
         if not isinstance(current, dict) or current != installed or current == _CLIENT_CONTRACT:
             return

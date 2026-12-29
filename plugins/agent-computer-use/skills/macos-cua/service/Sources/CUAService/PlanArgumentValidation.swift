@@ -59,36 +59,36 @@ enum PlanArgumentValidation {
             ],
             "click": [
                 Field("label", .string(nonEmpty: false)),
-                Field("element_index", .integer(min: 0, max: Int.max)),
+                Field("element_index", .integer(min: 0, max: Int.max - 1)),
                 Field("x", .number(min: nil, max: nil)),
                 Field("y", .number(min: nil, max: nil)),
-                Field("click_count", .integer(min: Int.min, max: Int.max)),
+                Field("click_count", .integer(min: 1, max: 3)),
             ],
             "press_key": [Field("key", .string(nonEmpty: true), required: true)],
             "type_text": [
                 Field("text", .string(nonEmpty: false), required: true),
-                Field("element_index", .integer(min: 0, max: Int.max)),
+                Field("element_index", .integer(min: 0, max: Int.max - 1)),
                 Field("after_new_document", .boolean),
                 Field("allow_newline", .boolean),
             ],
             "scroll": [
                 Field("direction", .direction, required: true),
                 Field("pages", .integer(min: 1, max: 20)),
-                Field("element_index", .integer(min: 0, max: Int.max)),
+                Field("element_index", .integer(min: 0, max: Int.max - 1)),
             ],
             "set_value": [
-                Field("element_index", .integer(min: 0, max: Int.max), required: true),
+                Field("element_index", .integer(min: 0, max: Int.max - 1), required: true),
                 Field("value", .string(nonEmpty: false), required: true),
             ],
             "select_text": [
-                Field("element_index", .integer(min: 0, max: Int.max), required: true),
+                Field("element_index", .integer(min: 0, max: Int.max - 1), required: true),
                 Field("text", .string(nonEmpty: false)),
                 Field("prefix", .string(nonEmpty: false)),
                 Field("suffix", .string(nonEmpty: false)),
                 Field("selection_type", .string(nonEmpty: false)),
             ],
             "perform_secondary_action": [
-                Field("element_index", .integer(min: 0, max: Int.max), required: true),
+                Field("element_index", .integer(min: 0, max: Int.max - 1), required: true),
                 Field("action", .string(nonEmpty: true)),
             ],
             "drag": [
@@ -144,7 +144,7 @@ enum PlanArgumentValidation {
     /// JSON integer literal (not Bool, not written as a float such as 1.0 or 1e0).
     static func integer(_ v: Any) -> Int? {
         guard isNumber(v), let n = v as? NSNumber, !CFNumberIsFloatType(n) else { return nil }
-        return n.intValue
+        return Int(exactly: n)
     }
 
     static func number(_ v: Any) -> Double? {
@@ -188,7 +188,7 @@ enum PlanArgumentValidation {
         switch kind {
         case .string(let ne):
             guard let s = v as? String else { return false }
-            return !(ne && s.isEmpty)
+            return !ne || !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case .integer(let lo, let hi):
             guard let i = integer(v) else { return false }
             return i >= lo && i <= hi
@@ -214,6 +214,9 @@ enum PlanArgumentValidation {
         guard let table = tables[method] else { return nil }
         for key in params.keys.sorted() where !table.contains(where: { $0.name == key }) {
             return fail("invalid \(at).\(key): unknown field; \(method) accepts \(table.map(\.name).sorted().joined(separator: ", "))")
+        }
+        if method == "click", (params["x"] == nil) != (params["y"] == nil) {
+            return fail("invalid \(at): click x and y must be given together")
         }
         for f in table {
             guard let v = params[f.name] else {
@@ -274,7 +277,7 @@ enum PlanArgumentValidation {
             return fail("invalid \(at).method \(describe(step["method"])): must be one of \(methods.sorted().joined(separator: ", "))")
         }
         var p: [String: Any] = [:]
-        if let rawParams = step["params"], !(rawParams is NSNull) {
+        if let rawParams = step["params"] {
             guard let dict = rawParams as? [String: Any] else {
                 return fail("invalid \(at).params \(describe(rawParams)): must be an object")
             }
@@ -282,9 +285,6 @@ enum PlanArgumentValidation {
         }
         let pat = "\(at).params"
         if let f = validateFields(method: method, params: p, at: pat) { return f }
-        if method == "click", (p["x"] == nil) != (p["y"] == nil) {
-            return fail("invalid \(pat): click x and y must be given together")
-        }
         return nil
     }
 }

@@ -158,6 +158,35 @@ def _main():
     )
     args = parser.parse_args()
 
+    if args.command == "run":
+        js = args.json
+        if js.startswith("@"):
+            with open(js[1:]) as f:
+                js = f.read()
+        plan = json.loads(js)
+        native_plan = isinstance(plan, dict) and "steps" in plan and "actions" not in plan
+        if native_plan:
+            # Resolving a window can launch or focus an app. Validate first.
+            from compact_backend import preflight_plan
+            plan.setdefault("app", args.app)
+            if "validate_only" in plan and type(plan["validate_only"]) is not bool:
+                _emit_json({"ok": False, "dispatched": False, "error_type": "invalid_argument",
+                            "error": "invalid validate_only: must be a boolean"})
+                return
+            try:
+                client = _cuaservice_client()
+            except (ConnectionError, OSError, TimeoutError) as exc:
+                _emit_json({"ok": False, "dispatched": False, "error_type": "preflight_failed",
+                            "error": str(exc)})
+                return
+            try:
+                refused = preflight_plan(client, plan)
+            finally:
+                client.close()
+            if refused or plan.get("validate_only"):
+                _emit_json(refused or {"ok": True, "validated": True, "dispatched": False})
+                return
+
     if hasattr(args, "app"):
         visual = _acquire_visual_focus(
             f"macos-cua:{args.command}:{str(args.app)[:80]}"
@@ -554,22 +583,16 @@ def _main():
         if not emit_list_buttons(snap):
             sys.exit(1)
     elif args.command == "run":
-        js = args.json
-        if js.startswith("@"):
-            with open(js[1:]) as f:
-                js = f.read()
-        plan = json.loads(js)
-        if isinstance(plan, dict) and "steps" in plan and "actions" not in plan:
-            # execute_plan request: forward every value unchanged; Swift validates.
-            _cuaservice_client()
-            import cua_client
-            params = dict(plan)
-            params.setdefault("app", name or args.app)
+        if native_plan:
+            client = _cuaservice_client()
             try:
-                _emit_json(cua_client.CUAClient().call("execute_plan", params, retry=False))
+                import cua_client
+                _emit_json(client.call("execute_plan", plan, retry=False))
             except cua_client.RPCError as exc:
                 _emit_json({"ok": False, "dispatched": False, "error": str(exc),
                             "error_type": getattr(exc, "error_type", None) or "rpc_error"})
+            finally:
+                client.close()
             return
         _emit_json(
             run_actions(
