@@ -588,8 +588,8 @@ class RecordNoHeadTests(unittest.TestCase):
 
     def test_changelog_keeps_prior_history(self):
         text = (PLUGIN / "CHANGELOG.md").read_text()
-        self.assertTrue(text.startswith("## 0.2.3\n"))
-        for heading in ("## 0.2.2", "## 0.1.26", "## 0.1.0"):
+        self.assertTrue(text.startswith("## 0.2.4\n"))
+        for heading in ("## 0.2.3", "## 0.2.2", "## 0.1.26", "## 0.1.0"):
             self.assertIn(heading, text)
         self.assertGreater(text.count("\n"), 500)
 

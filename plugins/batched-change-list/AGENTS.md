@@ -6,7 +6,7 @@ Collection routing: repo-root `AGENTS.md`. Client load path: [compatible-clients
 
 ## What ships
 
-`bin/bcl` is the stage entrypoint and `bin/bcl-hook` provides repository git-hook freshness checks. Session start and stop run `bcl sync`, and the git hook does the same before its freshness check. The skill folder holds `SKILL.md`, `principles.md`, stdlib Python scripts, one HTML template, an example tracker and their tests. There is no `mcp.json` or install script. `bcl` starts a per-list viewer on an available loopback port and records its port, pid, package version, data path and start time under `$BCL_STATE_DIR/viewers` (`~/.agents/state/batched-change-list` by default).
+`bin/bcl` is the stage entrypoint and `bin/bcl-hook` provides repository git-hook freshness checks. When `bcl` is not on PATH, run this plugin's `bin/bcl`. Session start and stop run `bcl sync`, and the git hook does the same before its freshness check. The skill folder holds `SKILL.md`, `principles.md`, stdlib Python scripts, one HTML template, an example tracker and their tests. There is no `mcp.json` or install script. `bcl` starts a per-list viewer on an available loopback port and records its port, pid, package version, data path and start time under `$BCL_STATE_DIR/viewers` (`~/.agents/state/batched-change-list` by default).
 
 Requires `python3` (standard library only). Nothing else to install or configure after the client loads the plugin.
 
@@ -15,7 +15,7 @@ Requires `python3` (standard library only). Nothing else to install or configure
 ## After the client has loaded this package
 
 1. Confirm the skill is listed: `batched-change-list`. If the client lists plugins but not their skills, its skill discovery is off; fix that in the client, not by copying this folder elsewhere.
-2. Put the initial tracker in the product repo using `skills/batched-change-list/examples/findings.json` as the shape, then run `bcl --data <tracker.json> adopt`. The live tracker is outside git; successful stages snapshot JSON and HTML and commit them only in the adopting home worktree.
+2. Copy `skills/batched-change-list/examples/findings.json` into the product repo, then run `bin/bcl --data <tracker.json> adopt` when `bcl` is not on PATH. The live tracker is outside git; successful stages snapshot JSON and HTML and commit them only in the adopting home worktree.
 3. For chart or docs-only changes, regenerate the chart if affected and check it with `python3 scripts/statechart.py --check` from the skill directory. For runtime changes, run affected tests as you work and the full suite once on the final candidate before shipping:
 
 ```sh
