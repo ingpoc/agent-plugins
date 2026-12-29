@@ -45,10 +45,16 @@ def out_dir(config, override=None):
     return Path(override or collector_settings(config).get('out') or DEFAULT_OUT).expanduser()
 
 
+def known_sources_enabled(config, include_known=True):
+    """True when auto-discovered HOME sources, including BCL state, should be read."""
+    settings = collector_settings(config)
+    return bool(include_known) and settings.get('known_sources', True) is not False
+
+
 def configured_specs(config, include_known=True, *, background=False):
     settings = collector_settings(config)
     specs = [s for s in settings.get('sources', []) if isinstance(s, dict)]
-    if include_known and settings.get('known_sources', True) is not False:
+    if known_sources_enabled(config, include_known):
         specs.extend(known_sources(include_project_dirs=not background))
     return [s for s in specs if not background or s.get('type') != 'project_dir']
 
@@ -56,7 +62,7 @@ def configured_specs(config, include_known=True, *, background=False):
 def _deferred_projects(config, include_known):
     settings = collector_settings(config)
     projects = set()
-    if include_known and settings.get('known_sources', True) is not False:
+    if known_sources_enabled(config, include_known):
         projects.update(project for project, _ in COVERED_PROJECTS if project not in EXCLUDED_PROJECTS)
     for spec in settings.get('sources', []):
         if isinstance(spec, dict) and spec.get('type') == 'project_dir' and spec.get('path'):
@@ -220,7 +226,7 @@ def _retain_junit_history(current, previous, events, now):
 
 def collect(specs, out, now=None, include_tests=False, window_h=ACTIVE_WINDOW_H, threshold_ms=HOTSPOT_MS,
             test_threshold_ms=TEST_HOTSPOT_MS, config=None, home=None, prune_expired=True,
-            deferred_projects=None):
+            deferred_projects=None, include_known=True):
     """Write every finding (ranked, never capped) and return counts that match what the read side lists.
 
     0.1.8: with a config, prune expired plugin-owned files afterwards and add `storage` findings."""
@@ -235,7 +241,8 @@ def collect(specs, out, now=None, include_tests=False, window_h=ACTIVE_WINDOW_H,
     def events():
         for spec in specs:
             yield from iter_spec(spec, stats)
-        yield from bcl_events.iter_events(stats)
+        if include_known:
+            yield from bcl_events.iter_events(stats)
 
     collected = list(events())
     out = Path(out).expanduser()
@@ -339,7 +346,12 @@ def main(argv=None) -> int:
     parser.add_argument('--out')
     parser.add_argument('--source', action='append', default=[], help='TYPE:PATH:PROJECT; TYPE jsonl|textlog|junit|checklog|git|hygiene')
     parser.add_argument('--project-dir', action='append', default=[])
-    parser.add_argument('--no-known', action='store_true', help='skip the known local sources')
+    parser.add_argument('--no-known', action='store_true',
+                        help='skip auto-discovered known local sources: Samantha logs, origin-ci '
+                             'runs, covered project checkouts, and Batched Change List state '
+                             '(BCL_STATE_DIR or ~/.agents/state/batched-change-list). Keeps '
+                             '--source, --project-dir, and config collector.sources. Does not '
+                             'read Codex/Grok/Cursor session-usage stores.')
     parser.add_argument('--background', action='store_true',
                         help='scan background-safe sources; defer checkout and storage scans')
     parser.add_argument('--config', help='read-only; never written')
@@ -368,7 +380,8 @@ def main(argv=None) -> int:
     summary = collect(specs, out_dir(config, args.out), **analysis_settings(config, True if args.include_tests else None),
                       config=None if (args.no_prune or args.background) else config,
                       prune_expired=not args.preserve_files,
-                      deferred_projects=_deferred_projects(config, not args.no_known) if args.background else None)
+                      deferred_projects=_deferred_projects(config, not args.no_known) if args.background else None,
+                      include_known=known_sources_enabled(config, not args.no_known))
     if args.json:
         print(json.dumps(summary))
     else:

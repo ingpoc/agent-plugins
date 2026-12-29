@@ -281,7 +281,7 @@ def observability_task_detail(project_id: str, run_ref: str, step_ref: str, face
 
 
 def run_collect(project_dir=None, include_known=True, include_tests=None, preserve_files=True):
-    from collector.cli import analysis_settings, collect, configured_specs
+    from collector.cli import analysis_settings, collect, configured_specs, known_sources_enabled
 
     config = load_config()
     specs = configured_specs(config, include_known)
@@ -292,14 +292,15 @@ def run_collect(project_dir=None, include_known=True, include_tests=None, preser
         specs.append({'type': 'project_dir', 'path': str(directory)})
     home = os.environ.get('OBSERVABILITY_HOME')  # test hook: keep retention inside a temp home
     return collect(specs, collected_dir(config), **analysis_settings(config, include_tests),
-                   config=config, home=home, prune_expired=not preserve_files)
+                   config=config, home=home, prune_expired=not preserve_files,
+                   include_known=known_sources_enabled(config, include_known))
 
 
 @server.tool(annotations=COLLECT)
 @track
 def observability_collect(project_dir: str | None = None, include_known: bool = True,
                           include_tests: bool | None = None, preserve_files: bool = True) -> CallToolResult:
-    """Scan configured/known local logs, test results and git state with the bundled stdlib collector, write findings, return total/active counts and runtime. Test and self-test sessions are excluded unless include_tests (default: config collector.include_tests, else false). Never stores audio or raw transcripts; secrets scrubbed. Preserves existing files by default."""
+    """Scan configured/known local logs, test results and git state with the bundled stdlib collector, write findings, return total/active counts and runtime. include_known=false skips auto-discovered Samantha logs, origin-ci runs, covered project checkouts, and Batched Change List state. Test and self-test sessions are excluded unless include_tests (default: config collector.include_tests, else false). Never stores audio or raw transcripts; secrets scrubbed. Preserves existing files by default."""
     try:
         result = run_collect(project_dir, include_known, include_tests, preserve_files)
     except Exception as error:
