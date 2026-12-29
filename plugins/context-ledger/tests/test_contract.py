@@ -473,8 +473,8 @@ class PackageTests(unittest.TestCase):
     def test_plugin_version(self) -> None:
         plugin = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
         init = (ROOT / "context_ledger/__init__.py").read_text(encoding="utf-8")
-        self.assertEqual(plugin["version"], "0.1.51")
-        self.assertIn('__version__ = "0.1.51"', init)
+        self.assertEqual(plugin["version"], "0.1.53")
+        self.assertIn('__version__ = "0.1.53"', init)
         skill = (ROOT / "skills/context-ledger/SKILL.md").read_text(encoding="utf-8")
         self.assertIn("description: Use when recalling or capturing owner preferences", skill)
         session = (ROOT / "skills/context-ledger/references/session-protocol.md").read_text(encoding="utf-8")
@@ -491,7 +491,7 @@ class PackageTests(unittest.TestCase):
         self.assertNotIn("supported: Ubuntu", readme)
         self.assertIn("Release-blocked until run", agents)
         page = (ROOT / "ui/ledger-v2.html").read_text(encoding="utf-8")
-        self.assertIn('version:"0.1.51"', page)
+        self.assertIn('version:"0.1.53"', page)
         self.assertIn("ui/initialize", page)
         self.assertNotIn("<script src", page)
         self.assertNotIn("https://", page)
@@ -766,8 +766,9 @@ class StoreTests(unittest.TestCase):
         init = _boot(data, "init", ["--scope", "example-project", "--actor", "example-agent"])
         self.assertEqual(init.returncode, 0, init.stderr)
         db = data / "ledger" / "ledger.sqlite3"
-        db.unlink()
+        # Preserve ledger identity so the test actually reaches the v2 migration.
         conn = sqlite3.connect(db)
+        conn.execute("DROP TABLE IF EXISTS v2_meta")
         conn.execute("CREATE TABLE v2_meta (oops TEXT)")
         conn.commit()
         conn.close()

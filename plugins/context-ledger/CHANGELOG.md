@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.53
+
+- `setup` reuses a runtime only when the locked interpreter runs. `setup --repair` rebuilds a mismatched or unusable runtime. Bound `doctor` failures name a quoted chmod, symlink replace, or `cp` from a sibling `.bak`. Corrupt or unreadable `binding.json` and a missing ledger directory return structured `UNAVAILABLE`. Missing-binding remediations use lowercase example `init` values, or `bind` to the recorded ledger directory when that ledger already exists. Restore from a sibling `.bak` requires that backup to already exist. MCP `serve` stays up and returns sanitized `LEDGER_UNAVAILABLE` without host paths when the bound ledger or runtime will not open. Invalid UTF-8 or unreadable bytes in `binding.json`, `ledger-location.json`, or runtime `.ready` return structured `UNAVAILABLE` on the owner CLI and stay sanitized on MCP. `init` stores the resolved ledger directory. Owner CLI commands map filesystem read failures, including symlink loops, to structured `UNAVAILABLE` without a traceback.
+
+## 0.1.52
+
+- Owner `init` and `doctor` failures name the failing check, runtime path and version, and the command that repairs them. Unwritable or non-directory `--data` returns that structured `UNAVAILABLE` instead of a traceback. `find` hits include the matched `scope` and `scope_why`.
+
 ## 0.1.51
 
 - Preserve negation prefixes in retrieval stems, including hyphenated un-/non- forms, so opposite decisions do not match as variants. Repo-derived rank-1 and paired negation tests prevent regression.

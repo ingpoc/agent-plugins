@@ -24,7 +24,13 @@ sys.path.insert(0, str(ROOT))
 from context_ledger import __version__  # noqa: E402
 from context_ledger.contracts import LedgerError  # noqa: E402
 from context_ledger.route import claimed_reason, known_reason  # noqa: E402
-from context_ledger.unavailable import unbound_body  # noqa: E402
+from context_ledger.unavailable import mcp_unavailable_body, unbound_body  # noqa: E402
+
+
+def _tool_body() -> dict:
+    if os.environ.get("CONTEXT_LEDGER_SERVE_STATE") == "unavailable":
+        return mcp_unavailable_body()
+    return unbound_body()
 
 TOOLS = ("find", "get", "save", "record", "append_event", "browse")
 
@@ -73,7 +79,7 @@ def _log(tool: str, started: float, path: str, reason: int | None, caller: str |
 
 
 def _unbound(req_id: object, tool: str, started: float, path: str, reason: int | None, caller: str | None) -> None:
-    body = unbound_body()
+    body = _tool_body()
     _log(tool, started, path, reason, caller, "unavailable")
     _write(
         {

@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -21,17 +23,82 @@ READY_NAME = ".ready"
 DEFAULT_PLUGIN_DATA = Path.home() / ".context-ledger"
 
 
-def _err(code: str, retryable: bool = False) -> int:
-    sys.stderr.write(f'{{"ok":false,"error":{{"code":"{code}","retryable":{str(retryable).lower()}}}}}\n')
+def _err(code: str, retryable: bool = False, message: str | None = None) -> int:
+    error: dict = {"code": code, "retryable": retryable}
+    if message:
+        error["message"] = message
+    sys.stderr.write(json.dumps({"ok": False, "error": error}, separators=(",", ":")) + "\n")
     return 2
+
+
+def _pyver(exe: str | Path | None = None) -> str | None:
+    cmd = [str(exe or sys.executable), "-c", "import sys; print('%d.%d.%d'%sys.version_info[:3])"]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        return None
+    return proc.stdout.strip() or None if proc.returncode == 0 else None
+
+
+def _runtime_info(data: Path | None) -> dict:
+    info = {"path": None, "ready": False, "python": None, "python_version": None}
+    if data is None or not LOCK_PATH.is_file():
+        return info
+    runtime = _runtime_dir(data, _lock_sha())
+    py = _runtime_python(runtime)
+    info.update(path=str(runtime), ready=_ready_path(runtime).is_file())
+    if py.is_file():
+        info.update(python=str(py), python_version=_pyver(py))
+    return info
+
+
+def _unavailable(reason: str, check: str, remediation: str, data: Path | None = None) -> int:
+    err = {"code": "UNAVAILABLE", "retryable": False, "reason": reason, "check": check,
+           "runtime": _runtime_info(data), "python": {"path": sys.executable, "version": _pyver()},
+           "remediation": remediation}
+    sys.stderr.write(json.dumps({"ok": False, "error": err}, separators=(",", ":")) + "\n")
+    return 2
+
+
+def _runtime_unavailable(data: Path) -> int:
+    setup = f"python3 bin/context_ledger.py --data {shlex.quote(str(data))} setup"
+    if not LOCK_PATH.is_file():
+        return _unavailable("lock_missing", "runtime.lock", "reinstall the context-ledger plugin package", data)
+    sha = _lock_sha()
+    runtime = _runtime_dir(data, sha)
+    ready, py = _ready_path(runtime), _runtime_python(runtime)
+    if ready.is_symlink() or not ready.is_file() or not py.is_file():
+        repair = f"{setup} --repair" if runtime.exists() else setup
+        return _unavailable("runtime_not_ready", "runtime.ready", repair, data)
+    try:
+        got = ready.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return _unavailable("runtime_unreadable", "runtime.ready", f"{setup} --repair", data)
+    if got != sha:
+        return _unavailable("runtime_lock_mismatch", "runtime.lock_sha", f"{setup} --repair", data)
+    if _pyver(py) is None:
+        return _unavailable("runtime_unusable", "runtime.python", f"{setup} --repair", data)
+    return _unavailable("runtime_not_ready", "runtime.ready", setup, data)
 
 
 def _lock_sha() -> str:
     return hashlib.sha256(LOCK_PATH.read_bytes()).hexdigest()
 
 
+def _lock_unreadable(data: Path) -> int:
+    return _unavailable(
+        "lock_unreadable",
+        "runtime.lock",
+        "reinstall the context-ledger plugin package",
+        data,
+    )
+
+
 def _runtime_dir(data: Path, sha: str) -> Path:
-    return data / "runtime" / sha
+    runtime = data / "runtime" / sha
+    if runtime.parent.is_symlink() or runtime.is_symlink():
+        raise OSError("runtime directories must not be symlinks")
+    return runtime
 
 
 def _runtime_python(runtime: Path) -> Path:
@@ -70,11 +137,11 @@ def _parse(argv: list[str]) -> tuple[Path | None, str, list[str]]:
     data: Path | None = None
     if rest and rest[0] == "--data":
         if len(rest) < 2:
-            raise SystemExit(_err("INVALID_ARGUMENT"))
+            raise SystemExit(_err("INVALID_ARGUMENT", message="--data requires an absolute directory"))
         data = Path(rest[1])
         rest = rest[2:]
     if not rest:
-        raise SystemExit(_err("INVALID_ARGUMENT"))
+        raise SystemExit(_err("INVALID_ARGUMENT", message="a command is required; try --help"))
     return data, rest[0], rest[1:]
 
 
@@ -97,8 +164,21 @@ def _data_path(data: Path | None) -> Path:
 
 
 def _resolve_data(data: Path | None) -> Path:
-    resolved = _data_path(data)
-    resolved.mkdir(parents=True, exist_ok=True)
+    resolved = _require_absolute(_data_path(data))
+    if resolved.is_symlink():
+        raise SystemExit(_unavailable("data_symlink", "data.directory", "use the real data directory"))
+    if resolved.exists() and not resolved.is_dir():
+        raise SystemExit(_unavailable(
+            "data_not_directory", "data.directory",
+            f"--data must be a directory; {resolved} is not", resolved,
+        ))
+    try:
+        resolved.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        raise SystemExit(_unavailable(
+            "data_unwritable", "data.writable",
+            f"make {resolved} a writable owner-only directory, then rerun", resolved,
+        ))
     try:
         os.chmod(resolved, 0o700)
     except OSError:
@@ -109,7 +189,7 @@ def _resolve_data(data: Path | None) -> Path:
 def _require_absolute(path: Path) -> Path:
     path = _expand_plugin_tokens(path)
     if not path.is_absolute():
-        raise SystemExit(_err("INVALID_ARGUMENT"))
+        raise SystemExit(_err("INVALID_ARGUMENT", message="--data must be an absolute directory"))
     return path
 
 
@@ -118,6 +198,8 @@ def _help() -> int:
         "usage: context_ledger.py [--data ABSOLUTE_DIR] "
         "setup|init|bind|serve|serve-http|doctor|export|import|attest|purge|rebuild|migrate|maintain|"
         "resume-maintenance|scope-add|ensure-global-triggers ...\n"
+        "setup installs the locked runtime. init --scope SCOPE --actor ACTOR creates the ledger. "
+        "doctor reports why init or serve cannot open it.\n"
         f"default --data: {DEFAULT_PLUGIN_DATA}\n"
     )
     return 0
@@ -283,23 +365,30 @@ def _cmd_setup(data: Path, args: list[str]) -> int:
         return _err("INVALID_ARGUMENT")
     if not LOCK_PATH.is_file():
         return _err("UNAVAILABLE")
+    try:
+        LOCK_PATH.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return _lock_unreadable(data)
     if not _python_supported() or not _sqlite_fts5_ok():
         return _err("UPGRADE_REQUIRED")
     sha = _lock_sha()
     runtime = _runtime_dir(data, sha)
     ready = _ready_path(runtime)
-    if ready.is_file():
+    py = _runtime_python(runtime)
+    if ready.is_file() and not ready.is_symlink():
         try:
-            if ready.read_text(encoding="utf-8").strip() == sha and _runtime_python(runtime).is_file():
+            if ready.read_text(encoding="utf-8").strip() == sha and py.is_file() and _pyver(py) is not None:
                 sys.stderr.write('{"ok":true,"data":{"reused":true}}\n')
                 return 0
-        except OSError:
-            return _err("UNAVAILABLE")
+        except (OSError, UnicodeDecodeError):
+            if not repair:
+                return _unavailable(
+                    "runtime_unreadable", "runtime.ready",
+                    f"python3 bin/context_ledger.py --data {shlex.quote(str(data))} setup --repair", data,
+                )
     if runtime.exists():
         if not repair:
-            return _err("UNAVAILABLE")
-        if ready.is_file():
-            return _err("INVALID_TRANSITION")
+            return _runtime_unavailable(data)
         import shutil
 
         shutil.rmtree(runtime)
@@ -323,10 +412,14 @@ def _cmd_setup(data: Path, args: list[str]) -> int:
         pip_cmd.extend(["--no-index", "--find-links", str(wheelhouse)])
     env = os.environ.copy()
     env["PYTHONNOUSERSITE"] = "1"
-    proc = subprocess.run(pip_cmd, cwd=str(PLUGIN_ROOT), env=env, capture_output=True, text=True)
+    proc = subprocess.run(pip_cmd, cwd=str(PLUGIN_ROOT), env=env, capture_output=True)
     if proc.returncode != 0:
-        sys.stderr.write(proc.stderr[-2000:] if proc.stderr else "")
-        return _err("UNAVAILABLE")
+        return _unavailable(
+            "runtime_install_failed",
+            "runtime.install",
+            f"python3 bin/context_ledger.py --data {shlex.quote(str(data))} setup --repair",
+            data,
+        )
     smoke_import = "import mcp, jsonschema, sqlite3"
     if sys.platform == "darwin":
         smoke_import = "import objc; " + smoke_import
@@ -338,9 +431,10 @@ def _cmd_setup(data: Path, args: list[str]) -> int:
     )
     if smoke.returncode != 0:
         return _err("UNAVAILABLE")
-    tmp = runtime / ".ready.tmp"
-    tmp.write_text(sha + "\n", encoding="utf-8")
-    tmp.replace(ready)
+    sys.path.insert(0, str(PLUGIN_ROOT))
+    from context_ledger.files import write_private
+
+    write_private(ready, sha + "\n")
     sys.stderr.write('{"ok":true,"data":{"reused":false}}\n')
     return 0
 
@@ -352,12 +446,14 @@ def _runtime_ready(data: Path) -> Path | None:
     runtime = _runtime_dir(data, sha)
     ready = _ready_path(runtime)
     py = _runtime_python(runtime)
-    if not ready.is_file() or not py.is_file():
+    if ready.is_symlink() or not ready.is_file() or not py.is_file():
         return None
     try:
         if ready.read_text(encoding="utf-8").strip() != sha:
             return None
-    except OSError:
+    except (OSError, UnicodeDecodeError):
+        return None
+    if _pyver(py) is None:
         return None
     return py
 
@@ -393,11 +489,25 @@ def main(argv: list[str] | None = None) -> int:
         data, command, args = _parse(raw)
     except SystemExit as exc:
         return int(exc.code or 2)
+    try:
+        return _main(data, command, args)
+    except (OSError, RuntimeError, UnicodeError, ValueError, sqlite3.Error):
+        if command == "serve":
+            return _serve_unavailable()
+        return _unavailable(
+            "filesystem_unreadable",
+            "fs.state",
+            "repair the ledger files, then rerun doctor",
+            None,
+        )
+
+
+def _main(data: Path | None, command: str, args: list[str]) -> int:
     if command == "setup":
-        path = _require_absolute(_resolve_data(data))
+        path = _resolve_data(data)
         return _cmd_setup(path, args)
     if command == "ensure-global-triggers":
-        _require_absolute(_resolve_data(data))
+        _resolve_data(data)
         return _cmd_ensure_global_triggers(args)
     if command == "serve":
         unbound = _require_absolute(_data_path(data))
@@ -408,7 +518,7 @@ def main(argv: list[str] | None = None) -> int:
                 os.environ.copy(),
             )
             return 2
-    path = _require_absolute(_resolve_data(data))
+    path = _resolve_data(data)
     if command == "doctor" and os.environ.get("CONTEXT_LEDGER_BOOTSTRAPPED") != "1":
         blocked = _cursor_dest_block()
         if blocked is not None:
@@ -419,8 +529,22 @@ def main(argv: list[str] | None = None) -> int:
         return dispatch(path, command, args)
     py = _runtime_ready(path)
     if py is None:
-        return _err("UNAVAILABLE")
+        if command == "serve":
+            return _serve_unavailable()
+        return _runtime_unavailable(path)
     return _reexec(py, path, command, args)
+
+
+def _serve_unavailable() -> int:
+    """Bound serve that cannot open the ledger stays up and prints no host paths."""
+    env = os.environ.copy()
+    env["CONTEXT_LEDGER_SERVE_STATE"] = "unavailable"
+    os.execve(
+        sys.executable,
+        [sys.executable, "-u", str(PLUGIN_ROOT / "bin" / "unavailable_stdio.py")],
+        env,
+    )
+    return 2
 
 
 if __name__ == "__main__":

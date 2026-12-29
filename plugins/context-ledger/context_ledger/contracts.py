@@ -232,19 +232,27 @@ AppendEventType = Literal[
 
 class LedgerError(Exception):
     def __init__(
-        self, code: str, retryable: bool | None = None, message: str | None = None
+        self,
+        code: str,
+        retryable: bool | None = None,
+        message: str | None = None,
+        details: dict[str, Any] | None = None,
     ) -> None:
         if code not in ERROR_CODES:
             code = "INTERNAL"
         self.code = code
         self.retryable = RETRYABLE.__contains__(code) if retryable is None else retryable
         self.message = message
+        self.details = details or {}
         super().__init__(code)
 
     def as_dict(self) -> dict[str, Any]:
         error: dict[str, Any] = {"code": self.code, "retryable": self.retryable}
         if self.message:
             error["message"] = self.message
+        for key, value in self.details.items():
+            if key not in error:
+                error[key] = value
         return {"ok": False, "error": error}
 
 
@@ -359,7 +367,7 @@ def require_uuid(value: Any) -> str:
 def require_scope(value: Any) -> str:
     text = require_str(value, 64)
     if not SCOPE_RE.fullmatch(text):
-        raise LedgerError("INVALID_ARGUMENT")
+        raise LedgerError("INVALID_ARGUMENT", message="scope must match [a-z0-9][a-z0-9._-]{0,63}")
     return text
 
 

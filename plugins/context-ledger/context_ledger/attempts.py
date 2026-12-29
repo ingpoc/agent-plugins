@@ -24,19 +24,20 @@ class AttemptLog:
             self._stderr(json.dumps({"event": "log_drop", "n": self.drops}, separators=(",", ":")) + "\n")
 
     def has_direct(self, attempt_id: str, escalate: str) -> bool:
-        if not self.path.is_file():
+        if self.path.is_symlink() or not self.path.is_file():
             return False
         try:
             text = self.path.read_text(encoding="utf-8")
-        except OSError:
+        except (OSError, UnicodeError):
             return False
         for line in text.splitlines():
             try:
                 row = json.loads(line)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 continue
             if (
-                row.get("attempt_id") == attempt_id
+                isinstance(row, dict)
+                and row.get("attempt_id") == attempt_id
                 and row.get("path") == "direct"
                 and row.get("escalate") == escalate
             ):
@@ -46,6 +47,8 @@ class AttemptLog:
     def _append(self, line: str) -> bool:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
+            if self.path.is_symlink() or (self.path.exists() and not self.path.is_file()):
+                return False
             with self.path.open("a", encoding="utf-8") as handle:
                 handle.write(line)
                 handle.flush()

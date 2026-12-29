@@ -79,7 +79,7 @@ def _plugin_override_ref(dest: Path) -> tuple[str, Path | None, str]:
         return "none", None, ""
     try:
         data = json.loads(manifest.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         return "bad", manifest, str(exc)
     if not isinstance(data, dict):
         return "bad", manifest, "plugin.json is not an object"
@@ -123,7 +123,7 @@ def inspect_dest(dest: Path) -> dict | None:
         return None
     try:
         data = json.loads(mcp_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         return {"path": str(mcp_path), "issues": ["unreadable"], "error": str(exc)}
     if not isinstance(data, dict):
         return {"path": str(mcp_path), "issues": ["unreadable"], "error": "mcp.json is not an object"}
@@ -220,7 +220,7 @@ def rewrite_dest(dest: Path, *, data_dir: Path | None = None) -> dict:
         return {"ok": False, "error": str(exc), "path": str(launcher)}
     try:
         data = json.loads(mcp_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         return {"ok": False, "error": str(exc), "path": str(mcp_path)}
     if not isinstance(data, dict):
         return {"ok": False, "error": "mcp.json is not an object", "path": str(mcp_path)}

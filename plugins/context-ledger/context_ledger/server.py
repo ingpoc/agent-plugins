@@ -69,7 +69,7 @@ def _call(fn, arguments: dict[str, Any], *, structured: bool = True) -> CallTool
         payload = ok(data)
         return _result(payload, is_error=False, structured=structured)
     except LedgerError as exc:
-        if exc.code == "UNAVAILABLE":
+        if exc.code in {"UNAVAILABLE", "CORRUPT_LEDGER"}:
             return _result(
                 mcp_unavailable_body(exc.message), is_error=True, structured=structured
             )
@@ -491,7 +491,13 @@ def serve(plugin_data: Path) -> int:
         unbound = Path(__file__).resolve().parent.parent / "bin" / "unavailable_stdio.py"
         os.execv(sys.executable, [sys.executable, "-u", str(unbound)])
         return 2
-    store = Store(plugin_data, actor_channel="agent")
+    try:
+        store = Store(plugin_data, actor_channel="agent")
+    except Exception:
+        os.environ["CONTEXT_LEDGER_SERVE_STATE"] = "unavailable"
+        unbound = Path(__file__).resolve().parent.parent / "bin" / "unavailable_stdio.py"
+        os.execv(sys.executable, [sys.executable, "-u", str(unbound)])
+        return 2
     try:
         store.open()
     except Exception:
