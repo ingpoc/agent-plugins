@@ -154,6 +154,93 @@ final class UserTakeoverTests: XCTestCase {
         XCTAssertEqual(resumed2, [2, 3])
     }
 
+    /// steps: 0 action, 1 wait (passive), 2 action. Input lands mid-wait.
+    private func runWithWait(
+        monitor: UserTakeoverGuard, fake: FakeInputActivity,
+        inputDuringWait: Bool, ran: inout [Int]
+    ) async -> Int? {
+        var log: [Int] = []
+        let stopped = await PlanTakeover.run(
+            stepCount: 3, resumeFrom: 0, monitor: monitor, isPassive: { $0 == 1 }
+        ) { index in
+            log.append(index)
+            if index == 1 {
+                fake.advance(0.7)
+                if inputDuringWait { fake.inputNow() }
+                fake.advance(0.8)
+            } else {
+                fake.advance(0.4)
+            }
+            return true
+        }
+        ran = log
+        return stopped
+    }
+
+    func testUserInputDuringWaitPausesBeforeNextStep() async {
+        let fake = FakeInputActivity()
+        let monitor = UserTakeoverGuard(source: fake)
+        var ran: [Int] = []
+        let stopped = await runWithWait(monitor: monitor, fake: fake, inputDuringWait: true, ran: &ran)
+        XCTAssertEqual(stopped, 2, "input during the wait must pause before step 2")
+        XCTAssertEqual(ran, [0, 1])
+    }
+
+    func testQuietWaitDoesNotPause() async {
+        let fake = FakeInputActivity()
+        let monitor = UserTakeoverGuard(source: fake)
+        var ran: [Int] = []
+        let stopped = await runWithWait(monitor: monitor, fake: fake, inputDuringWait: false, ran: &ran)
+        XCTAssertNil(stopped)
+        XCTAssertEqual(ran, [0, 1, 2])
+    }
+
+    /// steps: 0 wait (passive, first), 1 action. Input before the run must not
+    /// count; input during the leading wait must pause before step 1.
+    private func runLeadingWait(
+        monitor: UserTakeoverGuard, fake: FakeInputActivity,
+        inputDuringWait: Bool, ran: inout [Int]
+    ) async -> Int? {
+        var log: [Int] = []
+        let stopped = await PlanTakeover.run(
+            stepCount: 2, resumeFrom: 0, monitor: monitor, isPassive: { $0 == 0 }
+        ) { index in
+            log.append(index)
+            if index == 0 {
+                fake.advance(0.6)
+                if inputDuringWait { fake.inputNow() }
+                fake.advance(0.6)
+            } else {
+                fake.advance(0.4)
+            }
+            return true
+        }
+        ran = log
+        return stopped
+    }
+
+    func testLeadingWaitIgnoresInputFromBeforeTheRun() async {
+        let fake = FakeInputActivity()
+        let monitor = UserTakeoverGuard(source: fake)
+        monitor.noteStepFinished() // earlier plan
+        fake.advance(1.0)
+        fake.inputNow() // user typed between plans
+        fake.advance(1.0)
+        var ran: [Int] = []
+        let stopped = await runLeadingWait(monitor: monitor, fake: fake, inputDuringWait: false, ran: &ran)
+        XCTAssertNil(stopped)
+        XCTAssertEqual(ran, [0, 1])
+    }
+
+    func testInputDuringLeadingWaitPauses() async {
+        let fake = FakeInputActivity()
+        let monitor = UserTakeoverGuard(source: fake)
+        var ran: [Int] = []
+        let stopped = await runLeadingWait(monitor: monitor, fake: fake, inputDuringWait: true, ran: &ran)
+        XCTAssertEqual(stopped, 1)
+        XCTAssertEqual(ran, [0])
+    }
+
     func testHIDSourceReadsWithoutThrowing() {
         let source = HIDInputActivitySource()
         XCTAssertEqual(source.secondsSinceLastInput().count, HIDInputActivitySource.watched.count)

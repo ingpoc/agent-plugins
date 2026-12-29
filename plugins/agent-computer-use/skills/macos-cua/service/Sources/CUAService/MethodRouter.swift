@@ -311,7 +311,8 @@ final class MethodRouter: @unchecked Sendable {
         }
         var results: [[String: Any]] = []
         let stoppedStep = try await PlanTakeover.run(
-            stepCount: steps.count, resumeFrom: resumeFrom, monitor: takeoverGuard
+            stepCount: steps.count, resumeFrom: resumeFrom, monitor: takeoverGuard,
+            isPassive: { index in (steps[index] as? [String: Any])?["method"] as? String == "wait" }
         ) { index in
             guard let step = steps[index] as? [String: Any],
                   let method = step["method"] as? String,

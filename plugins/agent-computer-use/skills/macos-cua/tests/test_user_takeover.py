@@ -166,5 +166,127 @@ class SequentialTakeoverTests(unittest.TestCase):
         self.assertEqual(log.count("takeover_probe:check"), 1, log)
 
 
+class FakeGuard:
+    """Mirrors UserTakeoverGuard: baseline = mark time; takeover when the newest
+    input is younger than the time since the baseline (slack 0.05)."""
+
+    def __init__(self):
+        self.now = 1000.0
+        self.last_input = 0.0
+        self.baseline = None
+
+    def advance(self, dt):
+        self.now += dt
+
+    def input_now(self):
+        self.last_input = self.now
+
+    def mark(self):
+        self.baseline = self.now
+
+    def check(self):
+        if self.baseline is None:
+            return False
+        elapsed = self.now - self.baseline
+        if elapsed <= 0.05:
+            return False
+        return (self.now - self.last_input) + 0.05 < elapsed
+
+
+def wait_backend(guard, log):
+    """Sequential MCP plan (set_checked forces per-step dispatch); takeover_probe
+    drives a faithful fake of the service guard."""
+
+    class Backend(compact_mcp.CUABackend):
+        def __init__(self):
+            pass
+
+        def _rpc(self, fn, *, retry=True):
+            class Client:
+                def __init__(self):
+                    self.snaps = [
+                        {"text": "", "elements": []},
+                        {"text": "", "elements": [
+                            {"element_index": 1, "role": "AXCheckBox", "label": "Bacon", "value": 0},
+                        ]},
+                        {"text": "", "elements": [
+                            {"element_index": 4, "role": "AXTextField", "label": "City", "value": ""},
+                        ]},
+                        {"text": '[4] AXTextField value="Pune"', "elements": [
+                            {"element_index": 4, "role": "AXTextField", "label": "City", "value": "Pune"},
+                        ]},
+                    ]
+
+                def get_app_state(self, app, **kwargs):
+                    if kwargs.get("raiseForInput"):
+                        return {"app": app, "text": "front", "windowId": 44, "elements": []}
+                    snap = self.snaps.pop(0) if self.snaps else {"text": '[4] AXTextField value="Pune"', "elements": []}
+                    return {"app": app, "windowId": 44, **snap}
+
+                def execute_plan(self, app, steps, **kwargs):
+                    raise AssertionError("sequential plan must not execute_plan")
+
+                def click(self, app, **kwargs):
+                    log.append("click")
+                    guard.advance(0.3)
+                    return {"ok": True, "method": "ax-press"}
+
+                def set_value(self, app, element, value, window_id=None):
+                    log.append(f"set_value:{element}")
+                    guard.advance(0.3)
+                    return {"ok": True, "method": "ax-set-value"}
+
+                def call(self, method, params=None, **kwargs):
+                    op = (params or {}).get("op")
+                    log.append(f"{method}:{op}")
+                    if method == "takeover_probe" and op == "mark":
+                        guard.mark()
+                    if method == "takeover_probe" and op == "check":
+                        return {"ok": True, "user_takeover": guard.check()}
+                    return {"ok": True}
+
+            return fn(Client())
+
+    return Backend()
+
+
+class WaitStepTakeoverTests(unittest.TestCase):
+    # focus, wait 1.5s, set_checked Bacon, set_value City (set_checked => sequential).
+    STEPS = [SEQ_STEPS[0], {"wait": 1.5}, SEQ_STEPS[2], SEQ_STEPS[3]]
+
+    def _act(self, during_wait, **extra):
+        import sys
+        guard = FakeGuard()
+        log = []
+        backend = wait_backend(guard, log)
+        holder = next(m for m in list(sys.modules.values())
+                      if str(getattr(m, "__file__", "") or "").endswith("compact_backend.py"))
+        orig = holder.time.sleep
+
+        def fake_sleep(sec):
+            guard.advance(sec / 2)
+            if during_wait:
+                guard.input_now()
+            guard.advance(sec / 2)
+
+        holder.time.sleep = fake_sleep
+        try:
+            out = backend.act("App", {"steps": self.STEPS, "allow_unverified": True, **extra})
+        finally:
+            holder.time.sleep = orig
+        return out, log
+
+    def test_input_during_wait_pauses_before_next_step(self):
+        out, log = self._act(True)
+        self.assertEqual(out.get("error_type"), "user_takeover", (out, log))
+        self.assertEqual(out.get("stopped_step"), 2, out)
+        self.assertEqual(out.get("resume_from"), 2, out)
+        self.assertFalse(any(x.startswith("set_value") for x in log), log)
+
+    def test_quiet_wait_runs_all_steps(self):
+        out, log = self._act(False)
+        self.assertNotEqual(out.get("error_type"), "user_takeover", (out, log))
+
+
 if __name__ == "__main__":
     unittest.main()

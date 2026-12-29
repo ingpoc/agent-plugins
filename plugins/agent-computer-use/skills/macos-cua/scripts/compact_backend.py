@@ -402,11 +402,16 @@ class CUABackend:
                     if not isinstance(step, dict):
                         results.append({"ok": False, "error": "step must be an object"})
                         break
+                    is_wait = isinstance(step, dict) and step.get("wait") is not None
+                    if probe and is_wait and index == resume_from:
+                        client.call("takeover_probe", {"op": "mark"}, retry=False)
                     item = self._normalize_step_result(
                         self._one(client, app, step, after_new_document=after_new)
                     )
                     results.append(item)
-                    if probe:
+                    # A wait posts no input: keep the baseline so input during the
+                    # wait still counts at the next check.
+                    if probe and not is_wait:
                         client.call("takeover_probe", {"op": "mark"}, retry=False)
                     if item.get("ok") is not True:
                         break

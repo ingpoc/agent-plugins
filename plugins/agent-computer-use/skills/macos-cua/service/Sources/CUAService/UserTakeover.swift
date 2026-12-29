@@ -69,11 +69,16 @@ enum PlanTakeover {
 
     /// Runs step indexes in order. Checks for user input before every step
     /// after the first executed one (`resumeFrom`), never before it.
+    /// A passive step (`isPassive`, e.g. `wait`) posts no input of its own, so it
+    /// does not move the baseline: input during a wait is still "since the
+    /// previous step" at the next check. A passive first executed step sets the
+    /// baseline at its start, so input from before this run never counts.
     /// Returns the index of the step that did not run because of a takeover, or nil.
     static func run(
         stepCount: Int,
         resumeFrom: Int,
         monitor: UserTakeoverGuard,
+        isPassive: (Int) -> Bool = { _ in false },
         execute: (Int) async throws -> Bool
     ) async rethrows -> Int? {
         for index in 0..<stepCount {
@@ -81,8 +86,14 @@ enum PlanTakeover {
             if index > resumeFrom && monitor.userInputSincePreviousStep() {
                 return index
             }
+            let passive = isPassive(index)
+            if passive && index == resumeFrom {
+                monitor.noteStepFinished()
+            }
             let keepGoing = try await execute(index)
-            monitor.noteStepFinished()
+            if !passive {
+                monitor.noteStepFinished()
+            }
             if !keepGoing { return nil }
         }
         return nil
