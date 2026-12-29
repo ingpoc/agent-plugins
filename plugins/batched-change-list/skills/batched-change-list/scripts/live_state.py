@@ -432,7 +432,14 @@ def locate(path, adopt=False, render_path=None):
                     return key, record, Path(live).resolve()
             except OSError:
                 continue
-    doc = json.loads(path.read_text())
+    try:
+        raw = path.read_text()
+    except FileNotFoundError:
+        raise ValueError(
+            "tracker file not found; copy skills/batched-change-list/examples/findings.json "
+            "into the product repo, then run bcl --data <tracker.json> adopt"
+        ) from None
+    doc = json.loads(raw)
     repo = repo_id(path.parent); ident = list_id(doc, path)
     key = f"{repo}/{ident}"
     records = registry()

@@ -1,3 +1,7 @@
+## 0.2.4
+
+- When `bcl` is not on PATH, AGENTS.md, README.md, and SKILL.md name this plugin's `bin/bcl`. A missing `--data` tracker prints adopt guidance instead of a traceback.
+
 ## 0.2.3
 
 - `bcl record` snapshots a repository that has no commits yet. A failed snapshot undoes only that record's finding and check, using a receipt taken under the tracker lock at write time. A concurrent tracker write stays, including a later outcome on the same finding. When live is still exactly that write, the receipt also restores the pre-write tracker bytes captured under the same lock. If the undo sidecar is missing, the generation stamped on the finding at write time still identifies that record. A successful snapshot removes that generation from live state and from the saved copy together. A snapshot commit that already landed is not rolled back.

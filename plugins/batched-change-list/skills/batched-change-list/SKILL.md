@@ -8,6 +8,8 @@ Editing this skill? Read [principles.md](principles.md) first so edits pass it.
 
 Thresholds and stage order are in `scripts/workflow_definition.json`. This page is the router.
 
+When `bcl` is not on PATH, run this plugin's `bin/bcl`.
+
 | Step | When | Load | Run |
 | --- | --- | --- | --- |
 | Collect | New list or feedback; approve the exact finding IDs | — | `bcl status --summary`, `bcl status --delta`, `bcl record` |
