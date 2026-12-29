@@ -859,7 +859,12 @@ def _active_snapshot_jobs(document):
             active.append(str(group.get("id", "unknown")))
     return active
 
+last_snapshot_prior = None
+
+
 def snapshot(record, live, *, pending_only=False, html=None, html_for=None):
+    global last_snapshot_prior
+    last_snapshot_prior = None
     home = Path(record["home"])
     snapshot_path = home / record["snapshot"]; html_path = home / record["html"]
     _guard_output(snapshot_path, (("tracker", live),))
@@ -873,6 +878,17 @@ def snapshot(record, live, *, pending_only=False, html=None, html_for=None):
     tracker_path = tracker_lock.tracker_lock_path(live)
 
     def body():
+        global last_snapshot_prior
+        last_snapshot_prior = {
+            "head": subprocess.run(["git", "-C", str(home), "rev-parse", "--verify", "HEAD"],
+                                   capture_output=True, text=True).stdout.strip() or None,
+            "snapshot": snapshot_path.read_bytes() if snapshot_path.is_file() else None,
+            "html": html_path.read_bytes() if html_path.is_file() else None,
+            "index_snapshot": (subprocess.run(["git", "-C", str(home), "ls-files", "-s", "--", record["snapshot"]],
+                                             capture_output=True, text=True).stdout.strip() or None),
+            "index_html": (subprocess.run(["git", "-C", str(home), "ls-files", "-s", "--", record["html"]],
+                                         capture_output=True, text=True).stdout.strip() or None),
+        }
         if pending_only and not marker.exists():
             return "nothing to save"
         if pending_only:

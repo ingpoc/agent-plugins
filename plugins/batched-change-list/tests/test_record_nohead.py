@@ -117,6 +117,10 @@ class RecordNoHeadTests(unittest.TestCase):
         self.assertEqual(self.live.read_bytes(), self.data.read_bytes())
 
     def load_bcl(self):
+        for name in ("live_state", "manage_findings", "tracker_lock", "render",
+                     "workflow_definition", "check_introspect", "job_usage",
+                     "events", "verify_driver", "verify_shots", "review_brief"):
+            sys.modules.pop(name, None)
         loader = importlib.machinery.SourceFileLoader("bcl_record_nohead", str(BCL))
         spec = importlib.util.spec_from_loader(loader.name, loader)
         module = importlib.util.module_from_spec(spec)
@@ -226,6 +230,83 @@ class RecordNoHeadTests(unittest.TestCase):
                          "blocked")
         self.assertEqual(self.finding(self.live, "ISSUE-02")["status"], "blocked")
         self.assertEqual(self.finding(self.live, "ISSUE-01")["status"], "blocked")
+
+    def _record_with_issue02_at(self, boundary):
+        previous_env = {key: os.environ.get(key) for key in self.env}
+        os.environ.update(self.env)
+        self.addCleanup(lambda: [
+            os.environ.pop(key, None) if value is None else os.environ.__setitem__(key, value)
+            for key, value in previous_env.items()
+        ])
+        bcl = self.load_bcl()
+        injected = {"done": False}
+
+        def inject(live_path):
+            if injected["done"]:
+                return
+            injected["done"] = True
+            second = subprocess.run(
+                [sys.executable, str(MANAGE), "batch", str(live_path), "-",
+                 "--render", str(self.page)],
+                input=json.dumps([{"action": "record-outcome", "id": "ISSUE-02",
+                                   "outcome": "blocked", "note": f"{boundary} ISSUE-02"}]),
+                env=self.env, capture_output=True, text=True,
+            )
+            self.assertEqual(second.returncode, 0, second.stderr)
+
+        real_batch = bcl._manage_batch
+        real_rollback = bcl._rollback_record
+
+        def wrapped_batch(live_path, report, base, operations, extra=()):
+            if boundary == "before" and operations and operations[0].get("id") == "ISSUE-01":
+                inject(live_path)
+            worker = None
+            if boundary == "during" and operations and operations[0].get("id") == "ISSUE-01":
+                import threading
+                worker = threading.Thread(target=inject, args=(live_path,))
+                worker.start()
+            result = real_batch(live_path, report, base, operations, extra)
+            if worker is not None:
+                worker.join(timeout=30)
+            if boundary == "after" and result.returncode == 0 and operations and operations[0].get("id") == "ISSUE-01":
+                inject(live_path)
+            return result
+
+        def wrapped_rollback(*args, **kwargs):
+            if boundary == "before-rollback":
+                inject(args[1])
+            return real_rollback(*args, **kwargs)
+
+        self.install_hook("pre-commit", "#!/bin/sh\necho rejecting pre-commit >&2\nexit 1\n")
+        bcl._manage_batch = wrapped_batch
+        bcl._rollback_record = wrapped_rollback
+        argv = [str(BCL), "--data", str(self.data), "record", "ISSUE-01",
+                "--outcome", "blocked", "--note", f"{boundary} race"]
+        previous_argv = sys.argv
+        sys.argv = argv
+        try:
+            try:
+                code = bcl.main()
+            except SystemExit as error:
+                code = error.code if isinstance(error.code, int) else 1
+        finally:
+            sys.argv = previous_argv
+            bcl._manage_batch = real_batch
+            bcl._rollback_record = real_rollback
+        self.assertTrue(injected["done"], boundary)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.finding(self.live, "ISSUE-01")["status"], "untested", boundary)
+        self.assertEqual(self.finding(self.live, "ISSUE-02")["status"], "blocked", boundary)
+        self.assertEqual(self.finding(self.live, "ISSUE-02")["verification"], f"{boundary} ISSUE-02")
+        self.assertEqual(self.live.read_bytes(), self.data.read_bytes())
+
+    def test_failed_record_keeps_issue02_at_every_lock_boundary(self):
+        for index, boundary in enumerate(("before", "during", "after", "before-rollback")):
+            with self.subTest(boundary=boundary):
+                if index:
+                    self.doCleanups()
+                    self.setUp()
+                self._record_with_issue02_at(boundary)
 
     def test_changelog_keeps_prior_history(self):
         text = (PLUGIN / "CHANGELOG.md").read_text()

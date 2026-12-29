@@ -3731,6 +3731,7 @@ def run(args, parser):
             started_checks = set()
             sidecars = {}
             pause_result = None
+            pending_record_undo = None
 
             def sidecar(name):
                 if name not in sidecars:
@@ -4374,6 +4375,15 @@ def run(args, parser):
                             "manage_findings.py add DATA ENTRY.json, then bcl record "
                             f"{identifier} --outcome verified|wont-fix|blocked --note TEXT"
                         ) from None
+                    tracking = store["document"].get("tracking") if isinstance(store["document"].get("tracking"), dict) else {}
+                    run = tracking.get("verification_run") if isinstance(tracking.get("verification_run"), dict) else {}
+                    checks = run.get("checks") if isinstance(run.get("checks"), dict) else {}
+                    check = checks.get(identifier) if isinstance(checks.get(identifier), dict) else None
+                    pending_record_undo = {
+                        "id": identifier,
+                        "prior": copy.deepcopy(item),
+                        "prior_check": copy.deepcopy(check) if check is not None else None,
+                    }
                     record_finding_outcome(store["document"], item, operation)
                     continue
                 if action == "merge":
@@ -4496,6 +4506,8 @@ def run(args, parser):
                 missing_capture = error
                 rendered = None
             html_original = args.render.read_bytes() if args.render and args.render.exists() else None
+            if pending_record_undo is not None:
+                pending_record_undo["prior_report"] = html_original
             parked_after_prewrite = None
             if "archive" in sidecars:
                 state = sidecars["archive"]
@@ -4508,6 +4520,13 @@ def run(args, parser):
                     atomic_write(state["path"], state["original"], sibling_json_bytes(parked_after_prewrite), tracker=False)
             write(path, original, store, findings, validate=False, touch=False,
                   stage_stamped=True, last_written_at=batch_write_at)
+            global last_record_undo
+            if pending_record_undo is not None:
+                applied = findings[find_index(findings, pending_record_undo["id"])]
+                pending_record_undo["applied"] = copy.deepcopy(applied)
+                pending_record_undo["prior_live"] = original
+                pending_record_undo["post_sha"] = hashlib.sha256(path.read_bytes()).hexdigest()
+            last_record_undo = pending_record_undo
             if ("parked" in sidecars and parked_after_prewrite is not None
                     and sidecars["parked"]["rows"] != parked_after_prewrite):
                 state = sidecars["parked"]
@@ -4624,12 +4643,12 @@ def run(args, parser):
         parser.exit(2, f"manage-findings: {error}\n")
 
 
-last_batch_receipt = None
+last_record_undo = None
 
 
 def main(argv=None):
-    global last_batch_receipt
-    last_batch_receipt = None
+    global last_record_undo
+    last_record_undo = None
     parser = parser_for()
     args = parser.parse_args(argv)
     if args.command in {'audit', 'list', 'get'}:
@@ -4641,10 +4660,7 @@ def main(argv=None):
             with tracker_lock.exclusive_lock(tracker_lock.tracker_lock_path(args.data)):
                 if args.command == "batch":
                     with tracker_lock.exclusive_lock(tracker_lock.tracker_lock_path(args.data.resolve().parent)):
-                        code = run(args, parser)
-                        if not code:
-                            last_batch_receipt = hashlib.sha256(Path(args.data).read_bytes()).hexdigest()
-                        return code
+                        return run(args, parser)
                 return run(args, parser)
     except (OSError, RuntimeError) as error:
         parser.exit(2, f'manage-findings: tracker lock failed: {error}\n')
