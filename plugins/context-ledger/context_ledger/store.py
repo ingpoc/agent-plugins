@@ -581,6 +581,12 @@ class Store:
         self._budget: CallBudget | None = None
         self.attempts = AttemptLog(self.plugin_data / "attempts.jsonl")
 
+    def _sqlite_open_error(self, exc: sqlite3.Error) -> LedgerError:
+        text = str(exc).casefold()
+        if "malformed" in text or "not a database" in text or "corrupt" in text:
+            return LedgerError("CORRUPT_LEDGER")
+        return self._unreachable(exc)
+
     def _unreachable(self, exc: BaseException | None = None) -> LedgerError:
         err = LedgerError(
             "UNAVAILABLE",
@@ -670,7 +676,7 @@ class Store:
                 check_same_thread=False,
             )
         except sqlite3.Error as exc:
-            raise LedgerError("CORRUPT_LEDGER") from exc
+            raise self._sqlite_open_error(exc) from exc
         conn.row_factory = sqlite3.Row
         try:
             self._apply_pragmas(conn)
@@ -679,7 +685,7 @@ class Store:
                 raise LedgerError("CORRUPT_LEDGER")
         except sqlite3.Error as exc:
             conn.close()
-            raise LedgerError("CORRUPT_LEDGER") from exc
+            raise self._sqlite_open_error(exc) from exc
         self._ensure_v2(conn)
         self.conn = conn
         return conn

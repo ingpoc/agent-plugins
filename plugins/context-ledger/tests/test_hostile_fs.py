@@ -163,6 +163,7 @@ class HostileFsTests(unittest.TestCase):
         self.assertNotIn("Traceback", blob)
         self.assertNotIn("UnicodeDecodeError", blob)
         self.assertNotIn("Symlink loop", blob)
+        self.assertNotIn('File "', blob)
         if proc.returncode == 0:
             return
         self.assertEqual(proc.returncode, 2, proc.stderr)
@@ -210,11 +211,12 @@ class HostileFsTests(unittest.TestCase):
                 shutil.copytree(ROOT, plugin, ignore=shutil.ignore_patterns("__pycache__", "tests"))
                 lock = plugin / "requirements.lock"
                 self._apply_external(lock, case)
-                doctor = _run(
-                    [sys.executable, str(plugin / "bin" / "context_ledger.py"), "--data", str(self.data), "doctor"],
-                    self.home,
-                )
-                self._assert_cli(doctor)
+                for command in ("doctor", "setup"):
+                    proc = _run(
+                        [sys.executable, str(plugin / "bin" / "context_ledger.py"), "--data", str(self.data), command],
+                        self.home,
+                    )
+                    self._assert_cli(proc)
                 serve = _run(
                     [str(plugin / "bin" / "context-ledger-mcp"), "--data", str(self.data), "serve"],
                     self.home,

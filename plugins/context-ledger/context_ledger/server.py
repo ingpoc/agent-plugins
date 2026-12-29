@@ -69,7 +69,7 @@ def _call(fn, arguments: dict[str, Any], *, structured: bool = True) -> CallTool
         payload = ok(data)
         return _result(payload, is_error=False, structured=structured)
     except LedgerError as exc:
-        if exc.code == "UNAVAILABLE":
+        if exc.code in {"UNAVAILABLE", "CORRUPT_LEDGER"}:
             return _result(
                 mcp_unavailable_body(exc.message), is_error=True, structured=structured
             )

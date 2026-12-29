@@ -84,6 +84,15 @@ def _lock_sha() -> str:
     return hashlib.sha256(LOCK_PATH.read_bytes()).hexdigest()
 
 
+def _lock_unreadable(data: Path) -> int:
+    return _unavailable(
+        "lock_unreadable",
+        "runtime.lock",
+        "reinstall the context-ledger plugin package",
+        data,
+    )
+
+
 def _runtime_dir(data: Path, sha: str) -> Path:
     return data / "runtime" / sha
 
@@ -350,6 +359,10 @@ def _cmd_setup(data: Path, args: list[str]) -> int:
         return _err("INVALID_ARGUMENT")
     if not LOCK_PATH.is_file():
         return _err("UNAVAILABLE")
+    try:
+        LOCK_PATH.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return _lock_unreadable(data)
     if not _python_supported() or not _sqlite_fts5_ok():
         return _err("UPGRADE_REQUIRED")
     sha = _lock_sha()
@@ -393,10 +406,14 @@ def _cmd_setup(data: Path, args: list[str]) -> int:
         pip_cmd.extend(["--no-index", "--find-links", str(wheelhouse)])
     env = os.environ.copy()
     env["PYTHONNOUSERSITE"] = "1"
-    proc = subprocess.run(pip_cmd, cwd=str(PLUGIN_ROOT), env=env, capture_output=True, text=True)
+    proc = subprocess.run(pip_cmd, cwd=str(PLUGIN_ROOT), env=env, capture_output=True)
     if proc.returncode != 0:
-        sys.stderr.write(proc.stderr[-2000:] if proc.stderr else "")
-        return _err("UNAVAILABLE")
+        return _unavailable(
+            "runtime_install_failed",
+            "runtime.install",
+            f"python3 bin/context_ledger.py --data {shlex.quote(str(data))} setup --repair",
+            data,
+        )
     smoke_import = "import mcp, jsonschema, sqlite3"
     if sys.platform == "darwin":
         smoke_import = "import objc; " + smoke_import

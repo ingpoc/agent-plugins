@@ -11,6 +11,7 @@ from context_ledger.contracts import LedgerError, canonical_json, fail_dict, ok
 from context_ledger.store import (
     Store,
     bind_ledger,
+    load_binding,
     cli_quote,
     doctor_command,
     init_ledger,
@@ -78,6 +79,18 @@ def _bound_repair(message: str | None, plugin_data: Path) -> str:
 
 
 def _doctor_unavailable(exc: LedgerError, plugin_data: Path) -> LedgerError:
+    if exc.code == "CORRUPT_LEDGER":
+        details = dict(exc.details)
+        details.setdefault("reason", "ledger_corrupt")
+        details.setdefault("check", "ledger.open")
+        details.setdefault("runtime", {"python": sys.executable, "python_version": ".".join(map(str, sys.version_info[:3]))})
+        db = plugin_data / "ledger" / "ledger.sqlite3"
+        try:
+            db = Path(load_binding(plugin_data)["ledger_dir"]) / "ledger.sqlite3"
+        except (OSError, RuntimeError, UnicodeError, ValueError, LedgerError):
+            pass
+        details.setdefault("remediation", restore_backup_remediation(db, plugin_data))
+        return LedgerError(exc.code, retryable=False, message=exc.message, details=details)
     if exc.code != "UNAVAILABLE":
         return exc
     details = dict(exc.details)
