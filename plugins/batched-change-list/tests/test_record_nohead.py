@@ -1,4 +1,6 @@
 """Record against a repository that has no commits yet."""
+import importlib.machinery
+import importlib.util
 import json
 import os
 import subprocess
@@ -112,6 +114,64 @@ class RecordNoHeadTests(unittest.TestCase):
         retry = self.bcl("record", "ISSUE-01", "--outcome", "blocked", "--note", "hook removed")
         self.assertEqual(retry.returncode, 0, retry.stderr)
         self.assertEqual(self.finding(self.live, "ISSUE-01")["status"], "blocked")
+        self.assertEqual(self.live.read_bytes(), self.data.read_bytes())
+
+    def load_bcl(self):
+        loader = importlib.machinery.SourceFileLoader("bcl_record_nohead", str(BCL))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        return module
+
+    def test_failed_record_keeps_a_batch_written_after_the_first_unlock(self):
+        previous_env = {key: os.environ.get(key) for key in self.env}
+        os.environ.update(self.env)
+        self.addCleanup(lambda: [
+            os.environ.pop(key, None) if value is None else os.environ.__setitem__(key, value)
+            for key, value in previous_env.items()
+        ])
+        bcl = self.load_bcl()
+        real_batch = bcl._manage_batch
+        injected = {"done": False}
+
+        def wrapped(live_path, report, base, operations, extra=()):
+            result = real_batch(live_path, report, base, operations, extra)
+            if (result.returncode == 0 and not injected["done"] and operations
+                    and operations[0].get("id") == "ISSUE-01"):
+                injected["done"] = True
+                second = subprocess.run(
+                    [sys.executable, str(MANAGE), "batch", str(live_path), "-",
+                     "--render", str(self.page)],
+                    input=json.dumps([{"action": "record-outcome", "id": "ISSUE-02",
+                                       "outcome": "blocked", "note": "gap ISSUE-02"}]),
+                    env=self.env, capture_output=True, text=True,
+                )
+                self.assertEqual(second.returncode, 0, second.stderr)
+            return result
+
+        self.install_hook("pre-commit", "#!/bin/sh\necho rejecting pre-commit >&2\nexit 1\n")
+        bcl._manage_batch = wrapped
+        argv = [str(BCL), "--data", str(self.data), "record", "ISSUE-01",
+                "--outcome", "blocked", "--note", "gap race"]
+        previous_argv = sys.argv
+        sys.argv = argv
+        try:
+            try:
+                code = bcl.main()
+            except SystemExit as error:
+                code = error.code if isinstance(error.code, int) else 1
+        finally:
+            sys.argv = previous_argv
+            bcl._manage_batch = real_batch
+        self.assertTrue(injected["done"])
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.finding(self.live, "ISSUE-02")["status"], "blocked")
+        self.assertEqual(self.finding(self.live, "ISSUE-02")["verification"], "gap ISSUE-02")
+        self.assertEqual(self.live.read_bytes(), self.data.read_bytes())
+        (self.home / ".git/hooks/pre-commit").unlink()
+        retry = self.bcl("record", "ISSUE-01", "--outcome", "blocked", "--note", "retry after gap")
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertEqual(self.finding(self.live, "ISSUE-02")["status"], "blocked")
         self.assertEqual(self.live.read_bytes(), self.data.read_bytes())
 
     def test_failed_record_keeps_a_concurrent_tracker_write(self):

@@ -1,6 +1,6 @@
 ## 0.2.3
 
-- `bcl record` snapshots a repository that has no commits yet. A failed snapshot restores the live tracker, report, unsnapshotted marker, in-repo snapshot, and git index together, and it leaves a concurrent tracker write in place with the in-repo copy matching live. A snapshot commit that already landed is not rolled back.
+- `bcl record` snapshots a repository that has no commits yet. A failed snapshot restores the live tracker, report, unsnapshotted marker, in-repo snapshot, and git index together only when the live tracker is still exactly the first record write. A later tracker write stays, with the in-repo copy matching live. A snapshot commit that already landed is not rolled back.
 
 ## 0.2.2
 

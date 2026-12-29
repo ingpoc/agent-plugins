@@ -4624,7 +4624,12 @@ def run(args, parser):
         parser.exit(2, f"manage-findings: {error}\n")
 
 
+last_batch_receipt = None
+
+
 def main(argv=None):
+    global last_batch_receipt
+    last_batch_receipt = None
     parser = parser_for()
     args = parser.parse_args(argv)
     if args.command in {'audit', 'list', 'get'}:
@@ -4636,7 +4641,10 @@ def main(argv=None):
             with tracker_lock.exclusive_lock(tracker_lock.tracker_lock_path(args.data)):
                 if args.command == "batch":
                     with tracker_lock.exclusive_lock(tracker_lock.tracker_lock_path(args.data.resolve().parent)):
-                        return run(args, parser)
+                        code = run(args, parser)
+                        if not code:
+                            last_batch_receipt = hashlib.sha256(Path(args.data).read_bytes()).hexdigest()
+                        return code
                 return run(args, parser)
     except (OSError, RuntimeError) as error:
         parser.exit(2, f'manage-findings: tracker lock failed: {error}\n')

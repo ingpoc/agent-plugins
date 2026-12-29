@@ -824,28 +824,27 @@ def _restore_index(home, rel, prior_line):
                    check=True)
 
 
-def _rollback_record(record, live, report, prior, written_live):
+def _rollback_record(record, live, report, prior, receipt):
     """Restore every record artifact, or none. Never undo a landed snapshot commit."""
     live = Path(live)
     home = Path(record["home"]) if record.get("home") else None
-    if home and home.exists() and _snapshot_commit_landed(home, record, prior):
-        return
     lock_paths = [tracker_lock.tracker_lock_path(live)]
     if home and home.exists():
         lock_paths.insert(0, live_state.snapshot_lock_path(home))
 
     def restore():
+        if home and home.exists() and _snapshot_commit_landed(home, record, prior):
+            return
         current = live.read_bytes()
+        current_receipt = hashlib.sha256(current).hexdigest()
         if home and home.exists():
             _restore_index(home, record["snapshot"], prior["index_snapshot"])
             _restore_index(home, record["html"], prior["index_html"])
-        if current != written_live:
-            # Concurrent write stays. Point the in-repo copy at live so retry is not exit 2.
+        if receipt is None or current_receipt != receipt:
             if home and home.exists():
                 snapshot = home / record["snapshot"]
                 snapshot.write_bytes(current)
-                live.with_suffix(".unsnapshotted").write_text(
-                    hashlib.sha256(current).hexdigest() + "\n")
+                live.with_suffix(".unsnapshotted").write_text(current_receipt + "\n")
             return
         _restore_bytes(live, prior["live"])
         _restore_bytes(live.with_suffix(".unsnapshotted"), prior["marker"])
@@ -1584,7 +1583,9 @@ def _manage_batch(live, report, base, operations, extra=()):
     this process already holds. The batch itself is the small part.
     """
     argv = ["batch", str(live), "-", "--render", str(report), "--base", str(base), *map(str, extra)]
-    return _manage_in_process(argv, json.dumps(operations))
+    result = _manage_in_process(argv, json.dumps(operations))
+    result.receipt = manage_findings.last_batch_receipt if result.returncode == 0 else None
+    return result
 
 def _git(cwd, *args):
     return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
@@ -2364,11 +2365,11 @@ def _main():
         if result.returncode:
             sys.stderr.write(result.stderr or result.stdout)
             raise SystemExit(result.returncode)
-        written_live = live.read_bytes()
+        receipt = result.receipt
         try:
             _snapshot_after_write(record, live)
         except Exception as error:
-            _rollback_record(record, live, report, prior, written_live)
+            _rollback_record(record, live, report, prior, receipt)
             print(f"bcl: record snapshot failed; {error}", file=sys.stderr)
             raise SystemExit(1)
         saved = next(row for row in json.loads(live.read_text())["findings"] if row.get("id") == identifier)
