@@ -163,7 +163,10 @@ class SequentialTakeoverTests(unittest.TestCase):
         self.assertNotEqual(out.get("error_type"), "user_takeover", out)
         self.assertIn("set_value:4", log)
         # No check before the first resumed step (step 2); one check before step 3.
-        self.assertEqual(log.count("takeover_probe:check"), 1, log)
+        # Checks only before step 3 (before its action and again after its reads).
+        self.assertGreaterEqual(log.count("takeover_probe:check"), 1, log)
+        self.assertLess(log.index("takeover_probe:check"), log.index("set_value:4"), log)
+        self.assertNotIn("click", log, log)
 
 
 class FakeGuard:
@@ -286,6 +289,131 @@ class WaitStepTakeoverTests(unittest.TestCase):
     def test_quiet_wait_runs_all_steps(self):
         out, log = self._act(False)
         self.assertNotEqual(out.get("error_type"), "user_takeover", (out, log))
+
+
+class BetweenStepsTakeoverTests(unittest.TestCase):
+    """Sequential plan: input lands after the previous step's mark, during the
+    next step's observation RPCs, before its action."""
+
+    def test_input_between_steps_pauses_before_next_action(self):
+        import sys
+        guard = FakeGuard()
+        log = []
+        backend = wait_backend(guard, log)
+        holder = next(m for m in list(sys.modules.values())
+                      if str(getattr(m, "__file__", "") or "").endswith("compact_backend.py"))
+        # steps: focus, wait 0, set_checked (noop), set_value.
+        # Inject user input right after the mark that follows the wait step's
+        # predecessor... instead: inject on the first observation after step 0.
+        steps = [{"op": "focus"}, {"action": "set_value", "label": "City", "value": "Pune"},
+                 {"action": "set_value", "label": "City", "value": "Pune"}]
+        state = {"injected": False}
+        orig_backend_rpc = None
+        out = None
+        # Patch FakeGuard via backend client: wrap get_app_state by subclassing in wait_backend is fixed.
+        # Simpler: monkeypatch time not needed; inject when mark happens by wrapping guard.mark.
+        orig_mark = guard.mark
+        marks = {"n": 0}
+
+        def mark_and_user():
+            orig_mark()
+            marks["n"] += 1
+            if marks["n"] == 1:
+                guard.advance(0.2)
+                guard.input_now()  # user moves mouse between step 0 and step 1
+                guard.advance(0.2)
+        guard.mark = mark_and_user
+        # observation RPCs take time
+        out = backend.act("App", {"steps": steps, "allow_unverified": True})
+        self.assertEqual(out.get("error_type"), "user_takeover", (out, log))
+        self.assertEqual(out.get("stopped_step"), 1, (out, log))
+        self.assertFalse(any(x.startswith("set_value") for x in log), log)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+class BetweenStepsTakeoverTests(unittest.TestCase):
+    """Sequential plan on a real-time fake clock. Observation RPCs take 80 ms
+    each; the user moves the mouse 100 ms after the previous step's mark, i.e.
+    between steps, before the next step dispatches."""
+
+    def _run(self, user_between):
+        import sys
+        guard = FakeGuard()
+        log = []
+        marks = {"n": 0}
+        orig_mark = guard.mark
+
+        def mark():
+            orig_mark()
+            marks["n"] += 1
+        guard.mark = mark
+
+        class Backend(compact_mcp.CUABackend):
+            def __init__(self):
+                pass
+
+            def _rpc(self, fn, *, retry=True):
+                class Client:
+                    bacon = 0
+
+                    def get_app_state(self, app, **kwargs):
+                        guard.advance(0.08)
+                        if user_between and marks["n"] == 1 and not log.count("user"):
+                            guard.advance(0.02)
+                            guard.input_now()
+                            log.append("user")
+                        return {"app": app, "windowId": 44, "text": '[4] AXTextField "City" value=""',
+                                "elements": [{"element_index": 1, "role": "AXCheckBox", "label": "Bacon", "value": 0},
+                                     {"element_index": 4, "role": "AXTextField", "label": "City", "value": ""}]}
+
+                    def list_apps(self):
+                        guard.advance(0.01)
+                        return []
+
+                    def execute_plan(self, app, steps, **kwargs):
+                        raise AssertionError("sequential plan must not execute_plan")
+
+                    def set_value(self, app, element, value, window_id=None):
+                        log.append(f"set_value:{element}")
+                        guard.advance(0.3)
+                        return {"ok": True, "method": "ax-set-value"}
+
+                    def click(self, app, **kwargs):
+                        log.append("click")
+                        guard.advance(0.3)
+                        self.bacon = 1
+                        return {"ok": True, "method": "ax-press"}
+
+                    def call(self, method, params=None, **kwargs):
+                        op = (params or {}).get("op")
+                        log.append(f"{method}:{op}")
+                        if method == "takeover_probe" and op == "mark":
+                            guard.mark()
+                        if method == "takeover_probe" and op == "check":
+                            return {"ok": True, "user_takeover": guard.check()}
+                        return {"ok": True}
+
+                return fn(Client())
+
+        steps = [{"action": "set_checked", "label": "Bacon", "checked": False},
+                 {"action": "set_value", "label": "City", "value": "Pune"},
+                 {"action": "set_value", "label": "City", "value": "Pune"}]
+        out = Backend().act("App", {"steps": steps, "allow_unverified": True})
+        return out, log
+
+    def test_input_between_steps_pauses_before_next_action(self):
+        out, log = self._run(True)
+        self.assertEqual(out.get("error_type"), "user_takeover", (out, log))
+        self.assertEqual(out.get("stopped_step"), 1, (out, log))
+        self.assertEqual(out.get("resume_from"), 1, (out, log))
+        self.assertNotIn("set_value:4", log, log)
+
+    def test_no_input_between_steps_runs_all(self):
+        out, log = self._run(False)
+        self.assertNotEqual(out.get("error_type"), "user_takeover", (out, log))
+        self.assertEqual(log.count("set_value:4"), 2, log)
 
 
 if __name__ == "__main__":

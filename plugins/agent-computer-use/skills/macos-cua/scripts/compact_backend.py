@@ -11,6 +11,17 @@ import time
 from pathlib import Path
 from typing import Any
 
+# RPCs that never post input; the takeover check waits for the first that can.
+_TAKEOVER_READ_METHODS = frozenset({
+    "get_app_state", "list_apps", "runtime_contract", "takeover_probe", "hide_agent_cursor",
+    "cursor_status", "list_windows", "screenshot",
+})
+_TAKEOVER_READ_METHODS_TYPED = ("get_app_state", "list_apps")
+_TAKEOVER_ACTION_METHODS = (
+    "click", "press_key", "hold_key", "type_text", "scroll", "set_value", "select_text",
+    "perform_secondary_action", "drag", "open_item", "execute_plan",
+)
+
 from state_delta import action_state_text
 from compact_verification import (
     apply_screenshot_policy,
@@ -391,14 +402,76 @@ class CUABackend:
                 results = []
                 after_new = arguments.get("_after_new_document") is True
                 probe = len(steps) > 1 and hasattr(client, "call")
+                # Check for user input right before the step's first action RPC,
+                # not at loop start: the step's own observation RPCs (state,
+                # list_apps) sit between the previous mark and its dispatch, and
+                # a check at loop start lands < slack (50 ms) after the mark, so
+                # the guard ignored any input there.
+                gate = {"armed": False, "index": 0, "hit": None}
+                raw_call = getattr(client, "call", None)
+                if probe and callable(raw_call):
+                    def check_now():
+                        checked = raw_call("takeover_probe", {"op": "check"}, retry=False)
+                        if isinstance(checked, dict) and checked.get("user_takeover") is True:
+                            gate["hit"] = gate["index"]
+                            return True
+                        return False
+
+                    def gated_call(method, params=None, *a, _raw=raw_call, **kw):
+                        if gate["hit"] is not None and method not in _TAKEOVER_READ_METHODS:
+                            return {"ok": False, "dispatched": False, "error_type": "user_takeover",
+                                    "error": "user_takeover"}
+                        if gate["armed"] and method not in _TAKEOVER_READ_METHODS:
+                            gate["armed"] = False
+                            if check_now():
+                                return {"ok": False, "dispatched": False, "error_type": "user_takeover",
+                                        "error": "user_takeover"}
+                        result = _raw(method, params, *a, **kw)
+                        if gate["armed"] and method in _TAKEOVER_READ_METHODS and method != "takeover_probe":
+                            if check_now():
+                                gate["armed"] = False
+                        return result
+                    client.call = gated_call
+                    # Typed client methods call self.call; wrap them too for
+                    # clients whose typed methods bypass call.
+                    for name in _TAKEOVER_READ_METHODS_TYPED:
+                        fn = getattr(client, name, None)
+                        if not callable(fn):
+                            continue
+
+                        def gated_read(*a, _fn=fn, **kw):
+                            result = _fn(*a, **kw)
+                            if gate["armed"] and check_now():
+                                gate["armed"] = False
+                            return result
+                        setattr(client, name, gated_read)
+                    for name in _TAKEOVER_ACTION_METHODS:
+                        fn = getattr(client, name, None)
+                        if not callable(fn) or name == "call":
+                            continue
+
+                        def gated_method(*a, _fn=fn, **kw):
+                            if gate["hit"] is not None:
+                                return {"ok": False, "dispatched": False, "error_type": "user_takeover",
+                                        "error": "user_takeover"}
+                            if gate["armed"]:
+                                gate["armed"] = False
+                                if check_now():
+                                    return {"ok": False, "dispatched": False, "error_type": "user_takeover",
+                                            "error": "user_takeover"}
+                            return _fn(*a, **kw)
+                        setattr(client, name, gated_method)
                 for index, step in enumerate(steps):
                     if index < resume_from:
                         continue
                     if probe and index > resume_from:
-                        checked = client.call("takeover_probe", {"op": "check"}, retry=False)
-                        if isinstance(checked, dict) and checked.get("user_takeover") is True:
-                            takeover = {"completed_steps": index}
-                            break
+                        gate["armed"], gate["index"] = True, index
+                        if isinstance(step, dict) and step.get("wait") is not None:
+                            # A wait sends no action RPC: check just before it.
+                            gate["armed"] = False
+                            if check_now():
+                                takeover = {"completed_steps": index}
+                                break
                     if not isinstance(step, dict):
                         results.append({"ok": False, "error": "step must be an object"})
                         break
@@ -408,7 +481,19 @@ class CUABackend:
                     item = self._normalize_step_result(
                         self._one(client, app, step, after_new_document=after_new)
                     )
+                    if gate["hit"] is not None:
+                        takeover = {"completed_steps": gate["hit"]}
+                        break
                     results.append(item)
+                    if gate["armed"] and item.get("ok") is True:
+                        # Step posted no input (e.g. checkbox already set): check
+                        # now and keep the baseline so the window stays open.
+                        gate["armed"] = False
+                        if check_now():
+                            takeover = {"completed_steps": index + 1}
+                            break
+                        continue
+                    gate["armed"] = False
                     # A wait posts no input: keep the baseline so input during the
                     # wait still counts at the next check.
                     if probe and not is_wait:
