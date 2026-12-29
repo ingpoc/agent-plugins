@@ -409,20 +409,30 @@ class ServeSwitchTests(_ServerCase):
             data.mkdir()
             (data / "binding.json").write_text("{}\n", encoding="utf-8")
             env = self._env(home, CONTEXT_LEDGER_MCP_TOKEN=TOKEN, CONTEXT_LEDGER_MCP_URL=url)
-            proc = self._launcher(["--data", str(data), "serve"], env, '{"jsonrpc":"2.0","id":1,"method":"initialize"}\n')
+            stdin = (
+                '{"jsonrpc":"2.0","id":1,"method":"initialize","params":'
+                '{"protocolVersion":"2024-11-05","capabilities":{},'
+                '"clientInfo":{"name":"bridge-test","version":"0"}}}\n'
+                '{"jsonrpc":"2.0","method":"notifications/initialized"}\n'
+                '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":'
+                '{"name":"find","arguments":{"query":"alpha"}}}\n'
+            )
+            proc = self._launcher(["--data", str(data), "serve"], env, stdin)
             env_default = self._env(
                 home,
                 CONTEXT_LEDGER_MCP_TOKEN=TOKEN,
                 CONTEXT_LEDGER_MCP_URL=url,
                 CONTEXT_LEDGER_DATA=str(data),
             )
-            proc_default = self._launcher(["serve"], env_default, '{"jsonrpc":"2.0","id":1,"method":"initialize"}\n')
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("UNAVAILABLE", proc.stderr)
-        self.assertNotIn("LEDGER_UNBOUND", proc.stderr)
+            proc_default = self._launcher(["serve"], env_default, stdin)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("LEDGER_UNAVAILABLE", proc.stdout)
+        self.assertNotIn("LEDGER_UNBOUND", proc.stdout + proc.stderr)
+        self.assertNotIn(str(data), proc.stdout + proc.stderr)
         self._assert_token_hidden(proc)
-        self.assertNotEqual(proc_default.returncode, 0)
-        self.assertIn("UNAVAILABLE", proc_default.stderr)
+        self.assertEqual(proc_default.returncode, 0, proc_default.stderr)
+        self.assertIn("LEDGER_UNAVAILABLE", proc_default.stdout)
+        self.assertNotIn(str(data), proc_default.stdout + proc_default.stderr)
         self.assertEqual(self.httpd.seen, [])
 
     def test_token_without_binding_does_not_bridge(self) -> None:
