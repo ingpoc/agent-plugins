@@ -251,12 +251,121 @@ final class AXTreeWalker: @unchecked Sendable {
         }) {
             return partial
         }
+        // Exclude multi-line document bodies (AXTextArea) from loose value matching
+        // so an unmatched control label never clicks into an editor document.
         if let val = snapshot.elements.first(where: {
-            ($0.value).map { (axNorm($0) ?? "").lowercased().contains(needle) } == true
+            $0.role != "AXTextArea"
+                && ($0.value).map { (axNorm($0) ?? "").lowercased().contains(needle) } == true
         }) {
             return val
         }
         return nil
+    }
+
+    enum ClickLabelResolution {
+        case match(AXElement)
+        case ambiguous([AXElement])
+        case weak(AXElement, kind: String)
+        case missing
+    }
+
+    /// Click gate: one exact control clicks; several exact controls are
+    /// ambiguous; an alias/substring/value-only hit is weak. A match nested
+    /// inside another match (a button's own text child) is the same control.
+    func resolveClickLabel(_ snapshot: AXSnapshot, label: String) -> ClickLabelResolution {
+        let needle = (axNorm(label) ?? "").lowercased()
+        guard !needle.isEmpty else { return .missing }
+        func norm(_ raw: String?) -> String? {
+            raw.flatMap { axNorm($0) }?.lowercased()
+        }
+        let exact = snapshot.elements.filter { norm($0.label) == needle }
+        if !exact.isEmpty {
+            return clickOutcome(exact, in: snapshot, weakKind: nil)
+        }
+        for alias in Self.labelAliases[needle] ?? [] {
+            let aliased = snapshot.elements.filter { norm($0.label) == alias }
+            if !aliased.isEmpty {
+                return clickOutcome(aliased, in: snapshot, weakKind: "alias")
+            }
+        }
+        let partial = snapshot.elements.filter { norm($0.label)?.contains(needle) == true }
+        if !partial.isEmpty {
+            return clickOutcome(partial, in: snapshot, weakKind: "substring")
+        }
+        let valued = snapshot.elements.filter {
+            $0.role != "AXTextArea" && norm($0.value)?.contains(needle) == true
+        }
+        if !valued.isEmpty {
+            return clickOutcome(valued, in: snapshot, weakKind: "value")
+        }
+        return .missing
+    }
+
+    /// Label + element_index: the indexed element must match exactly or by
+    /// explicit alias, or be the one control the label resolves to uniquely.
+    /// A substring hit (index of "Don't Save" for "Save") is refused.
+    func clickIndexAgrees(_ snapshot: AXSnapshot, element: AXElement, label: String) -> Bool {
+        let needle = (axNorm(label) ?? "").lowercased()
+        guard !needle.isEmpty else { return false }
+        if let own = element.label.flatMap({ axNorm($0) })?.lowercased() {
+            if own == needle || (Self.labelAliases[needle] ?? []).contains(own) { return true }
+        }
+        let resolved: AXElement?
+        switch resolveClickLabel(snapshot, label: label) {
+        case .match(let el): resolved = el
+        case .weak(let el, _): resolved = el
+        case .ambiguous, .missing: resolved = nil
+        }
+        guard let resolved else { return false }
+        return resolved.index == element.index || isDescendant(element, of: resolved, in: snapshot)
+    }
+
+    private func isDescendant(_ element: AXElement, of ancestor: AXElement, in snapshot: AXSnapshot) -> Bool {
+        let byIndex = Dictionary(snapshot.elements.map { ($0.index, $0) }, uniquingKeysWith: { a, _ in a })
+        var parent = element.parentIndex
+        var hops = 0
+        while let p = parent, hops < snapshot.elements.count {
+            if p == ancestor.index { return true }
+            parent = byIndex[p]?.parentIndex
+            hops += 1
+        }
+        return false
+    }
+
+    private func clickOutcome(
+        _ matches: [AXElement], in snapshot: AXSnapshot, weakKind: String?
+    ) -> ClickLabelResolution {
+        let byIndex = Dictionary(snapshot.elements.map { ($0.index, $0) }, uniquingKeysWith: { a, _ in a })
+        let matched = Set(matches.map(\.index))
+        let outer = matches.filter { candidate in
+            var parent = candidate.parentIndex
+            var hops = 0
+            while let p = parent, hops < snapshot.elements.count {
+                if matched.contains(p) { return false }
+                parent = byIndex[p]?.parentIndex
+                hops += 1
+            }
+            return true
+        }
+        if outer.count > 1 { return .ambiguous(outer) }
+        guard let only = outer.first else { return .missing }
+        if let weakKind { return .weak(only, kind: weakKind) }
+        return .match(only)
+    }
+
+    func elementMatchesLabel(_ el: AXElement, label: String) -> Bool {
+        let needle = (axNorm(label) ?? "").lowercased()
+        guard !needle.isEmpty else { return false }
+        if let raw = el.label, let norm = axNorm(raw)?.lowercased() {
+            if norm == needle || norm.contains(needle) { return true }
+            if (Self.labelAliases[needle] ?? []).contains(norm) { return true }
+        }
+        if el.role != "AXTextArea",
+           let rawVal = el.value, let normVal = axNorm(rawVal)?.lowercased(),
+           normVal.contains(needle) {
+            return true
+        }
+        return false
     }
 
     func findElementByIndex(_ snapshot: AXSnapshot, index: Int) -> AXElement? {

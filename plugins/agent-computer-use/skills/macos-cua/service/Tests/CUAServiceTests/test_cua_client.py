@@ -85,6 +85,22 @@ class TestCUAClientUnit(unittest.TestCase):
             "click", {"app": "Finder", "label": "Apps"}, retry=False
         )
 
+    def test_explicit_null_resume_reaches_validation(self):
+        client = CUAClient("/tmp/test.sock")
+        client.call = MagicMock()
+        client.execute_plan("Finder", [{"method": "wait"}], resume_from=None)
+        self.assertIn("resume_from", client.call.call_args.args[1])
+        self.assertIsNone(client.call.call_args.args[1]["resume_from"])
+
+    def test_stage_cannot_recover_to_installed_service(self):
+        with patch.dict(os.environ, MACOS_CUA_TEST_SOCKET="/tmp/test.sock"):
+            client = CUAClient()
+            self.assertEqual(client.socket_path, "/tmp/test.sock")
+            with patch.object(client, "_probe", side_effect=FileNotFoundError), patch.object(client, "_recover") as recover:
+                with self.assertRaises(cua_client.CUAServiceUnavailable):
+                    client.connect(timeout=0)
+                recover.assert_not_called()
+
     def test_native_plan_disables_retry(self):
         client = CUAClient("/tmp/test.sock")
         client.call = MagicMock(return_value={"ok": True})

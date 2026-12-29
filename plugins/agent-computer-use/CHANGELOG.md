@@ -1,3 +1,22 @@
+## 0.2.174
+
+- Reject malformed MCP state and action fields before opening an app. Sequential plans require an explicit successful validation reply with no dispatch. Direct and batched clicks accept counts from 1 through 3.
+
+- MCP `act` scroll runs the verified scroll ladder (visible range, scroll bar, or element frames), falls back wheel -> AX page action -> Page key, supports left/right, and fails with `error_code: scroll_no_effect` when nothing moved; CUAService scroll accepts left/right wheel events.
+- Click labels that match multiple controls fail before dispatch with `ambiguous_target`, and alias/substring/value-only matches fail with `weak_match`, listing candidates; stale loose `element_index` pairs are refused; `execute_plan` preserves earlier step results with `failed_step` and partial dispatch on a later refusal.
+- MCP `act` typing refuses newlines with `newline_may_submit` (matching the CLI) unless `allow_newline: true` is set; `set_value` still writes multiline content.
+- Multi-step MCP plans pause with `error_type: user_takeover` (`completed_steps`, `stopped_step`, `resume_from`, `hint`) when user input occurs between steps or during a `wait` step (a wait no longer moves the takeover baseline); sequential MCP plans check for user input right before the next step's action instead of right after the previous step, so input between steps is no longer missed; `act` `resume_from` continues without replaying completed steps.
+- MCP `act` accepts opt-in `expect: {visual_change: true, region?}` to verify AX-silent changes via before/after window image diff (`changed_ratio`, `bbox`, `no_visual_change`), cleaning up temporary captures by default.
+- Resuming a plan that starts with `cmd+n`/`cmd+t` no longer reopens the document: `resume_from`, `completed_steps`, `stopped_step` and `failed_step` use the caller's original step numbering across the new-document split; the MCP newline refusal reports `failure.failed_step` 1-based like other failures.
+- Plans with `cmd+n`/`cmd+t` followed by more steps run as one sequential plan instead of being split into two `act` calls: one step numbering, one takeover baseline and one result list span the new document. Input during the settle wait after `cmd+n` pauses before the next step, a refusal right after `cmd+n` reports `partial: true` and `dispatched: true` with the `cmd+n` result kept, and `resume_from` never replays `cmd+n`.
+- `resume_from` defaults to 0 when omitted. The wire protocol rejects explicit null. Other invalid values including `false`, `true`, strings, floats, negatives and values at or past the step count are refused before dispatch with `invalid_argument` and `dispatched: false`, naming the valid range; the `execute_plan` RPC and `cua_client` reject the same values instead of coercing them.
+- `execute_plan` argument validation lives only in Swift, checked on the raw JSON before dispatch: `resume_from`, window ids, `allow_unlanded`, the steps array and every step field must have the right type and range (JSON `1.0` is no longer read as 1); bad values return `invalid_argument` with `dispatched: false` and the rule. `cua_client` and the MCP step compiler pass values unchanged, sequential MCP plans are checked by Swift with `validate_only`, and `macos-cua run` forwards an execute_plan request unchanged.
+
+## 0.2.173
+
+- Fail closed before dispatch when a click specifies an unmatched `label`: never fall back to blind `x`/`y` coordinate clicks (`cgevent-click-pid`), verify `label` when paired with `element_index`, and exclude `AXTextArea` document bodies from loose label-value matching.
+- Add client quickstart and read-only compact `bin/acu status --short`.
+
 ## 0.2.172
 
 - Island Dot badge draws Dot's puffy 8-lobe cloud with two oval eyes, replacing the ring-and-dot placeholder.

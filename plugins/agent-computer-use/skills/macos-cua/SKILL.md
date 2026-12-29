@@ -8,19 +8,19 @@ allowed-tools: Bash, Read
 
 Editing? Read [principles.md](principles.md) first.
 
-CUAService is the only visible-cursor owner; its MCP exposes `state` and `act`.
+CUAService alone owns visible cursor; MCP: `state`, `act`. First use: [quickstart](../../README.md#quickstart).
 
 ## Critical path
 
 **Act-first** when labels/outcomes are known: one batched `act` per app, verify from its delta. Compact `state` only for discovery or miss.
 
-**Two wall clocks.** Within-app: one batched `act`. Cross-app: one `act` per surface then switch.
+**Two wall clocks.** One batched `act` per app surface; then switch apps.
 
-**Encode friction.** Extra `state`, leftover verify/start_session, unbatched same-app acts, or chat-only recovery → app-agnostic `scripts/fast_path.py` linter/grader that **fails the old trace**, then retry. Handle in-place label changes such as Clear → All Clear from the delta. Ambiguous targets: at most one compact state call, build candidate acts, allow abstain/reobserve via `scripts/jev_act.py`, never blind-retry.
+**Encode friction.** Extra `state`, leftover verify/start_session, unbatched same-app acts, or chat-only recovery → app-agnostic `scripts/fast_path.py` linter/grader that **fails the old trace**, then retry. Reuse delta for retitles (Clear → All Clear). Ambiguous targets: at most one compact state call, build candidate acts, allow abstain/reobserve via `scripts/jev_act.py`, never blind-retry.
 
 **Input delivery (any app).** Prefer AX; expect must be a **new** value versus the before-tree (a needle already in the body is not proof).
 
-Failed Samantha starts stay visible in the menu and Dynamic Island until a new attempt or a successful start clears them.
+Failed Samantha starts stay in menu and Dynamic Island until new attempt or successful start.
 
 ## Hard bans
 
@@ -35,6 +35,6 @@ Load on demand.
 | Operate | Action detail/miss/safety/special surfaces | [workflow](references/fast-workflow.md) | `scripts/fast_path.py`, `scripts/jev_act.py`, `scripts/bench_jev_act.py` |
 | MCP / parity | Backend/display/bench | [architecture](references/architecture.md), `references/entry-contract.json` | `scripts/bench_mcp_runtime.py`, `scripts/gate_cleanup.py` |
 | Island / lifecycle | Status, approvals, credentials, Samantha | [island](references/dynamic-island.md) | — |
-| Preference | Durable site/app choice | [preferences](references/context-ledger.md) | — |
+| Preference | Durable choice | [preferences](references/context-ledger.md) | — |
 
-WhatsApp send/attach → `$whatsapp`; this skill does not send messages.
+WhatsApp send/attach → `$whatsapp` only.

@@ -2,6 +2,7 @@
 """CUAService backend used by the compact MCP adapter."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 import json
 import os
 import socket
@@ -10,6 +11,17 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+
+# RPCs that never post input; the takeover check waits for the first that can.
+_TAKEOVER_READ_METHODS = frozenset({
+    "get_app_state", "list_apps", "runtime_contract", "takeover_probe", "hide_agent_cursor",
+    "cursor_status", "list_windows", "screenshot",
+})
+_TAKEOVER_READ_METHODS_TYPED = ("get_app_state", "list_apps")
+_TAKEOVER_ACTION_METHODS = (
+    "click", "press_key", "hold_key", "type_text", "scroll", "set_value", "select_text",
+    "perform_secondary_action", "drag", "open_item", "execute_plan",
+)
 
 from state_delta import action_state_text
 from compact_verification import (
@@ -20,6 +32,8 @@ from compact_verification import (
     expectation_is_supported,
 )
 from fail_feedback import apply_failure_feedback, VERIFICATION_REQUIRED
+import visual_diff
+from visual_diff import VisualCheck, apply_visual_result, visual_request, without_visual
 from compact_form_fills import (
     compile_error_payload,
     compile_native_step,
@@ -32,6 +46,7 @@ from compact_form_fills import (
     is_label_fill_step,
     observed_window_id,
     plan_must_be_sequential,
+    plan_newline_refusal,
 )
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -46,9 +61,48 @@ META_CLIENT_CAPS = "io.modelcontextprotocol/clientCapabilities"
 META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"
 INSTRUCTIONS = (SCRIPT_DIR / "compact_instructions.txt").read_text()
 NEW_DOCUMENT_SETTLE_S = 0.6
+_CLI_FACADE: Any = None
+
+
+def _cli_facade() -> Any:
+    """The macos-cua CLI facade, which owns the verified scroll ladder."""
+    global _CLI_FACADE
+    if _CLI_FACADE is None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("macos_cua_mcp_cli", SCRIPT_DIR / "macos-cua.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _CLI_FACADE = module
+    return _CLI_FACADE
 
 
 NO_WINDOW_HINT = "App has no open window: cua_act op=open with just app shows it (no path), then act."
+
+
+def _is_new_document_key(step: dict[str, Any]) -> bool:
+    return str(step.get("key") or "").lower().replace(" ", "") in {
+        "cmd+n", "command+n", "cmd+t", "command+t",
+    }
+
+
+def preflight_plan(client, params):
+    try:
+        verdict = client.call("execute_plan", {**params, "validate_only": True}, retry=False)
+    except Exception as exc:
+        verdict = {"error": f"preflight failed: {exc}"}
+    # Fail closed: only an explicit validated verdict lets the plan run.
+    if not (isinstance(verdict, dict) and verdict.get("validated") is True
+            and verdict.get("ok") is True and verdict.get("dispatched") is False
+            and not verdict.get("error_type") and not verdict.get("error")):
+        invalid = isinstance(verdict, dict) and verdict.get("error_type") == "invalid_argument"
+        return {
+            "ok": False, "verified": False, "dispatched": False,
+            "error": (verdict.get("error") if isinstance(verdict, dict) else None)
+                     or "preflight did not validate the plan",
+            "error_type": "invalid_argument" if invalid else "preflight_failed",
+        }
+    return None
 
 
 class CUABackend:
@@ -190,35 +244,76 @@ class CUABackend:
             **({} if shown else {"error_type": "observation_incomplete", "hint": NO_WINDOW_HINT}),
         }
 
+    @staticmethod
+    def _preflight(client, app, steps, arguments):
+        """Validate sequential or mixed open plans before the first UI effect."""
+        check_steps = []
+        for step in steps:
+            if is_app_open_step(step):
+                check_steps.append({"method": "get_app_state", "params": {"raiseForInput": True}})
+                continue
+            try:
+                native = compile_native_step(step)
+            except (KeyError, TypeError, ValueError) as exc:
+                return {"ok": False, "verified": False, "dispatched": False,
+                        "error_type": "invalid_argument", "error": str(exc)}
+            if native.get("compile_error"):
+                if not is_label_fill_step(step):
+                    return compile_error_payload(native["compile_error"], arguments.get("expect"))
+                # Resolve the label after navigation. Validate its value now.
+                native = {"method": "set_value", "params": {
+                    "element_index": 0, "value": fill_value_from_step(step)}}
+            check_steps.append(native)
+        probe_params = {"app": app, "steps": check_steps}
+        if arguments.get("resume_from") is not None:
+            probe_params["resume_from"] = arguments.get("resume_from")
+        return preflight_plan(client, probe_params)
+
     def act(self, app: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        steps_in = arguments.get("steps") if isinstance(arguments.get("steps"), list) and arguments.get("steps") else [arguments]
-        if any(is_app_open_step(step) for step in steps_in):
-            shown = self._show_app_window(app)
-            rest = [step for step in steps_in if not is_app_open_step(step)]
-            if not shown.get("ok") or not rest:
-                return shown
-            if arguments.get("steps"):
-                arguments = {**arguments, "steps": rest}
-            else:
-                arguments = {k: v for k, v in arguments.items() if k not in ("op", "action")}
-        split = new_document_split(arguments)
-        if split is not None:
-            # cmd+n then typing in ONE plan pins every step to the window observed before the
-            # plan (the old document), so CUAService rightly refuses the type as
-            # type_refused_stale_document. Open the new window first, then plan the rest
-            # against it, keeping the after-new-document guard on the first step.
-            head, rest = split
-            opened = self.act(app, {"steps": head, "allow_unverified": True})
-            if not opened.get("dispatched"):
-                return opened
-            time.sleep(NEW_DOCUMENT_SETTLE_S)
-            follow = {k: v for k, v in arguments.items() if k != "steps"}
-            follow["steps"] = rest
-            follow["_after_new_document"] = True
-            return self.act(app, follow)
-        effectful = has_ui_effect(arguments)
+        steps = arguments.get("steps", [arguments])
+        if not isinstance(steps, list) or not 1 <= len(steps) <= 50 or not all(isinstance(s, dict) for s in steps):
+            return {"ok": False, "verified": False, "dispatched": False,
+                    "error_type": "invalid_argument", "error": "expected 1...50 step objects"}
+        resume_from = arguments.get("resume_from", 0)
+        if (
+            not isinstance(resume_from, int) or isinstance(resume_from, bool)
+            or resume_from < 0 or resume_from >= len(steps)
+        ):
+            valid = f"0..{len(steps) - 1}"
+            return {
+                "ok": False, "verified": False, "dispatched": False,
+                "error": (
+                    f"invalid resume_from {json.dumps(resume_from)}: must be an integer "
+                    f"step index in {valid} (0-based, less than the {len(steps)} steps)"
+                ),
+                "error_type": "invalid_argument",
+            }
+        refused = plan_newline_refusal(steps)
+        if refused is not None:
+            return refused
+        if len(steps) == 1 and is_app_open_step(steps[0]):
+            return self._show_app_window(app)
+        opening = any(map(is_app_open_step, steps))
+        # cmd+n/cmd+t followed by more steps: run the whole plan as ONE sequential
+        # plan. A native execute_plan pins every step to the window observed before
+        # the plan (the old document), so typing would be refused as
+        # type_refused_stale_document; the sequential loop re-observes the window
+        # before each step. Splitting into two act() calls lost plan state across
+        # the split (resume numbering, the takeover baseline during the settle
+        # wait, earlier results on a later refusal), so the plan is never split.
+        new_document_plan = new_document_split(arguments) is not None
+        effectful = has_ui_effect({"steps": [step for step in steps if not is_app_open_step(step)]})
         expect = arguments.get("expect")
         allow_unverified = arguments.get("allow_unverified") is True
+        visual = visual_request(expect) if effectful else None
+        if visual is not None:
+            bad_region = visual_diff.region_error(visual)
+            if bad_region:
+                return {"ok": False, "verified": False, "dispatched": False,
+                        "error": bad_region, "error_type": "invalid_expect"}
+        # AX predicates only; visual_change is checked on captures after dispatch.
+        ax_expect = without_visual(expect) if visual is not None else expect
+        ax_supported = expectation_is_supported(ax_expect)
         if effectful and not expectation_is_supported(expect) and not allow_unverified:
             early = {
                 "ok": False,
@@ -231,21 +326,41 @@ class CUABackend:
                 early, arguments=arguments, before_text="", after_text=""
             )
 
+        check = None
+
         def _run(client):
-            steps = arguments.get("steps")
-            if not isinstance(steps, list) or not steps:
-                steps = [arguments]
+            nonlocal check
+            # Keep one slot per caller step, including local opens. A leading
+            # launch is already complete when the native suffix starts.
+            start = resume_from
+            prefix = []
+            if opening:
+                refused = self._preflight(client, app, steps, arguments)
+                if refused:
+                    return refused
+                if is_app_open_step(steps[start]):
+                    shown = self._show_app_window(app)
+                    if not shown.get("ok") or start + 1 == len(steps):
+                        return shown
+                    prefix.append(shown)
+                    start += 1
+            takeover: dict[str, Any] | None = None
             # Label fills after nav/click/type must not compile against a stale
             # pre-plan snapshot — sequential _one re-resolves each fill (r9 #3).
-            use_execute_plan = hasattr(client, "execute_plan") and not plan_must_be_sequential(steps)
+            use_execute_plan = (
+                hasattr(client, "execute_plan")
+                and not plan_must_be_sequential(steps)
+                and not any(map(is_app_open_step, steps[start:]))
+                and not new_document_plan
+            )
             native_steps: list[dict[str, Any]] = []
             after_new = arguments.get("_after_new_document") is True
             elements_state: dict[str, Any] | None = None
             plan_window = None
             for step in steps:
-                if not isinstance(step, dict):
-                    native_steps = []
-                    break
+                if is_app_open_step(step):
+                    native_steps.append({"method": "get_app_state", "params": {"raiseForInput": True}})
+                    continue
                 if use_execute_plan and is_label_fill_step(step):
                     # Re-resolve immediately before each fill compile.
                     elements_state = self._get_app_state(
@@ -270,6 +385,20 @@ class CUABackend:
                 elif step.get("wait") is None:
                     after_new = False
 
+            if visual is not None:
+                pin = {"window_id": plan_window} if plan_window is not None else {}
+
+                def shot():
+                    return self._get_app_state(
+                        client, app, disableDiff=True, includeScreenshot=True, **pin
+                    )
+                check = VisualCheck(visual, keep_files=arguments.get("screenshot") is True)
+                check.take_before(shot)
+
+            if not (native_steps and use_execute_plan) and not opening:
+                refused = self._preflight(client, app, steps, arguments)
+                if refused:
+                    return refused
             if native_steps and use_execute_plan:
                 # Pin keyboard plans to the observed window so press_key /
                 # type_text children cannot land in a sibling window after a
@@ -292,7 +421,18 @@ class CUABackend:
                         client, app, includeElements=True, disableDiff=True
                     )
                     plan_window = observed_window_id(elements_state)
-                plan = client.execute_plan(app, native_steps) if plan_window is None else client.execute_plan(app, native_steps, window_id=plan_window)
+                if start:
+                    plan = client.execute_plan(app, native_steps, window_id=plan_window, resume_from=start)
+                elif plan_window is None:
+                    plan = client.execute_plan(app, native_steps)
+                else:
+                    plan = client.execute_plan(app, native_steps, window_id=plan_window)
+                if isinstance(plan, dict) and plan.get("error_type") == "invalid_argument":
+                    return {
+                        "ok": False, "verified": False, "dispatched": False,
+                        "error": plan.get("error"), "error_type": "invalid_argument",
+                    }
+                takeover = plan if isinstance(plan, dict) and plan.get("error_type") == "user_takeover" else None
                 before = plan.get("before") if isinstance(plan, dict) else {}
                 after = plan.get("after") if isinstance(plan, dict) else {}
                 raw_results = plan.get("results") if isinstance(plan, dict) else []
@@ -331,33 +471,167 @@ class CUABackend:
                 )
                 results = []
                 after_new = arguments.get("_after_new_document") is True
-                for step in steps:
-                    if not isinstance(step, dict):
-                        results.append({"ok": False, "error": "step must be an object"})
-                        break
+                for skipped in steps[:start]:
+                    if not isinstance(skipped, dict):
+                        continue
+                    if _is_new_document_key(skipped):
+                        after_new = True
+                    elif skipped.get("wait") is None:
+                        after_new = False
+                probe = len(steps) > 1 and hasattr(client, "call")
+                # Check for user input right before the step's first action RPC,
+                # not at loop start: the step's own observation RPCs (state,
+                # list_apps) sit between the previous mark and its dispatch, and
+                # a check at loop start lands < slack (50 ms) after the mark, so
+                # the guard ignored any input there.
+                gate = {"armed": False, "index": 0, "hit": None}
+                raw_call = getattr(client, "call", None)
+                if probe and callable(raw_call):
+                    def check_now():
+                        checked = raw_call("takeover_probe", {"op": "check"}, retry=False)
+                        if isinstance(checked, dict) and checked.get("user_takeover") is True:
+                            gate["hit"] = gate["index"]
+                            return True
+                        return False
+
+                    def gated_call(method, params=None, *a, _raw=raw_call, **kw):
+                        if gate["hit"] is not None and method not in _TAKEOVER_READ_METHODS:
+                            return {"ok": False, "dispatched": False, "error_type": "user_takeover",
+                                    "error": "user_takeover"}
+                        if gate["armed"] and method not in _TAKEOVER_READ_METHODS:
+                            gate["armed"] = False
+                            if check_now():
+                                return {"ok": False, "dispatched": False, "error_type": "user_takeover",
+                                        "error": "user_takeover"}
+                        result = _raw(method, params, *a, **kw)
+                        if gate["armed"] and method in _TAKEOVER_READ_METHODS and method != "takeover_probe":
+                            if check_now():
+                                gate["armed"] = False
+                        return result
+                    # A persistent MCP client must not carry a paused plan's
+                    # takeover guard into the next call.
+                    restore.callback(setattr, client, "call", raw_call)
+                    client.call = gated_call
+                    # Typed client methods call self.call; wrap them too for
+                    # clients whose typed methods bypass call.
+                    for name in _TAKEOVER_READ_METHODS_TYPED:
+                        fn = getattr(client, name, None)
+                        if not callable(fn):
+                            continue
+
+                        def gated_read(*a, _fn=fn, **kw):
+                            result = _fn(*a, **kw)
+                            if gate["armed"] and check_now():
+                                gate["armed"] = False
+                            return result
+                        restore.callback(setattr, client, name, fn)
+                        setattr(client, name, gated_read)
+                    for name in _TAKEOVER_ACTION_METHODS:
+                        fn = getattr(client, name, None)
+                        if not callable(fn) or name == "call":
+                            continue
+
+                        def gated_method(*a, _fn=fn, **kw):
+                            if gate["hit"] is not None:
+                                return {"ok": False, "dispatched": False, "error_type": "user_takeover",
+                                        "error": "user_takeover"}
+                            if gate["armed"]:
+                                gate["armed"] = False
+                                if check_now():
+                                    return {"ok": False, "dispatched": False, "error_type": "user_takeover",
+                                            "error": "user_takeover"}
+                            return _fn(*a, **kw)
+                        restore.callback(setattr, client, name, fn)
+                        setattr(client, name, gated_method)
+                for index, step in enumerate(steps):
+                    if index < start:
+                        continue
+                    if probe and index > start:
+                        gate["armed"], gate["index"] = True, index
+                        if is_app_open_step(step) or step.get("wait") is not None:
+                            # A local open or wait sends no action RPC: check just before it.
+                            gate["armed"] = False
+                            if check_now():
+                                takeover = {"completed_steps": index}
+                                break
+                    is_wait = step.get("wait") is not None
+                    if probe and is_wait and index == start:
+                        client.call("takeover_probe", {"op": "mark"}, retry=False)
                     item = self._normalize_step_result(
+                        self._show_app_window(app) if is_app_open_step(step) else
                         self._one(client, app, step, after_new_document=after_new)
                     )
+                    if gate["hit"] is not None:
+                        takeover = {"completed_steps": gate["hit"]}
+                        break
                     results.append(item)
+                    if gate["armed"] and item.get("ok") is True:
+                        # Step posted no input (e.g. checkbox already set): check
+                        # now and keep the baseline so the window stays open.
+                        gate["armed"] = False
+                        if check_now():
+                            takeover = {"completed_steps": index + 1}
+                            break
+                        continue
+                    gate["armed"] = False
+                    # A wait posts no input: keep the baseline so input during the
+                    # wait still counts at the next check.
+                    if probe and not is_wait:
+                        client.call("takeover_probe", {"op": "mark"}, retry=False)
                     if item.get("ok") is not True:
                         break
-                    key = str(step.get("key") or "").lower().replace(" ", "")
-                    if key in {"cmd+n", "command+n", "cmd+t", "command+t"}:
+                    if _is_new_document_key(step):
                         after_new = True
+                        if new_document_plan and item.get("ok") is True and index + 1 < len(steps):
+                            # Let the new window settle. No takeover mark here:
+                            # input during the settle stays "since cmd+n" and the
+                            # next step's check pauses before dispatching it.
+                            time.sleep(NEW_DOCUMENT_SETTLE_S)
                     elif step.get("wait") is None:
                         after_new = False
                 after = self._get_app_state(
                     client, app, disableDiff=True, includeScreenshot=False, includeElements=True
                 )
 
+            results = prefix + results
+            if takeover is not None:
+                if check is not None:
+                    check.cleanup()
+                stopped = int(takeover.get("completed_steps") or 0)
+                return {
+                    "ok": False,
+                    "verified": False,
+                    "dispatched": stopped > 0,
+                    "completion": "unverified",
+                    "error_type": "user_takeover",
+                    "error": f"user_takeover: paused before step {stopped}",
+                    "completed_steps": stopped,
+                    "stopped_step": stopped,
+                    "resume_from": stopped,
+                    "hint": (
+                        f"User mouse or keyboard input since the previous step; paused before step {stopped} "
+                        "(0-based). Do not continue automatically. When the user is done, re-send the same "
+                        f"steps with resume_from={stopped}."
+                    ),
+                    "results": results,
+                }
             before_text = str(before.get("text") or "") if isinstance(before, dict) else ""
             dispatched = all(item.get("ok") is True for item in results) and bool(results)
-            if dispatched and effectful and expectation_is_supported(expect):
+            # A later step refused before dispatch must not hide earlier steps that ran.
+            partial = (
+                not dispatched
+                and any(item.get("ok") is True for item in results[:-1])
+                and bool(results)
+                and results[-1].get("ok") is not True
+            )
+            if partial:
+                dispatched = True
+            if dispatched and not partial and effectful and ax_supported:
                 # AX trees can lag shell and TextEdit updates by a few hundred milliseconds.
                 deadline = time.monotonic() + 2.0
                 while True:
                     text = str(after.get("text") or "") if isinstance(after, dict) else ""
-                    if expectation_is_new(expect, before_text, text, results, after if isinstance(after, dict) else {}):
+                    if expectation_is_new(ax_expect, before_text, text, results, after if isinstance(after, dict) else {}):
                         break
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
@@ -373,13 +647,19 @@ class CUABackend:
                             after = {"running": False}
                         break
             text = str(after.get("text") or "") if isinstance(after, dict) else ""
-            if effectful and expectation_is_supported(expect):
+            if partial:
+                verified = False
+            elif effectful and visual is None and expectation_is_supported(expect):
                 verified = expectation_is_new(expect, before_text, text, results)
                 if isinstance(expect, (list, dict)):
                     verified = expectation_is_new(expect, before_text, text, results, after if isinstance(after, dict) else {})
+            elif effectful and visual is not None and ax_supported:
+                verified = expectation_is_new(ax_expect, before_text, text, results, after if isinstance(after, dict) else {})
+            elif effectful and visual is not None:
+                verified = dispatched  # visual_change decides below
             else:
                 verified = bool(dispatched and not effectful and text)
-            ok = bool(dispatched and verified)
+            ok = bool(dispatched and verified and not partial)
             last = results[-1] if results else {}
             payload = {
                 "ok": ok,
@@ -397,11 +677,24 @@ class CUABackend:
                 ),
                 "error_type": "completion_unverified" if dispatched and not verified else None,
             }
+            if results and last.get("ok") is not True:
+                payload["failed_step"] = resume_from + len(results)
+            if partial:
+                # Report the failing step's own error, not "completion_unverified".
+                payload["partial"] = True
+                payload["error"] = last.get("error")
+                payload["error_type"] = last.get("error_type")
             if isinstance(after, dict) and after.get("running") is False:
                 payload["app_running"] = False
                 payload.update(error_type="app_not_running", error="App is not running",
                                hint="Tell the user the app is not running or not installed; do not retry by bundle ID.",
                                retryable=False)
+            if check is not None:
+                if dispatched and not partial and payload.get("app_running") is not False:
+                    payload = apply_visual_result(payload, check.compare_after(shot), ax_ok=bool(verified))
+                    ok = bool(payload.get("ok"))
+                else:
+                    check.cleanup()
             def fetch():
                 from cua_client import RPCError
                 try:
@@ -440,11 +733,22 @@ class CUABackend:
                     )
             if payload.get("app_running") is False:
                 policy["fetch"] = None
-            return apply_screenshot_policy(payload, **policy)
+            if not ok and last.get("error_code") == "scroll_no_effect":
+                payload["error_code"] = "scroll_no_effect"
+            payload = apply_screenshot_policy(payload, **policy)
+            if check is not None:
+                attached = {visual_diff._shot_path({"screenshot": payload.get(k)})
+                            for k in ("screenshot", "screenshot_before", "screenshot_after")}
+                check.owned = [path for path in check.owned if path not in attached]
+                check.cleanup()
+            return payload
 
         try:
-            return self._rpc(_run, retry=False)
+            with ExitStack() as restore:
+                return self._rpc(_run, retry=False)
         except Exception as exc:
+            if check is not None:
+                check.cleanup()  # before capture must not outlive a failed act
             err = str(exc)
             if getattr(exc, "code", None) == -32001:
                 return {"ok": False, "app": app, "running": False, "error": "App is not running",
@@ -466,7 +770,7 @@ class CUABackend:
                 "results": [{"ok": False, "error": err}],
                 "expect": arguments.get("expect"),
                 "error": err,
-                "error_type": None,
+                "error_type": getattr(exc, "error_type", None),
             }
             return apply_failure_feedback(
                 payload, arguments=arguments, before_text="", after_text=after
@@ -537,10 +841,7 @@ class CUABackend:
                 kwargs["reveal"] = True
             return client.open_item(app, **kwargs)
         if op == "scroll":
-            kwargs = {"pages": int(step.get("pages") or 1)}
-            if step.get("element") is not None:
-                kwargs["element_index"] = int(step["element"])
-            return client.scroll(app, str(step.get("direction") or "down"), **kwargs)
+            return self._verified_scroll(client, app, step)
         if op == "drag":
             return client.drag(
                 app,
@@ -608,7 +909,8 @@ class CUABackend:
             kwargs["label"] = str(step["label"])
         if element is not None:
             kwargs["element_index"] = int(element)
-        if step.get("x") is not None and step.get("y") is not None:
+        # Fail closed: never attach coordinate fallback alongside a label target.
+        if not step.get("label") and step.get("x") is not None and step.get("y") is not None:
             kwargs["x"] = float(step["x"])
             kwargs["y"] = float(step["y"])
         if not kwargs:
@@ -637,6 +939,41 @@ class CUABackend:
         if isinstance(result, dict) and result.get("app"):
             return {"ok": True, "method": "focus", "app": result.get("app")}
         return {"ok": False, "error": f"could not focus {app}"}
+
+    def _verified_scroll(self, client: Any, app: str, step: dict[str, Any]) -> dict[str, Any]:
+        """MCP scroll through the CLI's verified ladder (runtime_scroll.scroll).
+
+        Wheel, then AX page action, then Page key; each judged by the content
+        moving. Nothing moved -> ok False, error_code scroll_no_effect.
+        """
+        state = self._get_app_state(client, app, includeElements=True, disableDiff=True)
+        pid, wid = state.get("pid"), observed_window_id(state)
+        if pid is None or wid is None:
+            return {"ok": False, "error": "scroll needs the target pid and window",
+                    "error_code": "window_mismatch"}
+        elements = [e for e in state.get("elements") or [] if isinstance(e, dict)]
+        if step.get("element") is not None:
+            index = int(step["element"])
+        else:
+            # No element: measure from a scroll area / text area, else the window.
+            preferred = ("AXScrollArea", "AXTextArea", "AXList", "AXTable", "AXOutline", "AXWebArea")
+            pick = next((e for role in preferred for e in elements if e.get("role") == role), None)
+            pick = pick or next((e for e in elements if e.get("role") == "AXWindow"), None)
+            if pick is None or pick.get("element_index") is None:
+                return {"ok": False, "error": "scroll found no element to measure",
+                        "error_code": "scroll_no_effect"}
+            index = int(pick["element_index"])
+        result = _cli_facade().scroll(
+            int(pid), int(wid), str(step.get("direction") or "down"),
+            int(step.get("pages") or 1), by="page", element_index=index,
+            visible_set=True,
+        )
+        if result.get("ok") is True and result.get("moved") is not True:
+            # The ladder accepts an unmeasurable scroll; MCP must not report ok unmeasured.
+            result = {**result, "ok": False, "moved": result.get("moved"),
+                      "error": "scroll movement could not be measured",
+                      "error_code": "scroll_no_effect"}
+        return result
 
     def _get_app_state(self, client: Any, app: str, **kwargs: Any) -> dict[str, Any]:
         for attempt in range(3):

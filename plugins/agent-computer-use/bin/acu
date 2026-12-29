@@ -32,6 +32,59 @@ if [ -z "$app" ]; then
   exit 127
 fi
 
+if [ "${1:-}" = "status" ] && [ "${2:-}" = "--short" ]; then
+  if [ "$#" -ne 2 ]; then
+    echo 'acu: usage: bin/acu status [--json | --short]' >&2
+    exit 64
+  fi
+  exec "${AGENT_COMPUTER_USE_PYTHON:-python3}" -c '
+import json, subprocess, sys
+from pathlib import Path
+
+def fail(message):
+    print("ACU not ready: " + " ".join(str(message).split()))
+    sys.exit(1)
+
+try:
+    p = subprocess.run([sys.argv[1], "status", "--json"], capture_output=True, text=True,
+                       timeout=10, stdin=subprocess.DEVNULL)
+except (OSError, subprocess.TimeoutExpired) as exc:
+    fail(str(exc)[:200])
+if p.returncode:
+    fail((p.stderr or p.stdout).strip()[:200] or "status exited %d" % p.returncode)
+try:
+    s = json.loads(p.stdout)
+    perms, running, version = s["permissions"], s["running"], s["version"]
+    if not isinstance(perms, dict) or not isinstance(running, bool) or not isinstance(version, str):
+        raise ValueError()
+except (ValueError, KeyError, TypeError):
+    fail("invalid status JSON")
+
+issues = []
+if not running:
+    issues.append("service stopped; ask owner to open Agent Computer Use.app")
+missing = [label for key, label in (("accessibility", "Accessibility"), ("screen_recording", "Screen Recording"))
+           if perms.get(key) is not True]
+if missing:
+    issue = "missing " + ", ".join(missing) + "; ask owner to grant in ACU Settings > Computer Use"
+    if "Screen Recording" in missing:
+        issue += "; relaunch app after Screen Recording grant only when authorized and safe"
+    issues.append(issue)
+
+line = "ACU %s " % version + ("not ready: " + "; ".join(issues) if issues else "ready")
+if perms.get("microphone") != "granted":
+    line += "; microphone %s (Samantha only)" % perms.get("microphone", "unknown")
+try:
+    plugin = json.loads((Path(sys.argv[2]).resolve().parent.parent / "plugin.json").read_text())["version"]
+except (OSError, ValueError, KeyError, TypeError):
+    plugin = None
+if plugin and plugin != version:
+    line += "; plugin %s differs from app" % plugin
+print(" ".join(line.split()))
+sys.exit(1 if issues else 0)
+' "$app/Contents/MacOS/CUAService" "$0"
+fi
+
 if [ "${1:-}" = "status" ]; then
   shift
 fi
