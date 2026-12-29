@@ -1,4 +1,5 @@
 """`--no-known` must skip auto-discovered HOME sources, including BCL state."""
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -23,11 +24,14 @@ SESSION_MARKERS = (
 def _write_bcl(home):
     events = home / '.agents/state/batched-change-list/fixture-list/events'
     events.mkdir(parents=True)
+    now = datetime.now(timezone.utc)
+    start = (now - timedelta(minutes=2)).isoformat()
+    finish = (now - timedelta(minutes=1)).isoformat()
     rows = [
         {'event': 'start', 'job_id': 'fixture-job', 'agent': 'Codex',
-         'session': 'sess-bcl-fixture', 'at': '2026-12-28T10:00:00+00:00'},
+         'session': 'sess-bcl-fixture', 'at': start},
         {'event': 'finish', 'job_id': 'fixture-job', 'agent': 'Codex', 'repo': 'fixture-bcl-repo',
-         'session': 'sess-bcl-fixture', 'at': '2026-12-28T10:01:00+00:00',
+         'session': 'sess-bcl-fixture', 'at': finish,
          'tokens_source': 'stamp', 'tokens': {'input': 11, 'output': 7, 'total': 18}},
     ]
     (events / 'events.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in rows))
@@ -129,7 +133,7 @@ class NoKnownScopeTests(unittest.TestCase):
         self.assertEqual(summary['bcl_jobs']['jobs'], 1)
         self.assertEqual(summary['bcl_jobs']['tokens'], 18)
         self.assertTrue(summary['bcl_jobs']['read'])
-        self.assertEqual((document.get('coverage') or {}).get('bcl_events'), 'collected')
+        self.assertEqual((document.get('coverage') or {}).get('bcl_events'), 'fresh')
         self.assertIn('fixture-bcl-repo', blob)
         self.assertIn('samantha-known-source-marker', blob)
         self.assertIn('explicit-source-marker', blob)

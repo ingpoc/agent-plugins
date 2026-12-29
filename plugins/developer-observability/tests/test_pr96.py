@@ -95,12 +95,12 @@ class PR96Tests(unittest.TestCase):
         self.assertNotIn('limits', compact)
         self.assertIn('stale 6d', compact['coverage'])
         self.assertIn('missing', compact['coverage'])
-        self.assertIn('silent unknown', compact['coverage'])
+        self.assertIn('silent stale', compact['coverage'])
 
         detailed = api.issues('p', include_coverage=True)
-        self.assertEqual(detailed['coverage_details']['p:codex']['status'], 'collected')
+        self.assertEqual(detailed['coverage_details']['p:codex']['status'], 'fresh')
         self.assertEqual(detailed['coverage_details']['p:ci']['status'], 'stale')
-        self.assertEqual(detailed['coverage_details']['p:silent']['status'], 'unknown')
+        self.assertEqual(detailed['coverage_details']['p:silent']['status'], 'stale')
         self.assertIn('coverage_gap_scope', detailed)
         self.assertNotIn('limits', detailed)  # static notes are not clipped limits
 

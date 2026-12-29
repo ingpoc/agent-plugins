@@ -24,8 +24,6 @@ def _iso(moment):
 
 
 def _source_state(status):
-    if status in {"fresh", "collected", "healthy_idle"}:
-        return "fresh"
     return status
 
 

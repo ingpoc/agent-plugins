@@ -622,6 +622,20 @@ def load_jobs_for_hashes(
     return jobs, trails
 
 
+_COVERAGE_STATUS = {
+    "missing": CoverageStatus.MISSING,
+    "skipped": CoverageStatus.SKIPPED,
+    "io_error": CoverageStatus.IO_ERROR,
+    "stale": CoverageStatus.STALE,
+    "deferred": CoverageStatus.DEFERRED,
+    "healthy_idle": CoverageStatus.HEALTHY_IDLE,
+    "fresh": CoverageStatus.FRESH,
+    "quiet": CoverageStatus.QUIET,
+    "unknown": CoverageStatus.UNKNOWN,
+    "collected": CoverageStatus.FRESH,
+}
+
+
 def _classify_coverage(stats: dict, source: str, now: datetime) -> CoverageHealth:
     item = stats.get(source) if isinstance(stats, dict) else None
     if not isinstance(item, dict):
@@ -632,28 +646,9 @@ def _classify_coverage(stats: dict, source: str, now: datetime) -> CoverageHealt
     last_event_at = item.get("last_event_at")
     from health import evaluate_source
     evaluated = evaluate_source(item, now=now)
+    status = _COVERAGE_STATUS.get(evaluated.get("status"), CoverageStatus.UNKNOWN)
     age = evaluated.get("age_seconds")
-    stale_after = int(item.get("stale_after_s") or 86400)
-    if item.get("status") == "deferred" or item.get("deferred"):
-        status = CoverageStatus.DEFERRED
-    elif missing:
-        status = CoverageStatus.MISSING
-    elif io_errors:
-        status = CoverageStatus.IO_ERROR
-    elif skipped:
-        status = CoverageStatus.SKIPPED
-    elif evaluated.get("reason") == "future_timestamp":
-        status = CoverageStatus.UNKNOWN
-    elif (item.get("read") is True and
-          (item.get("on_demand") is True or item.get("status") == "healthy_idle") and
-          (age is None or age > stale_after)):
-        status = CoverageStatus.HEALTHY_IDLE
-    elif evaluated.get("status") == "stale" or (age is not None and age > stale_after):
-        status = CoverageStatus.STALE
-    elif item.get("read") and not io_errors and not skipped:
-        status = CoverageStatus.COLLECTED
-    else:
-        status = CoverageStatus.UNKNOWN
+    read_ok = item.get("read_in_collect") is True or item.get("read") is True
     return CoverageHealth(
         source=source,
         status=status,
@@ -661,9 +656,9 @@ def _classify_coverage(stats: dict, source: str, now: datetime) -> CoverageHealt
         skipped=skipped,
         io_errors=io_errors,
         dropped_rows=skipped,
-        last_event_at=str(last_event_at) if last_event_at else None,
+        last_event_at=str(last_event_at) if last_event_at and last_event_at != "unknown" else None,
         heartbeat_at=(item.get("collector_heartbeat_at")
-                      if item.get("read_in_collect") is True and status in {CoverageStatus.COLLECTED, CoverageStatus.STALE, CoverageStatus.HEALTHY_IDLE}
+                      if read_ok and status in {CoverageStatus.FRESH, CoverageStatus.QUIET, CoverageStatus.STALE, CoverageStatus.HEALTHY_IDLE}
                       else None),
         age_seconds=age,
     )

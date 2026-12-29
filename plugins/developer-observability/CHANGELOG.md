@@ -6,6 +6,7 @@
 - Evaluate snapshot and source freshness at read time from timestamps and one clock. Future timestamps beyond 5 minutes are `unknown` with reason `future_timestamp` on health, diagnose, projects, and the Inbox.
 - Resolve the findings snapshot once: `DEVOBS_FINDINGS_JSON`, then config `collector.out`, then the default collected path. Inbox uses that same file, and a future `last_collection_at` is omitted with snapshot `unknown`.
 - `--no-known` and `observability_collect(include_known=false)` skip Batched Change List state as well as the other auto-discovered known local sources. `--help` names that scope.
+- A source that was read successfully and has no events is `quiet`, with freshness from the last successful read. Health, Inbox, projects, diagnose, and coverage gaps use that same source state.
 
 ## 0.1.70
 

@@ -19,7 +19,7 @@ from .contract import safe_session_ref
 from .finding_text import redact
 from . import recommendations
 from collector.scrub import scrub_detail
-from health import FRESH_MAX_AGE_S, clock_now, evaluate_freshness, evaluate_source
+from health import FRESH_MAX_AGE_S, clock_now, evaluate_snapshot, evaluate_source, source_is_gap
 
 
 NO_FINDINGS_HINT = (
@@ -275,7 +275,7 @@ class ObservabilityAPI:
     def _envelope(self, data, revision, project_id=None, include_coverage=False):
         stamp = data.get('generated_at')
         now = clock_now()
-        snapshot = evaluate_freshness(stamp, now=now)
+        snapshot = evaluate_snapshot(stamp, now=now)
         freshness = snapshot['status']
         raw_details = data.get('coverage_details', {})
         coverage_data = data.get('coverage') if isinstance(data.get('coverage'), dict) else {}
@@ -302,7 +302,7 @@ class ObservabilityAPI:
                     and not isinstance(item.get('dropped_rows'), bool) and item.get('dropped_rows') >= 0 else 'unknown',
                     'read_in_collect': item.get('read_in_collect') is True,
                     'age_seconds': event_age, 'stale_after_s': stale_after,
-                    **({'reason': evaluated['reason']} if evaluated.get('reason') else {}),
+                    'reason': evaluated.get('reason'),
                 }
         legacy = {key for key, item in coverage_details.items()
                   if ':' not in key and not item.get('read_in_collect') and item.get('status') != 'missing'}
@@ -325,7 +325,7 @@ class ObservabilityAPI:
         for source, item in project_details.items():
             if source in legacy and not item.get('read_in_collect'):
                 continue
-            if item.get('status') not in ('collected', 'healthy_idle'):
+            if source_is_gap(item.get('status')):
                 age = item.get('age_seconds')
                 gap_items.append({'source': redact(source, 60),
                                   'status': redact(str(item.get('status', 'unknown')), 20),
@@ -357,8 +357,9 @@ class ObservabilityAPI:
         if not gaps:
             gap_items = [{'source': redact(str(source), 60),
                           'status': redact(str(status), 20), 'age_seconds': None}
-                         for source, status in project_sources.items() if status not in ('collected', 'healthy_idle') and
-                         not (source in project_details and project_details[source].get('read_in_collect'))]
+                         for source, status in project_sources.items() if source_is_gap(status) and
+                         not (source in project_details and project_details[source].get('read_in_collect')
+                              and not source_is_gap(project_details[source].get('status')))]
             gaps = [f"{item['source']} {item['status']}" for item in gap_items]
         legacy_gap = None
         if legacy_missing:
@@ -371,7 +372,7 @@ class ObservabilityAPI:
                 legacy_gap = f'legacy snapshot ({len(legacy_missing)} sources)'
         coverage = (f"gaps: {'; '.join(gaps)}; {legacy_gap}" if gaps and legacy_gap else
                     f"gaps: {'; '.join(gaps)}" if gaps else legacy_gap or
-                    f"ok {sum(value in ('collected', 'healthy_idle') for value in project_sources.values())}/{len(project_sources)} sources"
+                    f"ok {sum(not source_is_gap(project_details.get(key, {}).get('status') or value) for key, value in project_sources.items())}/{len(project_sources)} sources"
                     if project_sources else 'gaps: coverage unavailable')
         if len(coverage.encode('utf-8')) > 240:
             coverage = coverage.encode('utf-8')[:237].decode('utf-8', 'ignore') + '...'

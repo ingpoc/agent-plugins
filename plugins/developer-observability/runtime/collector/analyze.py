@@ -28,6 +28,7 @@ from datetime import datetime
 from . import VERSION
 from .scrub import scrub, signature
 from .sources import iso
+from health import OK_SOURCE_STATES, evaluate_source
 
 HOTSPOT_MS = 1000
 TEST_HOTSPOT_MS = 60_000
@@ -1204,41 +1205,26 @@ def build(events, stats, now=None, include_tests=False, window_h=ACTIVE_WINDOW_H
     coverage, coverage_details, coverage_gaps = {}, {}, []
     for source, item in stats.items():
         last_event_at = item.get('last_event_at')
-        try:
-            age = max(0, int(now - datetime.fromisoformat(last_event_at.replace('Z', '+00:00')).timestamp()))
-        except (ValueError, TypeError, AttributeError):
-            age = None
         stale_after_s = item.get('stale_after_s', 86400)
         missing = int(item.get('missing') or 0)
         skipped = int(item.get('skipped') or 0)
         io_errors = int(item.get('io_errors') or 0)
-        # Preserve distinct failure classes — never compress skipped/io into stale.
-        if item.get('deferred'):
-            status = 'deferred'
-        elif missing:
-            status = 'missing'
-        elif io_errors:
-            status = 'io_error'
-        elif skipped:
-            status = 'skipped'
-        elif item.get('read') is True and item.get('on_demand') is True and (age is None or age > stale_after_s):
-            status = 'healthy_idle'
-        elif age is not None and age > stale_after_s:
-            status = 'stale'
-        elif item.get('read') and not io_errors and not skipped:
-            status = 'collected'
-        else:
-            status = 'unknown'
-        coverage[source] = status
         detail = {
-            'status': status, 'collector_heartbeat_at': stamp,
+            'collector_heartbeat_at': stamp,
             'last_event_at': last_event_at or 'unknown', 'last_received_at': stamp,
             'dropped_rows': skipped, 'skipped': skipped, 'io_errors': io_errors,
             'missing': missing, 'read_in_collect': item.get('read') is True,
-            'age_seconds': age, 'stale_after_s': stale_after_s,
+            'read': item.get('read') is True, 'on_demand': item.get('on_demand') is True,
+            'deferred': bool(item.get('deferred')),
+            'stale_after_s': stale_after_s,
         }
+        evaluated = evaluate_source(detail, now=now)
+        status = evaluated['status']
+        age = evaluated['age_seconds']
+        detail.update(status=status, age_seconds=age, reason=evaluated.get('reason'))
+        coverage[source] = status
         coverage_details[source] = detail
-        if status not in {'collected', 'healthy_idle'}:
+        if status not in OK_SOURCE_STATES:
             coverage_gaps.append({'source': source, 'status': status,
                                   'skipped': skipped, 'io_errors': io_errors, 'missing': missing,
                                   **({'age_seconds': age} if age is not None else {})})

@@ -974,9 +974,9 @@ def _coverage_contract(reconciled: ReconciledInventory, project: str | None) -> 
         for c in reconciled.coverage
         if project is None or c.source.partition(":")[0].lower() == project.lower()
     ]
-    from health import evaluate_freshness
+    from health import evaluate_snapshot
     stamp = _ts(reconciled.last_collection_at)
-    snapshot = evaluate_freshness(stamp) if stamp else {"status": "unknown", "reason": None}
+    snapshot = evaluate_snapshot(stamp) if stamp else {"status": "unknown", "reason": "no_read_time"}
     # Snapshot-level freshness uses the same read-time clock as health/diagnose.
     snapshot_stale = snapshot["status"] in {"stale", "unknown"}
     stale = snapshot_stale or any(s["status"] == "stale" for s in sources)
