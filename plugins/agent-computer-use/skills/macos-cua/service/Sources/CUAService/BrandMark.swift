@@ -60,7 +60,7 @@ struct BrandMarkShape: Shape {
     func path(in rect: CGRect) -> Path { BrandMark.path(d, in: rect) }
 }
 
-/// Distinct Dot source mark: a filled disc with a ring, ink that flips for light and dark.
+/// Distinct Dot source mark: an 8-lobe cloud with two eye cut-outs, ink that flips for light and dark.
 /// Island chrome is always dark, so callers on the pill pass `ink: .white`.
 struct DotMark: View {
     var size: CGFloat = 18
@@ -69,12 +69,62 @@ struct DotMark: View {
 
     var body: some View {
         let color = ink ?? (scheme == .dark ? Color.white : Color.black)
-        ZStack {
-            Circle().stroke(color, lineWidth: max(1.2, size * 0.08))
-            Circle().fill(color).frame(width: size * 0.42, height: size * 0.42)
+        DotCloudShape()
+            .fill(color, style: FillStyle(eoFill: true))
+            .frame(width: size, height: size)
+            .accessibilityLabel("Dot")
+    }
+}
+
+/// Puffy 8-lobe cloud plus two vertical oval eyes, punched with even-odd fill so the eyes stay readable.
+/// Outline is the union of a central disc and 8 lobe circles, so each scallop stays a fat semicircle.
+struct DotCloudShape: Shape {
+    static let lobeCount = 8
+
+    func path(in rect: CGRect) -> Path {
+        let cx = rect.midX
+        let cy = rect.midY
+        let R = min(rect.width, rect.height) / 2
+        // Tuned so neighbouring lobes meet in a shallow notch (~7% of R) with no pointed tips.
+        let disc = R * 0.62
+        let lobeR = R * 0.48
+        let lobeD = R * 0.50
+        let samples = 256
+        var p = Path()
+        for i in 0...samples {
+            let t = CGFloat(i) / CGFloat(samples) * 2 * .pi - .pi / 2
+            let r = Self.unionRadius(angle: t, disc: disc, lobeR: lobeR, lobeD: lobeD)
+            let pt = CGPoint(x: cx + r * cos(t), y: cy + r * sin(t))
+            if i == 0 { p.move(to: pt) } else { p.addLine(to: pt) }
         }
-        .frame(width: size, height: size)
-        .accessibilityLabel("Dot")
+        p.closeSubpath()
+
+        // Eyes: 0.14R × 0.30R, gap 0.16R, centres 0.08R above the blob centre.
+        // Floor + 2x pixel snap so the 16 pt Island badge still shows two distinct ovals.
+        func snap(_ v: CGFloat) -> CGFloat { (v * 2).rounded() / 2 }
+        let eyeW = max(R * 0.14, 1.75)
+        let eyeH = max(R * 0.30, 3.25)
+        let gap = max(R * 0.16, 1.25)
+        let eyeCY = snap(cy - R * 0.08)
+        let leftCX = snap(cx - (gap + eyeW) / 2)
+        let rightCX = snap(cx + (gap + eyeW) / 2)
+        p.addEllipse(in: CGRect(x: snap(leftCX - eyeW / 2), y: snap(eyeCY - eyeH / 2), width: snap(eyeW), height: snap(eyeH)))
+        p.addEllipse(in: CGRect(x: snap(rightCX - eyeW / 2), y: snap(eyeCY - eyeH / 2), width: snap(eyeW), height: snap(eyeH)))
+        return p
+    }
+
+    /// Farthest hit of a centre ray against the disc ∪ lobe circles.
+    static func unionRadius(angle t: CGFloat, disc: CGFloat, lobeR: CGFloat, lobeD: CGFloat) -> CGFloat {
+        var best = disc
+        for i in 0..<lobeCount {
+            let a = CGFloat(i) / CGFloat(lobeCount) * 2 * .pi - .pi / 2
+            let cu = lobeD * cos(t - a)
+            let discTerm = cu * cu - (lobeD * lobeD - lobeR * lobeR)
+            if discTerm >= 0 {
+                best = max(best, cu + sqrt(discTerm))
+            }
+        }
+        return best
     }
 }
 
