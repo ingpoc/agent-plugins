@@ -92,4 +92,28 @@ if [ "$#" -eq 0 ]; then
   set -- --json
 fi
 
+if [ "${1:-}" = "--json" ] || [ "$#" -eq 0 ]; then
+  status_json=$("$app/Contents/MacOS/CUAService" status --json) || exit $?
+  exec "${AGENT_COMPUTER_USE_PYTHON:-python3}" -c '
+import json, sys
+from pathlib import Path
+status = json.loads(sys.argv[1])
+scripts = Path(sys.argv[2]).resolve().parent.parent / "skills/macos-cua/scripts"
+inventory = {"services": []}
+try:
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("runtime_doctor", scripts / "runtime_doctor.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    inventory = mod.service_inventory()
+except Exception:
+    inventory = {"services": []}
+status["services"] = inventory["services"]
+if inventory.get("warning"):
+    status["warning"] = inventory["warning"]
+    status["stray_service"] = inventory["stray_service"]
+print(json.dumps(status, sort_keys=True))
+' "$status_json" "$0"
+fi
+
 exec "$app/Contents/MacOS/CUAService" status "$@"

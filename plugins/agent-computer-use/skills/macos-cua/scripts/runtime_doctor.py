@@ -91,6 +91,91 @@ def _doctor_legacy_operator():
     }
 
 
+STRAY_SERVICE_SECONDS = 30 * 60
+DEFAULT_SOCKET = str(Path("~/.cache/macos-cua/cua-service.sock").expanduser())
+
+
+def _socket_from_command(command, binary):
+    rest = command[len(binary):].strip()
+    args = rest.split()
+    for index, arg in enumerate(args):
+        if arg == "--socket-path" and index + 1 < len(args):
+            return str(Path(args[index + 1]).expanduser())
+        if arg.startswith("--socket-path="):
+            return str(Path(arg.split("=", 1)[1]).expanduser())
+    return DEFAULT_SOCKET
+
+
+def list_cuaservice_processes(ps_output=None, now=None):
+    """Every running CUAService: pid, path, socket, uptime_s.
+
+    `ps_output` is injectable for tests. A live scan uses `ps`.
+    """
+    if ps_output is None:
+        found = subprocess.run(
+            ["ps", "-axww", "-o", "pid=,etime=,command="],
+            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=5,
+        )
+        if found.returncode != 0:
+            return []
+        ps_output = found.stdout
+    rows = []
+    for line in ps_output.splitlines():
+        parts = line.strip().split(None, 2)
+        if len(parts) < 3:
+            continue
+        pid_text, etime, command = parts
+        marker = command.find("/CUAService")
+        if marker < 0:
+            continue
+        binary = command[: marker + len("/CUAService")]
+        rest = command[marker + len("/CUAService"):].strip()
+        if rest == "status" or rest.startswith("status "):
+            continue
+        rows.append({
+            "pid": int(pid_text),
+            "path": binary,
+            "socket": _socket_from_command(command, binary),
+            "uptime_s": _etime_seconds(etime),
+        })
+    return rows
+
+
+def _etime_seconds(etime):
+    """Parse ps etime: [[dd-]hh:]mm:ss."""
+    days = 0
+    if "-" in etime:
+        day_text, etime = etime.split("-", 1)
+        days = int(day_text)
+    bits = [int(part) for part in etime.split(":")]
+    while len(bits) < 3:
+        bits.insert(0, 0)
+    hours, minutes, seconds = bits[-3:]
+    return days * 86400 + hours * 3600 + minutes * 60 + seconds
+
+
+def stray_services(processes):
+    """Non-/Applications CUAService processes older than 30 minutes."""
+    stray = []
+    for proc in processes:
+        path = proc.get("path") or ""
+        if path.startswith("/Applications/"):
+            continue
+        if int(proc.get("uptime_s") or 0) > STRAY_SERVICE_SECONDS:
+            stray.append(proc)
+    return stray
+
+
+def service_inventory(ps_output=None):
+    processes = list_cuaservice_processes(ps_output=ps_output)
+    stray = stray_services(processes)
+    report = {"ok": True, "required": False, "services": processes}
+    if stray:
+        report["warning"] = "stray_service"
+        report["stray_service"] = stray
+    return report
+
+
 def doctor():
     """Return {"ok", "failed", "checks"}; ok only when every required check is True."""
     checks = {}
@@ -98,6 +183,7 @@ def doctor():
     checks["cuaservice"] = {"ok": health.get("ok") is True, **{
         key: health[key] for key in ("socket", "error", "recovery") if key in health
     }}
+    checks["services"] = service_inventory()
     for name, probe in (
         ("permissions", _doctor_permissions),
         ("legacy_operator", _doctor_legacy_operator),

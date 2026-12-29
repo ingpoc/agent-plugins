@@ -110,11 +110,14 @@ class CompactStatusTests(unittest.TestCase):
         self.assertEqual(self.compact(1), "ACU not ready: status failed unavailable")
 
     def test_existing_json_commands_and_invalid_arguments(self):
-        expected = json.dumps(STATUS) + chr(10)
         for args in ((), ("status",), ("status", "--json"), ("--json",)):
             with self.subTest(args=args):
                 p = self.run_cli(*args)
-                self.assertEqual((p.returncode, p.stdout, p.stderr), (0, expected, ""))
+                self.assertEqual(p.returncode, 0, p.stderr)
+                payload = json.loads(p.stdout)
+                for key, value in STATUS.items():
+                    self.assertEqual(payload[key], value)
+                self.assertIsInstance(payload["services"], list)
         self.calls.unlink()
         p = self.run_cli("status", "--short", "--json")
         self.assertEqual(p.returncode, 64)

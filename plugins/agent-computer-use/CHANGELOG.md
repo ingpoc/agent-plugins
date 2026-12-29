@@ -2,6 +2,7 @@
 
 - The overlay agent cursor stays visible for the whole task: it glides from its last position to each target, shows click, typing, scroll, and drag feedback on every shared input path, and hides only at session end, MCP disconnect, explicit `cursor hide`, or the 120 s idle safety net. Nearby glides stay at 90 ms; only long moves scale up to 180 ms. Balanced and fast dispatch the real action as soon as the target is resolved; the overlay trails. Async results report `landed: false` / `landing: pending` until render evidence exists. A pre-dispatch check refuses CURSOR_NOT_LANDED when the window is missing, off screen, or the hit-test misses. Deliberate still glides, dwells, then presses. Coordinate clicks convert window-relative points only after the window frame is known.
 - The agent pointer uses a black fog-outline arrow, a thinking lens between actions, a short pre-press dwell, and `ACU_SPEED` / request `speed` profiles (`deliberate`, `balanced`, `fast`). Island idle redraws no longer hide the cursor. Background scroll does not raise the target app.
+- Only one CUAService draws the agent pointer. The overlay lock lives at `~/Library/Caches/macos-cua/overlay.lock`. A second live service keeps acting and logs `overlay_suppressed`. The default service outranks a staged `--socket-path` instance. `acu doctor` and `acu status --json` list every running CUAService and warn `stray_service` when a non-`/Applications` instance is older than 30 minutes.
 
 ## 0.2.174
 

@@ -129,7 +129,11 @@ final class CursorOverlay: @unchecked Sendable {
         }
     }
 
-    init() {
+    /// Nil in unit tests that only exercise drawing. The service passes its
+    /// socket so this process claims the single overlay lock before drawing.
+    private let overlayOwner: OverlayOwner?
+
+    init(socketPath: String? = nil, overlayLockPath: String? = nil) {
         let stored = UserDefaults.standard.object(forKey: Self.idleHideDefaultsKey) as? Int
         idleHideMs = min(max(stored ?? Self.defaultIdleHideMs, 0), Self.maxIdleHideMs)
         let motion = Self.resolveMotionSettings(
@@ -140,7 +144,28 @@ final class CursorOverlay: @unchecked Sendable {
         motionStyle = motion.style
         motionRecording = motion.recording
         speedProfile = ACUSpeedProfile.resolve()
+        if let socketPath {
+            let owner = OverlayOwner(
+                socketPath: socketPath,
+                lockPath: overlayLockPath ?? OverlayOwner.defaultLockPath()
+            )
+            overlayOwner = owner
+            owner.onLost = { [weak self] in self?.hide(reason: "overlay_owner_lost") }
+            _ = owner.refresh()
+            owner.startWatching()
+        } else {
+            overlayOwner = nil
+        }
         setupPanel()  // created ordered-out: hidden until the first action glides
+    }
+
+    /// False when another live service owns the overlay. Actions still run.
+    var mayDrawOverlay: Bool {
+        overlayOwner?.refresh() ?? true
+    }
+
+    func releaseOverlayOwnership() {
+        overlayOwner?.release()
     }
 
     private func setupPanel() {
@@ -742,6 +767,7 @@ final class CursorOverlay: @unchecked Sendable {
     }
 
     private func orderPanel(above windowID: CGWindowID?) {
+        guard mayDrawOverlay else { return }
         if let windowID {
             panel.order(.above, relativeTo: Int(windowID))
         } else {

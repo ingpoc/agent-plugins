@@ -515,7 +515,13 @@ def driver_status():
         daemon = {"running": False, "detail": "cua-driver status timed out"}
     except FileNotFoundError:
         daemon = {"running": False, "detail": f"cua-driver retired (no {CUA_DRIVER})"}
-    return {"daemon": daemon, "permissions": perms, "cuaservice": cuaservice_health()}
+    inventory = service_inventory()
+    status = {"daemon": daemon, "permissions": perms, "cuaservice": cuaservice_health(),
+              "services": inventory["services"]}
+    if inventory.get("warning"):
+        status["warning"] = inventory["warning"]
+        status["stray_service"] = inventory["stray_service"]
+    return status
 
 
 def cuaservice_health():

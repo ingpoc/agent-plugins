@@ -25,7 +25,7 @@ final class ServiceDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        cursorOverlay = CursorOverlay()
+        cursorOverlay = CursorOverlay(socketPath: socketPath)
         #if DEBUG
         // A staged RPC test must never take over the installed island socket,
         // consume voice resume markers, or open onboarding.
@@ -190,6 +190,7 @@ final class ServiceDelegate: NSObject, NSApplicationDelegate {
         islandController?.stopStreaming()
         islandController?.shutdown()
         cursorOverlay?.hide()
+        cursorOverlay?.releaseOverlayOwnership()
         statusBar?.uninstall()   // no ghost ACU icon left behind by a SIGTERM'd instance
         server?.stop()
         try? FileManager.default.removeItem(atPath: socketPath)
