@@ -33,6 +33,10 @@ class FakeClient:
         self.closed = 0
 
     def call(self, method, params=None, *, retry=True):
+
+        if method == "execute_plan" and (params or {}).get("validate_only"):
+
+            return {"ok": True, "validated": True, "dispatched": False}  # preflight
         self.calls.append((method, dict(params or {})))
         reply = self.replies.get(method)
         if isinstance(reply, Exception):

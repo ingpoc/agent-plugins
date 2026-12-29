@@ -35,7 +35,12 @@ class FakeBackend(compact_mcp.CUABackend):
                 text, count = backend.states.pop(0) if len(backend.states) > 1 else backend.states[0]
                 return {"app": app, "text": text, "elementCount": count, "pid": 42}
 
-            def execute_plan(self, app, steps):
+            def call(self, method, params, **kwargs):
+                assert method == "execute_plan" and params["validate_only"]
+                return {"ok": True, "validated": True, "dispatched": False}
+
+            def execute_plan(self, app, steps, **kwargs):
+                backend.start = kwargs.get("resume_from", 0)
                 backend.plans.append(steps)
                 return {"before": {"text": WINDOW}, "after": {"text": WINDOW + "\n  [2] AXStaticText value=\"done\""},
                         "results": [{"ok": True, "method": "ax-press"}]}
@@ -48,6 +53,45 @@ class FakeBackend(compact_mcp.CUABackend):
 
 def _ok(*_a, **_k):
     return subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+
+
+
+class SequentialFakeBackend(compact_mcp.CUABackend):
+    def __init__(self):
+        self.plans = []
+        self.events = []
+
+    def _rpc(self, fn, *, retry=True):
+        return fn(self._cua())
+
+    def _cua(self):
+        backend = self
+
+        class Client:
+            def get_app_state(self, app, **_kw):
+                return {"app": app, "text": WINDOW + '\n  [2] AXStaticText value="done"', "elementCount": 2,
+                        "pid": 42, "window_id": 7}
+
+            def execute_plan(self, app, steps, **_kw):
+                backend.plans.append(steps)
+                return {"before": {"text": WINDOW}, "after": {"text": WINDOW}, "results": []}
+
+            def call(self, method, params=None, **_kw):
+
+                if method == "execute_plan" and (params or {}).get("validate_only"):
+
+                    return {"ok": True, "validated": True, "dispatched": False}  # preflight
+                return {"ok": True, "user_takeover": False}
+
+            def press_key(self, app, key, window_id=None):
+                backend.events.append(("press_key", {"key": key, "window_id": window_id}))
+                return {"ok": True, "method": "press_key", "dispatched": True}
+
+            def type_text(self, app, text, after_new_document=False, window_id=None):
+                backend.events.append(("type_text", {"text": text, "after_new_document": after_new_document}))
+                return {"ok": True, "method": "type_text", "dispatched": True}
+
+        return Client()
 
 
 class OpenAppTests(unittest.TestCase):
@@ -79,6 +123,28 @@ class OpenAppTests(unittest.TestCase):
         self.assertEqual(len(backend.plans), 1)
         self.assertNotIn("open", [s.get("method") for s in backend.plans[0]])
 
+    def test_resume_checked_before_open_even_without_an_rpc(self):
+        for steps in ([{"op": "open"}], [{"op": "open"}, {"wait": 0}]):
+            for bad in (len(steps), -1, False, 0.0, None):
+                with self.subTest(steps=steps, bad=bad):
+                    backend = FakeBackend([(WINDOW, 2)])
+                    with patch.object(backend, "_show_app_window", return_value={"ok": True}) as launch:
+                        out = backend.act("Calendar", {"steps": steps, "resume_from": bad})
+                    launch.assert_not_called()
+                    self.assertEqual(out.get("error_type"), "invalid_argument")
+                    self.assertFalse(out["dispatched"])
+                    self.assertFalse(backend.plans)
+
+    def test_open_keeps_native_resume_slots_and_never_replays(self):
+        steps = [{"action": "open"}, {"wait": 0}, {"op": "click", "label": "Today"}]
+        for start in (0, 1, 2):
+            backend = FakeBackend([(WINDOW, 2)])
+            with patch.object(backend, "_show_app_window", return_value={"ok": True}) as launch:
+                out = backend.act("Calendar", {"steps": steps, "resume_from": start, "expect": "done"})
+            self.assertEqual(launch.call_count, int(start == 0), out)
+            self.assertEqual(len(backend.plans[0]), len(steps))
+            self.assertEqual(backend.start, max(1, start))
+
     def test_missing_app_fails_once_with_reason(self):
         def missing(*_a, **_k):
             return subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="Unable to find application named 'Final Cut Pro'")
@@ -98,15 +164,16 @@ class NewDocumentSplitTests(unittest.TestCase):
         self.assertIsNone(compact_backend.new_document_split({"steps": steps[1:]}))
         self.assertIsNone(compact_backend.new_document_split({"op": "key", "key": "cmd+n"}))
 
-    def test_type_after_cmd_n_runs_as_a_second_plan_with_the_new_document_guard(self):
-        backend = FakeBackend([(WINDOW, 2)])
+    def test_type_after_cmd_n_runs_as_one_sequential_plan_with_the_new_document_guard(self):
+        backend = SequentialFakeBackend()
         with patch.object(compact_backend, "NEW_DOCUMENT_SETTLE_S", 0):
             out = backend.act("TextEdit", {
                 "steps": [{"op": "key", "key": "cmd+n"}, {"op": "type_text", "text": "Samantha test"}],
                 "expect": "done",
             })
-        self.assertEqual(len(backend.plans), 2, out)  # cmd+n plan, then the typing plan
-        self.assertTrue(backend.plans[1][0]["params"]["after_new_document"])
+        self.assertEqual(backend.plans, [], out)  # never a native execute_plan (pinned to the old window)
+        self.assertEqual([e[0] for e in backend.events], ["press_key", "type_text"], out)
+        self.assertTrue(backend.events[1][1]["after_new_document"], backend.events)
 
 
 if __name__ == "__main__":

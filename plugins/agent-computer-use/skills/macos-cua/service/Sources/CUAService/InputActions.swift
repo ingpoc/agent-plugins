@@ -561,9 +561,12 @@ final class InputActions: @unchecked Sendable {
         windowFrame: CGRect? = nil
     ) -> [String: Any] {
         let dy: Int32
+        let dx: Int32
         switch direction.lowercased() {
-        case "up", "u": dy = Int32(pages * 5)
-        case "down", "d": dy = Int32(-pages * 5)
+        case "up", "u": dy = Int32(pages * 5); dx = 0
+        case "down", "d": dy = Int32(-pages * 5); dx = 0
+        case "left", "l": dy = 0; dx = Int32(pages * 5)
+        case "right", "r": dy = 0; dx = Int32(-pages * 5)
         default: return ["ok": false, "error": "Invalid direction: \(direction)"]
         }
 
@@ -587,9 +590,9 @@ final class InputActions: @unchecked Sendable {
         let scroll = CGEvent(
             scrollWheelEvent2Source: Self.hidSource,
             units: .line,
-            wheelCount: 1,
+            wheelCount: 2,
             wheel1: dy,
-            wheel2: 0,
+            wheel2: dx,
             wheel3: 0
         )
         // Scroll-wheel events do not take a point at init. Without location

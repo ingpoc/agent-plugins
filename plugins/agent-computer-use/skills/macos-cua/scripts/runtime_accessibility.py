@@ -4,6 +4,20 @@
 from __future__ import annotations
 from collections import deque
 import time
+def newline_refusal(text, allow_newline=False):
+    if not allow_newline and ("\n" in text or "\r" in text):
+        return {
+            "ok": False,
+            "accepted": False,
+            "error_code": "newline_may_submit",
+            "error": (
+                "typed newlines may submit a form or send a message; "
+                "use set_value for multiline content or explicitly allow the newline"
+            ),
+        }
+    return None
+
+
 def type_text(
     pid,
     window_id,
@@ -15,16 +29,9 @@ def type_text(
     delivery_mode="background",
     allow_newline=False,
 ):
-    if not allow_newline and ("\n" in text or "\r" in text):
-        return {
-            "ok": False,
-            "accepted": False,
-            "error_code": "newline_may_submit",
-            "error": (
-                "typed newlines may submit a form or send a message; "
-                "use set_value for multiline content or explicitly allow the newline"
-            ),
-        }
+    refused = newline_refusal(text, allow_newline)
+    if refused:
+        return refused
     bound = max(80, int(element_index) + 1) if element_index is not None else 80
     refused = require_cuaservice_window(pid, window_id, bound)
     if refused:

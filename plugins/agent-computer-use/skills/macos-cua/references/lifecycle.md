@@ -19,14 +19,14 @@ native resolve (cold launch uses `open -n`; PID-live is not proof).
 ## Setup (once)
 
 ```bash
-python3 $SKILL_DIR/scripts/macos-cua.py doctor   # read-only: CUAService and TCC
+python3 $SKILL_DIR/scripts/macos-cua.py doctor   # deeper check: CUAService and TCC
 python3 $SKILL_DIR/scripts/workflow.py preflight
 ```
 
-`doctor` never launches or exercises an app; a `false` grant fails closed.
+Read-only status: [quickstart](../../../README.md#quickstart). `doctor` never exercises an app; a `false` grant fails closed.
 For missing Accessibility or Screen Recording, use the existing onboarding/Settings Grant row and owner approval; relaunch only when authorized and safe, then recheck doctor.
 
-Maintainer preflight may retire the legacy operator by unloading its launch agent and moving its files to Trash. This is not a read-only diagnosis; use only with the appropriate authorization. CUAService owns the visible cursor.
+`doctor` and maintainer preflight are not read-only: `doctor` may recover CUAService; both may retire the legacy operator by unloading its launch agent and moving its files to Trash. Use only with appropriate authorization. CUAService owns the visible cursor.
 Healthy preflight prints a compact readiness packet; add `--verbose` only when
 diagnosing a failed component.
 

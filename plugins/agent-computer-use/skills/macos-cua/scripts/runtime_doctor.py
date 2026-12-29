@@ -1,9 +1,10 @@
 # Runtime dependencies are supplied by macos-cua.py.
 # ruff: noqa: F821
-"""Read-only `doctor`: is this CUAService instance worth driving?
+"""`doctor`: is this CUAService instance worth driving?
 
-Reports service health and TCC grants. Never launches, activates, clicks or
-restarts anything; never calls the retired cua-driver.
+Reports service health and TCC grants. May recover CUAService and retire the
+legacy operator; never drives an app or calls the retired cua-driver.
+For read-only status use `bin/acu status --short`.
 """
 from __future__ import annotations
 
