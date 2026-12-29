@@ -7,6 +7,10 @@ import Logging
 final class InputActions: @unchecked Sendable {
     private let logger: Logger
     var axTree: AXTreeWalker?
+    /// Overlay that shows press, typing, scroll and drag feedback.
+    var cursorOverlay: CursorOverlay?
+    /// Nested click fallback must not pulse twice (AX press → HID click).
+    private var clickPulseDepth = 0
 
     /// Shared HID source. Default local-events suppression is ~0.25s and
     /// stalls human + agent bursts; interval 0 + permit filters for both
@@ -31,9 +35,45 @@ final class InputActions: @unchecked Sendable {
 
     init(logger: Logger) { self.logger = logger }
 
+    private func withOverlay(_ body: @MainActor (CursorOverlay) -> Void) {
+        guard let cursorOverlay else { return }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { body(cursorOverlay) }
+        } else {
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated { body(cursorOverlay) }
+            }
+        }
+    }
+
+    private func withTypingFeedback<T>(_ body: () -> T) -> T {
+        withOverlay { $0.typingIndicator(active: true) }
+        defer { withOverlay { $0.typingIndicator(active: false) } }
+        return body()
+    }
+
+    private func withPressPulse<T>(count: Int, _ body: () -> T) -> T {
+        if clickPulseDepth == 0 {
+            withOverlay { $0.pressPulse(count: count) }
+        }
+        clickPulseDepth += 1
+        defer { clickPulseDepth -= 1 }
+        return body()
+    }
+
     // MARK: - Click
 
     func performPress(
+        _ resolved: ResolvedApp,
+        element: AXElement,
+        snapshot: AXSnapshot
+    ) -> [String: Any] {
+        withPressPulse(count: 1) {
+            performPressBody(resolved, element: element, snapshot: snapshot)
+        }
+    }
+
+    private func performPressBody(
         _ resolved: ResolvedApp,
         element: AXElement,
         snapshot: AXSnapshot
@@ -86,6 +126,14 @@ final class InputActions: @unchecked Sendable {
     }
 
     func coordinateClick(
+        resolved: ResolvedApp, point: CGPoint, clickCount: Int = 1
+    ) -> [String: Any] {
+        withPressPulse(count: max(1, min(clickCount, 3))) {
+            coordinateClickBody(resolved: resolved, point: point, clickCount: clickCount)
+        }
+    }
+
+    private func coordinateClickBody(
         resolved: ResolvedApp, point: CGPoint, clickCount: Int = 1
     ) -> [String: Any] {
         guard point.x.isFinite, point.y.isFinite else {
@@ -189,6 +237,21 @@ final class InputActions: @unchecked Sendable {
     // MARK: - Type Text
 
     func typeText(
+        resolved: ResolvedApp,
+        text: String,
+        afterNewDocument: Bool = false,
+        target: AXElement? = nil
+    ) -> [String: Any] {
+        withTypingFeedback {
+            typeTextBody(
+                resolved: resolved, text: text,
+                afterNewDocument: afterNewDocument, target: target
+            )
+        }
+    }
+
+    /// Keystrokes, AX insert, and AX set-value all enter here.
+    private func typeTextBody(
         resolved: ResolvedApp,
         text: String,
         afterNewDocument: Bool = false,
@@ -560,6 +623,7 @@ final class InputActions: @unchecked Sendable {
         pages: Int,
         windowFrame: CGRect? = nil
     ) -> [String: Any] {
+        withOverlay { $0.scrollNudge(direction: direction) }
         let dy: Int32
         switch direction.lowercased() {
         case "up", "u": dy = Int32(pages * 5)
@@ -604,6 +668,16 @@ final class InputActions: @unchecked Sendable {
     // MARK: - Set Value
 
     func setValue(
+        resolved: ResolvedApp,
+        element: AXElement,
+        value: String
+    ) -> [String: Any] {
+        withTypingFeedback {
+            setValueBody(resolved: resolved, element: element, value: value)
+        }
+    }
+
+    private func setValueBody(
         resolved: ResolvedApp,
         element: AXElement,
         value: String
@@ -681,6 +755,8 @@ final class InputActions: @unchecked Sendable {
         fromX: Double, fromY: Double,
         toX: Double, toY: Double
     ) -> [String: Any] {
+        withOverlay { $0.setDragging(true) }
+        defer { withOverlay { $0.setDragging(false) } }
         let from = CGPoint(x: fromX, y: fromY)
         let to = CGPoint(x: toX, y: toY)
 

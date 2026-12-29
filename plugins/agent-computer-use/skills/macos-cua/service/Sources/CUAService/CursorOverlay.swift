@@ -13,7 +13,7 @@ final class CursorOverlay: @unchecked Sendable {
     private var animStart = NSPoint.zero
     private var animTarget = NSPoint.zero
     private var animStartTime: TimeInterval = 0
-    /// Current glide duration: distance-scaled 220–450 ms; Fitts x1.15 in recording mode.
+    /// Current glide duration: 120 ms nearby, up to 450 ms on long moves; Fitts in recording mode.
     private var animDuration: TimeInterval = CometMotion.visibleMinDuration
     private var animControls = (CGPoint.zero, CGPoint.zero)
     private var animStyle: CursorMotionStyle = .default

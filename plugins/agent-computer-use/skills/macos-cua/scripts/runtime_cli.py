@@ -15,11 +15,12 @@ from pathlib import Path
 
 _CUASERVICE_CURSOR = {
     "engine": "CUAService",
-    "glide_ms": 220,
+    "glide_ms": 120,
     "note": (
-        "CUAService CursorOverlay owns cursor style + motion (distance-scaled "
-        "220-450 ms comet glide, tip lands before press). The legacy cua-driver "
-        "cursor style/motion (300ms glide) and session calls were removed."
+        "CUAService CursorOverlay owns cursor style + motion (120 ms nearby, "
+        "distance-scaled up to 450 ms on long moves, tip lands before press). "
+        "The legacy cua-driver cursor style/motion (300ms glide) and session "
+        "calls were removed."
     ),
 }
 
