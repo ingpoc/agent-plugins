@@ -1,8 +1,46 @@
 # agent-computer-use
 
-Native macOS computer use through a two-tool MCP facade over compact AX-first macos-cua workflows, with the self-contained Samantha GPT-Live 1 voice runtime.
+AX-first MCP tools for native macOS; optional bundled Samantha voice.
 
 Portable [Agent Plugin](https://agent-plugins.org/specification). Install: [`AGENTS.md`](AGENTS.md). Collection routing: repo-root `AGENTS.md`.
+
+## Quickstart
+
+`PLUGIN` = installed plugin's absolute path. MCP server: `agent-computer-use`.
+
+1. **Install check:** client lists `state` and `act`; otherwise [install](AGENTS.md) and restart client.
+2. **Status:** `"$PLUGIN/bin/acu" status --short`. Exit 0 → native actions ready; nonzero → follow printed fix. First use/failure only. Full JSON: `"$PLUGIN/bin/acu" status --json`.
+3. **First action:** when authorized, MCP `act`; batch same-app steps. Unknown labels → one MCP `state` `{"app":"Calculator"}` first.
+
+   ```json
+   {"app":"Calculator","steps":[{"op":"click","label":"7"},{"op":"click","label":"Multiply"},{"op":"click","label":"8"},{"op":"click","label":"Equals"}],"expect":{"text":"56"}}
+   ```
+
+   Done only when `ok:true` and `verified:true`; reuse returned delta. `expect`: new text versus before-state.
+4. **Failure:** read `error_type` + nearby context. `target_missing` / `stale_id` → at most one fresh `state`; retry only if target is clear. `verification_required` → add `expect`. `expect_unverified` / timeout → inspect state once; never blindly replay. `PERMISSION_MISSING:<name>` or service failure → repeat compact status. More: [troubleshooting](skills/macos-cua/references/troubleshooting.md).
+
+## Overview
+
+**Tools.** `voice_control`: Samantha through menu supervisor. Read-only `sessions`: local agent sessions and harness processes. [Operating skill](skills/macos-cua/SKILL.md). Samantha: `runtime/voice-cua/`, GPT-Live-1 or Grok Voice 3.0.
+
+**Requirements.** macOS 13 or later (tested on Apple silicon), `python3` on `PATH`, and the CUAService helper app (**Agent Computer Use.app**) installed. Permissions: once, in onboarding. macOS only.
+
+**Install.**
+
+1. Install the `agent-computer-use` plugin from this repository's marketplace. Per-client commands (Codex, Cursor, Grok Build, Agent Plugins Installer): root [`README.md`](../../README.md#install).
+2. Install CUAService. Testers use the notarized build from the repository's GitHub release (download the DMG, drag **Agent Computer Use** to Applications, open it). Maintainers can build from source with `python3 skills/macos-cua/service/install_service.py --team <YOUR_TEAM_ID>`. Needs Xcode Command Line Tools and a code-signing identity for that Apple Developer team.
+3. Grant permissions in the onboarding window (it opens on first launch; also ACU Settings › Computer Use). Required: **Accessibility** and **Screen Recording** (quit and reopen Agent Computer Use after granting Screen Recording; macOS applies it only on relaunch). **Automation**, per app, the first time an agent drives that app (for example Music, Finder, Comet, System Events). Optional: **Microphone** (Samantha voice only), **Calendars** and **Focus** (island extras). All prompts are macOS's own.
+4. Restart the client. Expect four tools: `state`, `act`, `voice_control`, and read-only `sessions`.
+
+**Configuration.** None required. `AGENT_COMPUTER_USE_PYTHON` picks the Python interpreter. For voice only, store an OpenAI API key (GPT-Live-1) or an xAI API key (Grok Voice 3.0) in the macOS login Keychain with the `runtime/voice-cua` secrets CLI. `runtime/voice-cua/config/secret-templates/` holds metadata only (label, Keychain service, account) and never a value.
+
+**Island startup visibility.** The status reflects AppKit readback, not order intent. If a new panel refuses ordering through the next environment timer, only that panel is replaced once; a continuing refusal is reported without restarting CUAService.
+
+**Network endpoints and credentials.** `state`, `act`, `voice_control`, and `sessions` stay on the machine. They talk only to local CUAService; nothing is uploaded. Samantha's `voice_cua.live_session.LiveSession` runtime uses GPT-Live 1 at `wss://api.openai.com/v1/live/sessions` with the Keychain OpenAI key (or, if you pick Grok Voice, `wss://api.x.ai/v1/realtime` with a Keychain xAI key). Developer-only benchmark `skills/macos-cua/scripts/bench_jev_act.py` calls `https://ai-gateway.vercel.sh` with your own gateway key. Runtime counters/logs stay local under `~/.cache/macos-cua/`. No remote telemetry.
+
+**Testing.** From this directory: `python3 -m unittest skills/macos-cua/tests/test_plugin_package.py skills/macos-cua/tests/test_jev_act.py skills/macos-cua/tests/test_cua_service_health.py`. Live check: quickstart step 3; display should read 56.
+
+**License.** MIT (repository root [`LICENSE`](../../LICENSE)).
 
 ## Local RPC security
 
@@ -14,32 +52,9 @@ Requests are limited to 8 MiB, with a 10-second deadline for a new connection's 
 
 When the local Context Ledger plugin is installed and bound, Samantha can use a separate low-cost helper to find applicable project decisions and capture a durable user decision. She loads the tools when needed, checks for a relevant existing decision before saving, and treats retrieved records as evidence. Capture currently requires the user to name the project in the latest complete statement; unsupported or unclear scope is refused. Temporary or private decisions are not captured. A lost save response is reported as unknown and blocked from automatic retry until investigated. The helper requires an OpenAI API credential and incurs a separate model call; missing access returns unavailable.
 
-## Overview
-
-**Purpose.** Lets an agent see and operate native macOS apps. The `agent-computer-use` MCP server exposes four tools: `voice_control` (start, stop or inspect Samantha through the menu supervisor), read-only `sessions` (local agent sessions: Codex threads with model, effort, state, repo and tokens, plus harness processes), `state` (a compact Accessibility snapshot of one app) and `act` (a batch of actions that presses Accessibility elements first and falls back to pointer and keyboard input, then returns a verified delta). The `macos-cua` skill tells the agent how to use them. Optional: Samantha, ACU's own voice runtime (`runtime/voice-cua/`, GPT-Live-1 by default or Grok Voice 3.0) that drives the same tools by voice.
-
-**Requirements.** macOS 13 or later (tested on Apple silicon), `python3` on `PATH`, and the CUAService helper app (**Agent Computer Use.app**) installed. It asks for its macOS permissions once, in its onboarding window. Not supported on Linux or Windows.
-
-**Install.**
-
-1. Install the `agent-computer-use` plugin from this repository's marketplace. Per-client commands (Codex, Cursor, Grok Build, Agent Plugins Installer): repository root [`README.md`](../../README.md#install).
-2. Install CUAService. Testers use the notarized build from the repository's GitHub release (download the DMG, drag **Agent Computer Use** to Applications, open it). Maintainers can build from source with `python3 skills/macos-cua/service/install_service.py --team <YOUR_TEAM_ID>`. That needs Xcode Command Line Tools and a code-signing identity for that Apple Developer team.
-3. Grant permissions in the onboarding window (it opens on first launch; also ACU Settings › Computer Use). Required: **Accessibility** and **Screen Recording** (quit and reopen Agent Computer Use after granting Screen Recording; macOS applies it only on relaunch). **Automation**, per app, the first time an agent drives that app (for example Music, Finder, Comet, System Events). Optional: **Microphone** (Samantha voice only), **Calendars** and **Focus** (island extras). Every prompt is macOS's own.
-4. Restart the client. The plugin should list four tools, `state`, `act`, `voice_control`, and read-only `sessions`.
-
-**Configuration.** Nothing is required. `AGENT_COMPUTER_USE_PYTHON` picks the Python interpreter. For voice only, store an OpenAI API key (GPT-Live-1) or an xAI API key (Grok Voice 3.0) in the macOS login Keychain with the `runtime/voice-cua` secrets CLI. `runtime/voice-cua/config/secret-templates/` holds metadata only (label, Keychain service, account) and never a value.
-
-**Island startup visibility.** The status reflects AppKit readback, not order intent. If a new panel refuses ordering through the next environment timer, only that panel is replaced once; a continuing refusal is reported without restarting CUAService.
-
-**Network endpoints and credentials.** `state`, `act`, `voice_control`, and `sessions` stay on the machine. They talk to the local CUAService process, and nothing is uploaded. Samantha's `voice_cua.live_session.LiveSession` runtime uses GPT-Live 1 at `wss://api.openai.com/v1/live/sessions` with the Keychain OpenAI key (or, if you pick Grok Voice, `wss://api.x.ai/v1/realtime` with a Keychain xAI key). The developer-only benchmark `skills/macos-cua/scripts/bench_jev_act.py` calls `https://ai-gateway.vercel.sh` with your own gateway key. Runtime counters and logs stay local under `~/.cache/macos-cua/`. There is no remote telemetry.
-
-**Testing.** From this directory: `python3 -m unittest skills/macos-cua/tests/test_plugin_package.py skills/macos-cua/tests/test_jev_act.py skills/macos-cua/tests/test_cua_service_health.py`. Live check: ask the agent to "open Calculator and compute 12 × 3 with agent-computer-use". It should call `state` and then `act`, and the display should read 36.
-
-**License.** MIT (repository root [`LICENSE`](../../LICENSE)).
-
 ## Package boundary
 
-Cursor MCP loads `.cursor-plugin/mcp.json` (`${CURSOR_PLUGIN_ROOT}/bin/agent-computer-use-mcp`, `cwd` `${CURSOR_PLUGIN_ROOT}`). Portable root `mcp.json` stays `./bin/agent-computer-use-mcp`. `python3 skills/macos-cua/scripts/install_harness.py cursor-plugin` retires the stale `~/.cursor/plugins/local/agent-computer-use` copy (to the Trash) and never copies into Cursor dirs. Details: [`AGENTS.md`](AGENTS.md).
+Cursor/portable MCP loading and stale Cursor copy migration: [`AGENTS.md`](AGENTS.md).
 
 `runtime/voice-cua/` owns Samantha's Python runtime, metadata-only secret templates, unit test, and PyInstaller builder. `skills/macos-cua/service/install_service.py` builds that packaged source into the signed nested `voice-cua.app`; it does not search for a sibling repository or fall back to system Python.
 
@@ -126,32 +141,22 @@ island-post --source grok-bot --kind clear --id "$ASK_ID"   # removes the card; 
 
 Measured numbers live outside the package so a benchmark run never changes the shipped plugin: [`docs/benchmarks/agent-computer-use.md`](../../docs/benchmarks/agent-computer-use.md). Reproduce with `python3 skills/macos-cua/scripts/run_benchmarks.py --repeat 5 --rate` (warm discard first). Model: `skills/macos-cua/references/entry-contract.json` `rating_model`. Do not loosen floors to force a pass.
 
-Five graded axes, each 0–10; overall is their unweighted mean. Accuracy and visibility are trust gates, not averaged in. Scores for each release are in the linked file.
+Five graded axes, each 0–10; overall = unweighted mean. Accuracy and visibility are trust gates, not averaged in.
 
 ### Reliability
-
-Every repeat passes its asserted postcondition; the p95/p50 spread is penalised.
-
+Every repeat passes asserted postcondition; p95/p50 spread penalised.
 ### Robustness
-
 Plans recover from stale trees, focus changes and refused AX actions without false passes.
-
 ### Context efficiency
-
-Compact AX snapshots and verified deltas stay within the row's token floor.
-
+Compact AX snapshots and verified deltas stay within row's token floor.
 ### Speed
-
-Wall-clock p50 and p95 per row against the row's floor.
-
+Wall-clock p50 and p95 per row against its floor.
 ### Efficiency
-
 Tool calls and fallbacks per verified action.
 
 ## Release assets
 
-DMGs are built, signed and notarized outside this repository. After notarization,
-prepare a self-contained release directory (failure: nonzero exit):
+DMGs are built, signed and notarized outside this repository. After notarization, prepare a self-contained release directory (failure: nonzero exit):
 
 ```bash
 python3 scripts/release_assets.py build \
@@ -160,17 +165,9 @@ python3 scripts/release_assets.py upload \
   --tag agent-computer-use-vX.Y.Z --dir /path/to/assets --dry-run
 ```
 
-The builder mounts the DMG read-only, reads the app's bundle ID, version, build,
-and minimum macOS, then detaches. `manifest.json` uses schema 1 and the pinned
-`ingpoc/agent-plugins` repository. `SHA256SUMS` covers every DMG, the manifest, and
-`install-mac.sh`. Repeated `--dmg` arguments must identify the same app release;
-the first is the manifest's primary asset. Upload prints the `gh release upload`
-command by default; only an explicit `--yes` publishes. Build does not sign,
-notarize, publish, tag, or release anything.
+The builder mounts the DMG read-only, reads the app's bundle ID, version, build, and minimum macOS, then detaches. `manifest.json` uses schema 1 and the pinned `ingpoc/agent-plugins` repository. `SHA256SUMS` covers every DMG, the manifest, and `install-mac.sh`. Repeated `--dmg` arguments must identify the same app release; the first is the manifest's primary asset. Upload prints the `gh release upload` command by default; only an explicit `--yes` publishes. Build does not sign, notarize, publish, tag, or release anything.
 
-The installer contract is [install-mac-SPEC.md](../../docs/install-mac-SPEC.md).
-Download `install-mac.sh` as a file and check its SHA256SUMS entry before running
-it with Bash. Do not pipe a download into a shell. It supports:
+The installer contract is [install-mac-SPEC.md](../../docs/install-mac-SPEC.md). Download `install-mac.sh` as a file and check its SHA256SUMS entry before running it with Bash. Do not pipe a download into a shell. It supports:
 
 ```bash
 bash install-mac.sh install --dry-run
@@ -179,40 +176,15 @@ bash install-mac.sh finish
 bash install-mac.sh remove --allow-quit
 ```
 
-Failure is a nonzero exit. Codes are 0 success, 10 verification failure,
-11 quit consent needed, 12 unsupported Mac, 13 network/manifest error, and
-14 harness failure. The last stdout line is JSON, including partial failures;
-human logs go to stderr and `~/Library/Logs/agent-plugins/install.log`.
-Runtime and harness actions are independent: an up-to-date app is skipped while
-missing harness plugins can still require installation or manual setup. An exit 0
-with `manual` or `handled-by-bot` entries leaves those actions outstanding.
-`--dry-run` reads and verifies but never swaps, quits, installs plugins, or opens
-anything. Verification failures move the downloaded DMG to Trash; the external
-source artifact is preserved. Removal keeps user data and Keychain items.
+Failure is a nonzero exit. Codes are 0 success, 10 verification failure, 11 quit consent needed, 12 unsupported Mac, 13 network/manifest error, and 14 harness failure. The last stdout line is JSON, including partial failures; human logs go to stderr and `~/Library/Logs/agent-plugins/install.log`. Runtime and harness actions are independent: an up-to-date app is skipped while missing harness plugins can still require installation or manual setup. An exit 0 with `manual` or `handled-by-bot` entries leaves those actions outstanding. `--dry-run` reads and verifies but never swaps, quits, installs plugins, or opens anything. Verification failures move the downloaded DMG to Trash; the external source artifact is preserved. Removal keeps user data and Keychain items.
 
-The signing team is pinned to `9UPQL479Z5`. Test-only path overrides are accepted
-only with `AGENT_PLUGINS_TEST=1`: `AGENT_PLUGINS_MANIFEST_URL` (including `file://`),
-`AGENT_PLUGINS_CACHE_DIR`, `AGENT_PLUGINS_APP_DIR`, and `AGENT_PLUGINS_LOG`.
-The test app-directory override restricts app lookup to that directory. It does
-not disable any signature, notarization, checksum, architecture, or team check.
+The signing team is pinned to `9UPQL479Z5`. Test-only path overrides are accepted only with `AGENT_PLUGINS_TEST=1`: `AGENT_PLUGINS_MANIFEST_URL` (including `file://`), `AGENT_PLUGINS_CACHE_DIR`, `AGENT_PLUGINS_APP_DIR`, and `AGENT_PLUGINS_LOG`. The test app-directory override restricts app lookup to that directory. It does not disable any signature, notarization, checksum, architecture, or team check.
 
-Codex and Cursor plugin installation/removal is reported as `manual` when the
-current public documentation supplies no noninteractive plugin lifecycle
-command. See [Codex packaging](https://developers.openai.com/plugins/build/plugins)
-and [Cursor plugins](https://cursor.com/docs/plugins). Cursor's marketplace must
-be refreshed/updated, or removed and re-added, to re-index new catalog rows.
-Claude uses its documented marketplace and plugin CLI. Grok Bot is
-`handled-by-bot`. `context-ledger` is selected only with `--plugins context-ledger`;
-`comet-control` is selected only when `/Applications/Comet.app` exists.
+Codex and Cursor plugin installation/removal is reported as `manual` when the current public documentation supplies no noninteractive plugin lifecycle command. See [Codex packaging](https://developers.openai.com/plugins/build/plugins) and [Cursor plugins](https://cursor.com/docs/plugins). Cursor's marketplace must be refreshed/updated, or removed and re-added, to re-index new catalog rows. Claude uses its documented marketplace and plugin CLI. Grok Bot is `handled-by-bot`. `context-ledger` is selected only with `--plugins context-ledger`; `comet-control` is selected only when `/Applications/Comet.app` exists.
 
 ## Proof per harness
 
-`finish` waits up to ten minutes for the installed app's read-only
-`CUAService status --json` to report Accessibility, Screen Recording and
-Microphone granted, runs the checks below, and opens `acu-island://unlock` after
-successful CLI checks. `bin/acu status --json` locates the installed app by bundle
-ID and forwards to that command. Status never requests a permission or unlock. Its `ok` requires the service to
-be running with all three permissions granted; island unlock is separate.
+`finish` waits up to ten minutes for the installed app's read-only `CUAService status --json` to report Accessibility, Screen Recording and Microphone granted, runs the checks below, and opens `acu-island://unlock` after successful CLI checks. `bin/acu` locates the installed app by bundle ID. Full `status --json` never requests a permission or unlock and exits 0 after printing; its `ok` requires the service and all three permissions, including Microphone. `status --short` requires only the running service, Accessibility and Screen Recording, and exits nonzero otherwise. Island unlock is separate.
 
 | Harness | Exact noninteractive check used by `finish` | Required output | Evidence |
 | --- | --- | --- | --- |
@@ -221,17 +193,6 @@ be running with all three permissions granted; island unlock is separate.
 | Claude Code | `claude plugin list --json` | An enabled `agent-computer-use@…` record with a nonempty `version` | Plugin listing; does not prove an MCP tool call |
 | Grok Bot | No documented noninteractive CLI command; bot must call ACU `state` | Successful tool response from the bot | `finish` reports `ok:false`, `handled-by-bot`; bot proof remains outstanding |
 
-A nonzero command exit or missing required record/tool means failure. Listing
-proof is deliberately labelled separately from a successful MCP tool call.
-The portable MCP exposes `state`, `act`, `voice_control`, and `sessions`; it has no standalone `status` or
-`version` tool. To prove an end-to-end tool call in Codex or Claude, request ACU
-`state` in a new enabled-plugin session and inspect its successful response.
-See [Codex plugin docs](https://developers.openai.com/plugins/build/plugins),
-[Cursor MCP CLI](https://cursor.com/docs/cli/reference/mcp), and
-[Claude plugin CLI](https://code.claude.com/docs/en/plugins-reference#cli-commands-reference).
+A nonzero command exit or missing required record/tool means failure. Listing is not a successful MCP tool call. MCP has no standalone `status` or `version` tool; prove Codex/Claude end-to-end with a successful ACU `state` in a new enabled-plugin session. See [Codex plugin docs](https://developers.openai.com/plugins/build/plugins), [Cursor MCP CLI](https://cursor.com/docs/cli/reference/mcp), and [Claude plugin CLI](https://code.claude.com/docs/en/plugins-reference#cli-commands-reference).
 
-Claude Code discovers `hooks/hooks.json` from the installed plugin. Cursor's
-manifest explicitly selects `hooks/cursor-hooks.json`. The standalone
-`bin/acu-claude-hook --install` remains a fallback: it leaves settings untouched
-when an enabled installed ACU plugin receipt points to a package with its own
-Claude hooks, including when the fallback is invoked from another checkout.
+Claude Code discovers `hooks/hooks.json` from the installed plugin. Cursor's manifest explicitly selects `hooks/cursor-hooks.json`. The standalone `bin/acu-claude-hook --install` remains a fallback: it leaves settings untouched when an enabled installed ACU plugin receipt points to a package with its own Claude hooks, including when the fallback is invoked from another checkout.

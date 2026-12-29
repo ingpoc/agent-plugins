@@ -68,11 +68,7 @@ fronting the target and interrupting the user's current flow.
 }
 ```
 
-The JSON above is a **CLI bench/debug** plan for `run <app> @plan.json`, not the MCP schema. For MCP use `act`, e.g.
-
-```json
-{"app":"Calculator","steps":[{"op":"click","label":"7"},{"op":"click","label":"Multiply"},{"op":"click","label":"8"},{"op":"click","label":"Equals"}],"expect":{"text":"56"}}
-```
+The JSON above is a **CLI bench/debug** plan for `run <app> @plan.json`, not the MCP schema. For MCP use `act`, e.g. [quickstart](../../../README.md#quickstart).
 
 Current input schema lives in `scripts/compact_mcp.py`. The CLI default
 `pointer: true` makes label- and index-addressed clicks and text-field focus
