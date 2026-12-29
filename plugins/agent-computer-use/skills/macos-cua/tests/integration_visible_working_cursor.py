@@ -40,24 +40,24 @@ class VisibleWorkingCursorIntegrationTests(unittest.TestCase):
             finally:
                 cls.client.close()
 
+    def _session_hides(self, status, started_ms):
+        return [
+            event for event in (status.get("events") or [])
+            if event.get("event") == "hide" and float(event.get("t_ms") or 0) >= started_ms
+        ]
+
     def test_two_plans_keep_cursor_visible_without_hide(self):
+        started = self.client.cursor_status(events=True)
+        started_ms = float(started.get("now_uptime_ms") or 0)
         click = [{"method": "click", "params": {"x": 240, "y": 240}}]
         first = self.client.execute_plan("Finder", click)
         self.assertTrue(first.get("ok"), first)
         between = self.client.cursor_status(events=True)
         self.assertIs(between.get("visible"), True, between)
-        hides_between = [
-            event for event in (between.get("events") or [])
-            if event.get("event") == "hide"
-        ]
-        self.assertEqual(hides_between, [], between)
+        self.assertEqual(self._session_hides(between, started_ms), [], between)
         # Same point: the tip is already there, so the second plan lands in place.
         second = self.client.execute_plan("Finder", click)
         self.assertTrue(second.get("ok"), second)
         after = self.client.cursor_status(events=True)
         self.assertIs(after.get("visible"), True, after)
-        hides_after = [
-            event for event in (after.get("events") or [])
-            if event.get("event") == "hide"
-        ]
-        self.assertEqual(hides_after, [], after)
+        self.assertEqual(self._session_hides(after, started_ms), [], after)

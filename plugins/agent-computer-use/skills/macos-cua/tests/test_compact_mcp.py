@@ -1759,6 +1759,12 @@ class ExpectVerifiedTests(unittest.TestCase):
         self.assertFalse(compact_mcp.expect_verified("0", tree))
         self.assertTrue(compact_mcp.expect_verified("3×", tree))
 
+    def test_bold_toggle_verifies_changed_control_value(self):
+        before = '[1] AXButton "Bold" value="0" [pressable]'
+        after = '[1] AXButton "Bold" value="1" [pressable]'
+        self.assertTrue(compact_mcp.expectation_is_new("1", before, after))
+        self.assertFalse(compact_mcp.expectation_is_new("1", after, after))
+
     def test_empty_expect_is_verified(self):
         self.assertTrue(compact_mcp.expect_verified("", "[1] AXButton \"0\""))
 

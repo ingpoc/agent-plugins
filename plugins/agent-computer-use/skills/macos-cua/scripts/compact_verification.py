@@ -94,6 +94,21 @@ def _expect_rewritten(expect: str, before_tree: str, after_tree: str, results: l
     )
 
 
+_CONTROL_VALUE_RE = re.compile(
+    r'AX(?:Button|CheckBox|RadioButton)[^\n]*value="([^"]*)"'
+)
+
+
+def _control_value_changed(expect: str, before_tree: str, after_tree: str) -> bool:
+    """Bold and similar toggles change a control value, not a text field."""
+    needle = _norm_text(expect)
+    if not needle:
+        return False
+    before = {_norm_text(v) for v in _CONTROL_VALUE_RE.findall(before_tree or "")}
+    after = {_norm_text(v) for v in _CONTROL_VALUE_RE.findall(after_tree or "")}
+    return needle in after and needle not in before
+
+
 def expectation_is_new(
     expect: Any,
     before_tree: str,
@@ -103,7 +118,11 @@ def expectation_is_new(
 ) -> bool:
     """Verify compact positive/negative postconditions against settled AX values."""
     if isinstance(expect, str):
-        return expect_is_new(expect, before_tree, after_tree) or _expect_rewritten(expect, before_tree, after_tree, results)
+        return (
+            expect_is_new(expect, before_tree, after_tree)
+            or _expect_rewritten(expect, before_tree, after_tree, results)
+            or _control_value_changed(expect, before_tree, after_tree)
+        )
     if isinstance(expect, list):
         return bool(expect) and all(
             expectation_is_new(item, before_tree, after_tree, results, after_state)
@@ -114,7 +133,11 @@ def expectation_is_new(
     checks: list[bool] = []
     if expect.get("text"):
         text = str(expect["text"])
-        checks.append(expect_is_new(text, before_tree, after_tree) or _expect_rewritten(text, before_tree, after_tree, results))
+        checks.append(
+            expect_is_new(text, before_tree, after_tree)
+            or _expect_rewritten(text, before_tree, after_tree, results)
+            or _control_value_changed(text, before_tree, after_tree)
+        )
     if expect.get("not_text"):
         needle = str(expect["not_text"])
         checks.append(

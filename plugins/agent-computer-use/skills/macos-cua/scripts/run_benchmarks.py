@@ -93,6 +93,8 @@ def step_shows_cursor(step: Any) -> bool:
         return False
     landing = step.get("cursor_landing")
     if isinstance(landing, dict):
+        if landing.get("method") == "async" and landing.get("landing") == "pending":
+            return not landing.get("error")
         return bool(landing.get("landed", True)) and not landing.get("error")
     return str(step.get("method") or "").startswith(CURSOR_METHODS)
 

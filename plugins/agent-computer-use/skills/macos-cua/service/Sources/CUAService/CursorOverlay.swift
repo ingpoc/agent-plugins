@@ -96,6 +96,7 @@ final class CursorOverlay: @unchecked Sendable {
                 "wait_ms": waitMs,
             ]
             if let presented { d["render"] = presented.dict }
+            d["landing"] = landed ? "landed" : (method == "async" ? "pending" : "unconfirmed")
             return d
         }
     }
@@ -520,17 +521,38 @@ final class CursorOverlay: @unchecked Sendable {
         return quartz
     }
 
+    func windowBounds(_ windowID: CGWindowID) -> CGRect? {
+        Self.quartzBounds(of: windowID)
+    }
+
+    func windowIsOnscreen(_ windowID: CGWindowID) -> Bool {
+        guard windowID != 0,
+              let info = CGWindowListCopyWindowInfo([.optionIncludingWindow], windowID) as? [[String: Any]],
+              let win = info.first
+        else { return false }
+        return (win[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue ?? false
+    }
+
     /// Start a glide and return immediately. Used when the act must not wait.
+    /// A later confirmed landing is recorded as its own event.
     func glideInBackground(
         screenPoint: CGPoint,
         windowID: CGWindowID?,
         axBounds: CGRect? = nil,
         targetSize: CGSize? = nil
     ) {
-        _ = glideTo(
-            screenPoint: screenPoint, windowID: windowID,
-            axBounds: axBounds, targetSize: targetSize
-        )
+        Task { @MainActor in
+            let landing = await self.glideAndLand(
+                screenPoint: screenPoint, windowID: windowID,
+                axBounds: axBounds, targetSize: targetSize
+            )
+            self.record("async_landing", [
+                "landed": landing.landed,
+                "method": landing.method,
+                "error_pt": landing.errorPt,
+                "wait_ms": landing.waitMs,
+            ])
+        }
     }
 
     /// Glide, then wait for CONFIRMED landing: the animation's final frame was

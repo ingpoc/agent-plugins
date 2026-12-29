@@ -96,7 +96,7 @@ final class MethodRouter: @unchecked Sendable {
 
     @MainActor
     func handle(_ request: JSONRPCRequest) async -> JSONRPCResponse {
-        if request.method != "runtime_contract" {
+        if request.method != "runtime_contract" && !testSkipRuntimeContract {
             let supplied: [String: String]? = request.param("runtimeContract")
             guard Self.contractMatches(supplied, expected: runtimeContract) else {
                 return .error(id: request.id, code: -32010,
@@ -655,6 +655,10 @@ final class MethodRouter: @unchecked Sendable {
     /// Caller opted in (`allow_unlanded: true`) to press blind when the tip
     /// cannot be confirmed; the result then carries cursor_landing.landed=false.
     private var allowUnlanded = false
+    /// Test hook: force the pre-dispatch hit-test to miss.
+    var testForceHitTestMiss = false
+    /// Test hook: unit tests have no bundled runtime contract.
+    var testSkipRuntimeContract = false
 
     /// Error code for a press refused because the tip did not land.
     static let cursorNotLandedCode = -32010
@@ -672,12 +676,17 @@ final class MethodRouter: @unchecked Sendable {
         // REFUSED (fail loud) unless the caller opted in with allow_unlanded.
         if !ActTiming.waitsForOverlay(cursorOverlay.speedProfile) {
             // Balanced/fast: the real action must not wait on the overlay.
-            // Glide and feedback trail the event; ACU never moves the real pointer.
+            // Safety is the pre-dispatch target check, not a fabricated landing.
             let aimed = cursorOverlay.aimPoint(
                 screenPoint: point, windowID: windowID, axBounds: axBounds
             )
+            if gate {
+                try requireSafeTarget(
+                    point: aimed, windowID: windowID, axBounds: axBounds, elementFrame: nil
+                )
+            }
             lastLanding = CursorOverlay.Landing(
-                point: aimed, landed: true, method: "async",
+                point: aimed, landed: false, method: "async",
                 errorPt: 0, waitMs: 0, presented: nil
             )
             cursorOverlay.glideInBackground(
@@ -696,6 +705,44 @@ final class MethodRouter: @unchecked Sendable {
         if gate { try requireLanded(landing) }
         await cursorOverlay.dwellBeforeAct()
         return landing.point
+    }
+
+    @MainActor
+    private func requireSafeTarget(
+        point: CGPoint,
+        windowID: CGWindowID,
+        axBounds: CGRect?,
+        elementFrame: CGRect?
+    ) throws {
+        if allowUnlanded { return }
+        let window = axBounds ?? cursorOverlay.windowBounds(windowID)
+        let onscreen = cursorOverlay.windowIsOnscreen(windowID)
+        let hit = !testForceHitTestMiss && hitTestMatches(point: point, windowID: windowID)
+        if let reason = DispatchGate.refusal(
+            window: window, point: point, element: elementFrame,
+            windowOnscreen: onscreen, hitMatches: hit
+        ) {
+            throw RPCMethodError(
+                code: Self.cursorNotLandedCode,
+                message: "CURSOR_NOT_LANDED: \(reason); press NOT sent. "
+                    + "Hint: bring the target on screen, or pass allow_unlanded:true for a blind press."
+            )
+        }
+    }
+
+    @MainActor
+    private func hitTestMatches(point: CGPoint, windowID: CGWindowID) -> Bool {
+        let system = AXUIElementCreateSystemWide()
+        var hit: AXUIElement?
+        let err = AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit)
+        guard err == .success, let hit else { return false }
+        var pid: pid_t = 0
+        AXUIElementGetPid(hit, &pid)
+        var wid: CGWindowID = 0
+        if _CGSGetWindowID(hit, &wid) == .success, windowID != 0 {
+            return wid == windowID
+        }
+        return pid != 0
     }
 
     @MainActor
@@ -729,8 +776,15 @@ final class MethodRouter: @unchecked Sendable {
         resolved: ResolvedApp,
         snapshot: AXSnapshot
     ) async throws {
+        let point = CGPoint(x: element.frame.midX, y: element.frame.midY)
+        if !ActTiming.waitsForOverlay(cursorOverlay.speedProfile) {
+            try requireSafeTarget(
+                point: point, windowID: resolved.windowID,
+                axBounds: snapshot.windowFrame, elementFrame: element.frame
+            )
+        }
         _ = try await syncCursorToPoint(
-            CGPoint(x: element.frame.midX, y: element.frame.midY),
+            point,
             windowID: resolved.windowID,
             axBounds: snapshot.windowFrame,
             targetSize: element.frame.size
@@ -958,6 +1012,12 @@ final class MethodRouter: @unchecked Sendable {
 
         // Deliberate waits for the tip. Balanced/fast press as soon as the
         // target is resolved; the overlay trails the real event.
+        if !ActTiming.waitsForOverlay(cursorOverlay.speedProfile) {
+            try requireSafeTarget(
+                point: clickPoint, windowID: resolved.windowID,
+                axBounds: snapshot.windowFrame, elementFrame: target?.frame
+            )
+        }
         let aimPoint = try await syncCursorToPoint(
             clickPoint,
             windowID: resolved.windowID,

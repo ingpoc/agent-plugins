@@ -1053,6 +1053,8 @@ def lint_source(skill: Path | None = None) -> list[dict[str, Any]]:
     add(
         "unlanded tip refuses the press unless the caller opted in",
         "if gate { try requireLanded(landing) }" in router_src
+        and "requireSafeTarget" in router_src
+        and "landed: false, method: \"async\"" in router_src
         and "if landing.landed || allowUnlanded { return }" in gate
         and "throw RPCMethodError" in gate
         and router_src.count("gate: false") == 2  # observe-raise + drag end only

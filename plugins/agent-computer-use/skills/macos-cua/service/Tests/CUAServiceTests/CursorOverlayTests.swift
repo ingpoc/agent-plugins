@@ -240,6 +240,59 @@ final class CursorOverlayVisibilityTests: XCTestCase {
         }
     }
 
+    func testDispatchGateRefusesUnsafeTargets() {
+        let window = CGRect(x: 100, y: 100, width: 200, height: 120)
+        XCTAssertNil(DispatchGate.refusal(
+            window: window, point: CGPoint(x: 140, y: 140),
+            element: CGRect(x: 120, y: 120, width: 40, height: 30),
+            windowOnscreen: true, hitMatches: true
+        ))
+        XCTAssertNotNil(DispatchGate.refusal(
+            window: window, point: CGPoint(x: 140, y: 140),
+            element: nil, windowOnscreen: true, hitMatches: false
+        ))
+        XCTAssertNotNil(DispatchGate.refusal(
+            window: nil, point: CGPoint(x: 140, y: 140),
+            element: nil, windowOnscreen: true, hitMatches: true
+        ))
+    }
+
+    func testMethodRouterRefusesForcedHitTestMiss() async throws {
+        let logger = Logger(label: "MethodRouterGateTests")
+        let overlay = try makeOverlay()
+        overlay.applySpeed("balanced")
+        let router = MethodRouter(
+            appResolver: AppResolver(logger: logger),
+            axTree: AXTreeWalker(logger: logger),
+            screenshotCapture: ScreenshotCapture(logger: logger),
+            settleEngine: SettleEngine(logger: logger),
+            cursorOverlay: overlay,
+            inputActions: InputActions(logger: logger),
+            logger: logger
+        )
+        router.testSkipRuntimeContract = true
+        router.testForceHitTestMiss = true
+        NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app"))
+        try await Task.sleep(nanoseconds: 400_000_000)
+        let request = JSONRPCRequest(
+            jsonrpc: "2.0", method: "click",
+            params: [
+                "app": AnyCodable("Finder"),
+                "x": AnyCodable(240.0),
+                "y": AnyCodable(240.0),
+                "speed": AnyCodable("balanced"),
+            ],
+            id: AnyCodable(1)
+        )
+        let response = await router.handle(request)
+        XCTAssertEqual(response.error?.code, MethodRouter.cursorNotLandedCode, "\(response)")
+        XCTAssertTrue(
+            (response.error?.message ?? "").contains("CURSOR_NOT_LANDED"),
+            response.error?.message ?? "missing refusal"
+        )
+        overlay.hide(reason: "explicit")
+    }
+
     func testCoordinateClickConvertsWindowRelativeToScreen() {
         let window = CGRect(x: 400, y: 300, width: 200, height: 160)
         let screen = ClickCoordinates.screenPoint(x: 40, y: 50, window: window)

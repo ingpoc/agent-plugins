@@ -26,6 +26,32 @@ enum ActTiming {
     }
 }
 
+/// Pre-dispatch safety for balanced/fast. The visual may trail; the click
+/// point itself must already be the resolved, on-screen target.
+enum DispatchGate {
+    static func refusal(
+        window: CGRect?,
+        point: CGPoint,
+        element: CGRect?,
+        windowOnscreen: Bool,
+        hitMatches: Bool
+    ) -> String? {
+        guard let window, window.width > 0, window.height > 0 else {
+            return "target window has no frame"
+        }
+        guard windowOnscreen else { return "target window is not on screen" }
+        guard window.insetBy(dx: -1, dy: -1).contains(point) else {
+            return "click point is outside the target window"
+        }
+        if let element, element.width > 0, element.height > 0,
+           !element.insetBy(dx: -2, dy: -2).contains(point) {
+            return "click point is outside the target element"
+        }
+        guard hitMatches else { return "element hit-test does not match the target" }
+        return nil
+    }
+}
+
 /// Click x/y may arrive window-relative. Convert only after the window frame
 /// is known; never glide to the raw pair as if it were a screen point.
 enum ClickCoordinates {
