@@ -1,15 +1,40 @@
+import CoreGraphics
 import Foundation
 
-/// Run target resolution and the overlay glide together. The press waits for
-/// both; the glide is not an extra serial wait after lookup.
-enum ActOverlap {
-    static func resolveWhileGliding<T>(
-        resolve: () async throws -> T,
-        glide: () async -> Void
+/// Balanced and fast acts never wait on the overlay. Deliberate still
+/// glides, dwells, then presses.
+enum ActTiming {
+    static func waitsForOverlay(_ speed: ACUSpeedProfile) -> Bool {
+        speed == .deliberate
+    }
+
+    /// Run the real action. Overlay work is awaited only in deliberate.
+    static func perform<T>(
+        speed: ACUSpeedProfile,
+        overlayEnabled: Bool,
+        glide: @escaping () async -> Void,
+        act: () async throws -> T
     ) async throws -> T {
-        async let gliding: Void = glide()
-        let resolved = try await resolve()
-        await gliding
-        return resolved
+        if overlayEnabled && waitsForOverlay(speed) {
+            await glide()
+            return try await act()
+        }
+        if overlayEnabled {
+            Task { await glide() }
+        }
+        return try await act()
+    }
+}
+
+/// Click x/y may arrive window-relative. Convert only after the window frame
+/// is known; never glide to the raw pair as if it were a screen point.
+enum ClickCoordinates {
+    static func screenPoint(x: Double, y: Double, window: CGRect?) -> CGPoint {
+        let raw = CGPoint(x: x, y: y)
+        guard let window, window.width > 0, window.height > 0 else { return raw }
+        if window.insetBy(dx: -1, dy: -1).contains(raw) { return raw }
+        let local = CGPoint(x: window.origin.x + x, y: window.origin.y + y)
+        if window.insetBy(dx: -1, dy: -1).contains(local) { return local }
+        return raw
     }
 }

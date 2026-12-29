@@ -47,8 +47,19 @@ final class InputActions: @unchecked Sendable {
     }
 
     private func withTypingFeedback<T>(_ body: () -> T) -> T {
-        withOverlay { $0.typingIndicator(active: true) }
-        defer { withOverlay { $0.typingIndicator(active: false) } }
+        // Indicator is visual only: never block typing on the overlay hop.
+        if let cursorOverlay {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { cursorOverlay.typingIndicator(active: true) }
+            }
+        }
+        defer {
+            if let cursorOverlay {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { cursorOverlay.typingIndicator(active: false) }
+                }
+            }
+        }
         return body()
     }
 

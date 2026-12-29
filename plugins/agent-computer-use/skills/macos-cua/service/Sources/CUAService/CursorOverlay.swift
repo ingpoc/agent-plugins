@@ -505,6 +505,34 @@ final class CursorOverlay: @unchecked Sendable {
         (t * 10_000).rounded() / 10
     }
 
+    /// Clamp a Quartz point to the live window without starting a glide.
+    func aimPoint(
+        screenPoint: CGPoint,
+        windowID: CGWindowID?,
+        axBounds: CGRect? = nil
+    ) -> CGPoint {
+        let cgBounds = windowID.flatMap { Self.quartzBounds(of: $0) }
+        let windowBounds = Self.preferredWindowBounds(ax: axBounds, cg: cgBounds)
+        var quartz = screenPoint
+        if let windowBounds {
+            quartz = Self.clamp(quartz, to: windowBounds.insetBy(dx: 8, dy: 8))
+        }
+        return quartz
+    }
+
+    /// Start a glide and return immediately. Used when the act must not wait.
+    func glideInBackground(
+        screenPoint: CGPoint,
+        windowID: CGWindowID?,
+        axBounds: CGRect? = nil,
+        targetSize: CGSize? = nil
+    ) {
+        _ = glideTo(
+            screenPoint: screenPoint, windowID: windowID,
+            axBounds: axBounds, targetSize: targetSize
+        )
+    }
+
     /// Glide, then wait for CONFIRMED landing: the animation's final frame was
     /// set (tick acknowledgement) AND the panel origin is measured within
     /// landTolerance of the target. Never a bare timer. A timeout is not a hit:

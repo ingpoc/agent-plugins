@@ -96,6 +96,7 @@ final class CursorOverlayVisibilityTests: XCTestCase {
         let element = Self.fixtureElement()
 
         _ = actions.setValue(resolved: resolved, element: element, value: "hello")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         var events = overlay.status(includeEvents: true)["events"] as? [[String: Any]] ?? []
         XCTAssertTrue(
             events.contains {
@@ -109,6 +110,7 @@ final class CursorOverlayVisibilityTests: XCTestCase {
         let overlay2 = try makeOverlay()
         actions.cursorOverlay = overlay2
         _ = actions.typeText(resolved: resolved, text: "hello")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         events = overlay2.status(includeEvents: true)["events"] as? [[String: Any]] ?? []
         XCTAssertTrue(
             events.contains {
@@ -216,20 +218,36 @@ final class CursorOverlayVisibilityTests: XCTestCase {
         overlay.hide(reason: "explicit")
     }
 
-    func testGlideOverlapsTargetResolution() async throws {
-        let started = ProcessInfo.processInfo.systemUptime
-        let value = try await ActOverlap.resolveWhileGliding(
-            resolve: {
-                try await Task.sleep(nanoseconds: 150_000_000)
-                return 7
-            },
-            glide: {
-                try? await Task.sleep(nanoseconds: 150_000_000)
-            }
-        )
-        let elapsed = ProcessInfo.processInfo.systemUptime - started
-        XCTAssertEqual(value, 7)
-        XCTAssertLessThan(elapsed, 0.20, "glide and resolution must overlap; serial work would take ~300 ms")
+    func testBalancedAndFastActLatencyIgnoresMockGlide() async throws {
+        func measure(speed: ACUSpeedProfile, overlay: Bool) async throws -> TimeInterval {
+            let started = ProcessInfo.processInfo.systemUptime
+            _ = try await ActTiming.perform(
+                speed: speed,
+                overlayEnabled: overlay,
+                glide: { try? await Task.sleep(nanoseconds: 150_000_000) },
+                act: { 1 }
+            )
+            return ProcessInfo.processInfo.systemUptime - started
+        }
+        for speed in [ACUSpeedProfile.balanced, .fast] {
+            let disabled = try await measure(speed: speed, overlay: false)
+            let enabled = try await measure(speed: speed, overlay: true)
+            XCTAssertLessThanOrEqual(
+                abs(enabled - disabled), 0.015,
+                "\(speed.rawValue) act latency must not include the overlay glide"
+            )
+            XCTAssertLessThan(enabled, 0.05, "\(speed.rawValue) must return before a 150 ms glide finishes")
+        }
+    }
+
+    func testCoordinateClickConvertsWindowRelativeToScreen() {
+        let window = CGRect(x: 400, y: 300, width: 200, height: 160)
+        let screen = ClickCoordinates.screenPoint(x: 40, y: 50, window: window)
+        XCTAssertEqual(screen.x, 440, accuracy: 0.01)
+        XCTAssertEqual(screen.y, 350, accuracy: 0.01)
+        let alreadyScreen = ClickCoordinates.screenPoint(x: 440, y: 350, window: window)
+        XCTAssertEqual(alreadyScreen.x, 440, accuracy: 0.01)
+        XCTAssertEqual(alreadyScreen.y, 350, accuracy: 0.01)
     }
 
     func testIslandIdleRenderKeepsOverlayVisibleUntilSamanthaStops() throws {

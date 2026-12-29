@@ -479,12 +479,12 @@ def lint_source(skill: Path | None = None) -> list[dict[str, Any]]:
     add(
         "CUAService click waits for confirmed overlay landing before press",
         "glideAndLand" in settle
-        and "Tip lands first" in settle
+        and "ActTiming.waitsForOverlay" in settle
         and "cursor_landing" in settle
         and "resolveLandWaiters(true)" in overlay
         and "landingError()" in overlay
         and "return (quartz, animDuration)" in overlay,
-        "timer sleep is not arrival; press only after final frame ack + measured tip",
+        "deliberate still lands before press; balanced and fast trail the overlay",
     )
     vision = (scripts / "runtime_vision.py").read_text()
     add(
