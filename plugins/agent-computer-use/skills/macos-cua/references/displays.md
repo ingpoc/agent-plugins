@@ -47,7 +47,7 @@ CUAService moves the agent cursor. AX element clicks do not move the user's poin
 
 ## Cursor visibility
 
-CUAService owns the overlay, movement, and landing gate. Check live captures when visual proof is required.
+CUAService owns the overlay, movement, and landing gate. The agent cursor stays visible from the first pointer action until session end, `cursor hide`, or the 120 s idle safety net. Each later action glides from the last position; only the first appearance of a session fades in at the target. Click, typing, scroll, and drag show feedback on the overlay. The user's real pointer is never warped or hidden. Check live captures when visual proof is required.
 
 ## Do not
 

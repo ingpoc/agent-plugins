@@ -13,8 +13,8 @@ final class CursorOverlay: @unchecked Sendable {
     private var animStart = NSPoint.zero
     private var animTarget = NSPoint.zero
     private var animStartTime: TimeInterval = 0
-    /// Current glide duration: 0.12 s by default; Fitts x1.15 in recording mode.
-    private var animDuration: TimeInterval = CometMotion.fastDuration
+    /// Current glide duration: distance-scaled 220–450 ms; Fitts x1.15 in recording mode.
+    private var animDuration: TimeInterval = CometMotion.visibleMinDuration
     private var animControls = (CGPoint.zero, CGPoint.zero)
     private var animStyle: CursorMotionStyle = .default
     private var trailSecs: TimeInterval = CometMotion.fastTrailSecs
@@ -44,6 +44,13 @@ final class CursorOverlay: @unchecked Sendable {
     /// Bound for one display-link frame after the commit (awake display).
     private let frameTimeout: TimeInterval = 0.25
     private var lastWindowID: CGWindowID?
+    /// True after the overlay has been placed at least once this process.
+    /// Hide keeps this so the next show glides from the last origin.
+    private var hasBeenPlaced = false
+    /// Method of the most recent glideTo: fade / glide / snap.
+    private(set) var lastGlideMethod = "snap"
+    /// Test hook: force presentation ack to fail so landing retry stays visible.
+    var testForceUnconfirmedPresentation = false
     /// Resumed by tick() when the final frame is set (true) or by timeout /
     /// supersede / hide (false). Keyed so each waiter resolves exactly once.
     private var landWaiters: [UUID: (Bool) -> Void] = [:]
@@ -53,8 +60,8 @@ final class CursorOverlay: @unchecked Sendable {
     // MARK: Idle auto-hide state
     /// UserDefaults key persisting `cursor configure --idle-hide-ms`.
     static let idleHideDefaultsKey = "cursorIdleHideMs"
-    /// Crash-safety net only: the cursor stays visible for the whole task and
-    /// is hidden explicitly at task end (`cursor hide`, execute_plan end).
+    /// Crash-safety net only: the cursor stays visible for the whole agent
+    /// task and is hidden explicitly at session end (`cursor hide`).
     /// Auto-hide after this long with no action (0 = never auto-hide).
     static let defaultIdleHideMs = 120_000
     /// Upper bound accepted by configure (10 min).
@@ -196,16 +203,30 @@ final class CursorOverlay: @unchecked Sendable {
         animTarget = origin
         lastWindowID = windowID
         if !panel.isVisible {
-            panel.setFrameOrigin(origin)
+            if !hasBeenPlaced {
+                // Very first appearance of a session: fade in at the target.
+                panel.alphaValue = 0
+                panel.setFrameOrigin(origin)
+                orderPanel(above: windowID)
+                hasBeenPlaced = true
+                lastGlideMethod = "fade"
+                fadeInFirstAppearance()
+                logLayout(trigger: "overlay_show")
+                return (quartz, CometMotion.firstAppearanceFade)
+            }
+            // Hidden after a previous placement: reappear at the last origin
+            // and glide. Never snap the tip onto the new target.
+            panel.alphaValue = 1
             orderPanel(above: windowID)
             logLayout(trigger: "overlay_show")
-            return (quartz, 0)
         }
 
         let current = panel.frame.origin
         if abs(current.x - origin.x) < 0.5 && abs(current.y - origin.y) < 0.5 {
             panel.setFrameOrigin(origin)
             orderPanel(above: windowID)
+            hasBeenPlaced = true
+            lastGlideMethod = "snap"
             logLayout(trigger: "overlay_move")
             return (quartz, 0)
         }
@@ -226,6 +247,8 @@ final class CursorOverlay: @unchecked Sendable {
         animControls = CometMotion.controlPoints(from: current, to: origin, screen: screenRect)
         animStartTime = ProcessInfo.processInfo.systemUptime
         landAcked = false
+        hasBeenPlaced = true
+        lastGlideMethod = "glide"
         orderPanel(above: windowID)
 
         // Block timer on main runloop: no Timer(target:self) retain pair.
@@ -249,9 +272,40 @@ final class CursorOverlay: @unchecked Sendable {
         animationTimer = nil
         resolveLandWaiters(false)
         trailView.segments = []
+        overlayView.typingIndicator(active: false)
+        overlayView.setDragging(false)
         let wasVisible = panel.isVisible
         panel.orderOut(nil)
+        panel.alphaValue = 1
         if wasVisible { record("hide", ["reason": reason]); logLayout(trigger: "overlay_hide") }
+    }
+
+    private func fadeInFirstAppearance() {
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = CometMotion.firstAppearanceFade
+            panel.animator().alphaValue = 1
+        }
+    }
+
+    /// Click press dip + expanding ring. Double-click uses count 2.
+    func pressPulse(count: Int) {
+        overlayView.pressPulse(count: max(1, count))
+        record("press_pulse", ["count": max(1, count)])
+    }
+
+    func typingIndicator(active: Bool) {
+        overlayView.typingIndicator(active: active)
+        record("typing_indicator", ["active": active])
+    }
+
+    func scrollNudge(direction: String) {
+        overlayView.scrollNudge(direction: direction)
+        record("scroll_nudge", ["direction": direction])
+    }
+
+    func setDragging(_ dragging: Bool) {
+        overlayView.setDragging(dragging)
+        record("dragging", ["active": dragging])
     }
 
     /// The cursor art around its tip, as an `island_layout` overlay (global top-left points).
@@ -369,6 +423,9 @@ final class CursorOverlay: @unchecked Sendable {
         let ws = panel.isVisible ? windowServerPlacement() : (errorPt: nil, onscreen: false)
         var d: [String: Any] = [
             "visible": panel.isVisible,
+            "origin_x": panel.frame.origin.x,
+            "origin_y": panel.frame.origin.y,
+            "placed": hasBeenPlaced,
             "ws_onscreen": ws.onscreen,
             "idle_hide_ms": idleHideMs,
             "motion_style": motionStyle.rawValue,
@@ -401,8 +458,9 @@ final class CursorOverlay: @unchecked Sendable {
     /// Glide, then wait for CONFIRMED landing: the animation's final frame was
     /// set (tick acknowledgement) AND the panel origin is measured within
     /// landTolerance of the target. Never a bare timer. A timeout is not a hit:
-    /// hide, snap-retry once, re-measure; still off → stay hidden and report
-    /// landed=false so the caller never glides at the same moment as the press.
+    /// re-order in place, re-measure; still off → keep the cursor visible at
+    /// its last position and report landed=false so the caller never presses
+    /// at the same moment as an unconfirmed landing.
     func glideAndLand(
         screenPoint: CGPoint,
         windowID: CGWindowID?,
@@ -414,9 +472,11 @@ final class CursorOverlay: @unchecked Sendable {
             screenPoint: screenPoint, windowID: windowID,
             axBounds: axBounds, targetSize: targetSize
         )
-        var method = tip.wait > 0 ? "glide" : "snap"
+        var method = lastGlideMethod
         var finished = true
-        if tip.wait > 0 {
+        if lastGlideMethod == "fade", tip.wait > 0 {
+            try? await Task.sleep(nanoseconds: UInt64((tip.wait * 1_000_000_000).rounded()))
+        } else if tip.wait > 0 {
             finished = await waitForLanding(timeout: tip.wait + landGrace)
         }
         var error = landingError()
@@ -426,7 +486,7 @@ final class CursorOverlay: @unchecked Sendable {
             presented = await confirmPresented()
         }
         if !(presented?.ok ?? false) {
-            hide(reason: "landing_retry")
+            // Never orderOut on retry: re-present in place and keep visible.
             panel.setFrameOrigin(animTarget)
             orderPanel(above: lastWindowID)
             error = landingError()
@@ -435,8 +495,7 @@ final class CursorOverlay: @unchecked Sendable {
             if presented?.ok ?? false {
                 method = "snap_retry"
             } else {
-                panel.orderOut(nil)
-                record("hide", ["reason": "unlanded"])
+                if !panel.isVisible { orderPanel(above: lastWindowID) }
                 return Landing(
                     point: tip.point, landed: false, method: "unconfirmed",
                     errorPt: Double(error), waitMs: elapsedMs(since: started),
@@ -456,6 +515,12 @@ final class CursorOverlay: @unchecked Sendable {
     /// Render/display-cycle ack for the CURRENT panel position (see
     /// Presentation). Every wait is bounded; a bound expiring is a miss.
     private func confirmPresented() async -> Presentation {
+        if testForceUnconfirmedPresentation {
+            return Presentation(
+                committed: false, frame: "no_frame",
+                wsErrorPt: nil, wsOnscreen: false
+            )
+        }
         let committed = await commitToRenderServer()
         var frame = "no_frame"
         if committed {
@@ -704,6 +769,10 @@ final class CUACursorView: NSView {
     private let cursorContainer = NSView()
     private let pointerView = HermesPointerView()
     private let label = NSTextField(labelWithString: "macos-cua · Agent")
+    private let typingDots = NSTextField(labelWithString: "···")
+    private let ringLayer = CAShapeLayer()
+    private var dragging = false
+    private var nudgeOrigin = NSPoint.zero
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -718,6 +787,12 @@ final class CUACursorView: NSView {
         pointerView.layer?.masksToBounds = false
         cursorContainer.addSubview(pointerView)
 
+        ringLayer.fillColor = NSColor.clear.cgColor
+        ringLayer.strokeColor = NSColor.systemCyan.withAlphaComponent(0.9).cgColor
+        ringLayer.lineWidth = 2
+        ringLayer.opacity = 0
+        cursorContainer.layer?.addSublayer(ringLayer)
+
         label.font = .systemFont(ofSize: 12, weight: .semibold)
         label.textColor = .white
         label.alignment = .center
@@ -728,6 +803,13 @@ final class CUACursorView: NSView {
         label.layer?.borderWidth = 1
         label.layer?.cornerRadius = 8
         addSubview(label)
+
+        typingDots.font = .systemFont(ofSize: 14, weight: .bold)
+        typingDots.textColor = .systemCyan
+        typingDots.alignment = .center
+        typingDots.isHidden = true
+        typingDots.wantsLayer = true
+        addSubview(typingDots)
 
         let floatAnimation = CABasicAnimation(keyPath: "transform.translation.y")
         floatAnimation.fromValue = 0
@@ -746,6 +828,91 @@ final class CUACursorView: NSView {
         cursorContainer.frame = NSRect(x: -4, y: 30, width: 64, height: 64)
         pointerView.frame = cursorContainer.bounds
         label.frame = NSRect(x: 37, y: 20, width: 160, height: 26)
+        typingDots.frame = NSRect(x: 28, y: 52, width: 36, height: 16)
+        let ring = CGRect(x: 8, y: 28, width: 22, height: 22)
+        ringLayer.path = CGPath(ellipseIn: ring, transform: nil)
+        ringLayer.frame = cursorContainer.bounds
+    }
+
+    func pressPulse(count: Int) {
+        let pulses = max(1, count)
+        Task { @MainActor in
+            for i in 0..<pulses {
+                self.dipAndRing()
+                if i + 1 < pulses {
+                    try? await Task.sleep(nanoseconds: 120_000_000)
+                }
+            }
+        }
+    }
+
+    func typingIndicator(active: Bool) {
+        typingDots.isHidden = !active
+        typingDots.layer?.removeAnimation(forKey: "typing-bob")
+        guard active else { return }
+        let bob = CABasicAnimation(keyPath: "transform.translation.y")
+        bob.fromValue = 0
+        bob.toValue = 3
+        bob.duration = 0.18
+        bob.autoreverses = true
+        bob.repeatCount = .infinity
+        typingDots.layer?.add(bob, forKey: "typing-bob")
+    }
+
+    func scrollNudge(direction: String) {
+        let delta: NSPoint
+        switch direction.lowercased() {
+        case "up": delta = NSPoint(x: 0, y: 6)
+        case "down": delta = NSPoint(x: 0, y: -6)
+        case "left": delta = NSPoint(x: -6, y: 0)
+        case "right": delta = NSPoint(x: 6, y: 0)
+        default: delta = NSPoint(x: 0, y: -6)
+        }
+        nudgeOrigin = cursorContainer.frame.origin
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.08
+            cursorContainer.animator().setFrameOrigin(
+                NSPoint(x: nudgeOrigin.x + delta.x, y: nudgeOrigin.y + delta.y)
+            )
+        }, completionHandler: { [weak self] in
+            guard let self else { return }
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.10
+                self.cursorContainer.animator().setFrameOrigin(self.nudgeOrigin)
+            }
+        })
+    }
+
+    func setDragging(_ dragging: Bool) {
+        self.dragging = dragging
+        applyPressScale(dragging ? 0.85 : 1)
+    }
+
+    private func dipAndRing() {
+        applyPressScale(0.85)
+        ringLayer.removeAllAnimations()
+        ringLayer.opacity = 1
+        let scale = CABasicAnimation(keyPath: "transform.scale")
+        scale.fromValue = 0.4
+        scale.toValue = 2.2
+        scale.duration = 0.25
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0.9
+        fade.toValue = 0
+        fade.duration = 0.25
+        ringLayer.add(scale, forKey: "ring-scale")
+        ringLayer.add(fade, forKey: "ring-fade")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            guard let self, !self.dragging else { return }
+            self.applyPressScale(1)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            self?.ringLayer.opacity = 0
+        }
+    }
+
+    private func applyPressScale(_ scale: CGFloat) {
+        cursorContainer.layer?.transform = CATransform3DMakeScale(scale, scale, 1)
     }
 }
 

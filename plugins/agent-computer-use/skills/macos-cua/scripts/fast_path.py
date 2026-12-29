@@ -584,11 +584,12 @@ def lint_source(skill: Path | None = None) -> list[dict[str, Any]]:
         "known filesystem targets must not become Finder searches or replayable multi-RPC action chains",
     )
     add(
-        "native plans always hide the agent cursor",
+        "native plans keep the agent cursor visible",
         "private func handleExecutePlan" in method_router
-        and "defer { cursorOverlay.hide(reason: \"plan_end\") }" in method_router
+        and "defer { cursorOverlay.hide(reason: \"plan_end\") }" not in method_router
+        and "cursorOverlay.hide" not in method_router.split("func handleExecutePlan(", 1)[1].split("private func planState(", 1)[0]
         and "self.hide(reason: \"idle\")" in cursor_overlay,
-        "the overlay must close when every completed or failed plan ends (idle hide = crash-safety net only)",
+        "the overlay stays visible across plans; idle hide is the crash-safety net only",
     )
     add(
         "session-shape benchmark encodes two wall clocks",

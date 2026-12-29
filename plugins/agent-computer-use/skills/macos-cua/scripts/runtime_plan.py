@@ -57,24 +57,14 @@ def _unasserted_plan_steps(plan):
 def run_actions(
     pid, window_id, plan, *, app_name="app", foreground_prepared=False
 ):
-    """Run a plan as one task: the agent cursor stays visible across its steps
-    and is hidden when the plan ends, success or failure."""
-    result = None
-    try:
-        result = _run_actions(
-            pid, window_id, plan, app_name=app_name, foreground_prepared=foreground_prepared
-        )
-        return result
-    finally:
-        hidden = _hide_task_cursor()
-        if isinstance(result, dict):
-            result["cursor_hidden"] = hidden.get("ok") is True
-            if hidden.get("ok") is not True:
-                result["cursor_hide_error"] = hidden.get("error") or "cursor hide failed"
-                # Required cleanup: do not report success with the agent cursor still up.
-                result["ok"] = False
-                result["accepted"] = False
-                result["verified"] = False
+    """Run a plan as one step of a longer agent task: the agent cursor stays
+    visible across plans. Session end / `cursor hide` is the explicit closeout."""
+    result = _run_actions(
+        pid, window_id, plan, app_name=app_name, foreground_prepared=foreground_prepared
+    )
+    if isinstance(result, dict):
+        result["cursor_hidden"] = False
+    return result
 
 
 def _run_actions(

@@ -301,9 +301,8 @@ final class MethodRouter: @unchecked Sendable {
 
     @MainActor
     private func handleExecutePlan(_ req: JSONRPCRequest) async throws -> Any {
-        // A plan is a whole task: the cursor stays visible across its steps
-        // and hides when the plan ends, success or failure.
-        defer { cursorOverlay.hide(reason: "plan_end") }
+        // A plan is one step of a longer agent task: the cursor stays visible
+        // across plans until session end, explicit hide, or the idle safety net.
         let app: String = req.param("app")!
         let steps: [Any] = req.param("steps")!
         let pin = try req.paramCGWindowID("windowId", "window_id")
@@ -663,7 +662,7 @@ final class MethodRouter: @unchecked Sendable {
         gate: Bool = true
     ) async throws -> CGPoint {
         // Tip lands (confirmed: final frame + measured origin + drawn frame)
-        // before any press. Unconfirmed after hide + one retry → the press is
+        // before any press. Unconfirmed after one in-place retry → the press is
         // REFUSED (fail loud) unless the caller opted in with allow_unlanded.
         let landing = await cursorOverlay.glideAndLand(
             screenPoint: point,
@@ -682,7 +681,7 @@ final class MethodRouter: @unchecked Sendable {
         let render = landing.presented.map { "\($0.dict)" } ?? "none"
         throw RPCMethodError(
             code: Self.cursorNotLandedCode,
-            message: "CURSOR_NOT_LANDED: agent cursor did not land after hide + one retry "
+            message: "CURSOR_NOT_LANDED: agent cursor did not land after one retry "
                 + "(method=\(landing.method) error_pt=\(landing.errorPt) wait_ms=\(landing.waitMs) render=\(render)); "
                 + "press NOT sent. Hint: wake/unlock the display or check Screen Recording/overlay, then retry; "
                 + "only if a blind press is acceptable pass allow_unlanded:true (result reports cursor_landing.landed=false)."
@@ -939,6 +938,7 @@ final class MethodRouter: @unchecked Sendable {
         )
 
         let clickCount = max(1, min(req.paramInt("click_count") ?? 1, 3))
+        cursorOverlay.pressPulse(count: clickCount)
         let pressResult: [String: Any]
         if let target, clickCount == 1 {
             pressResult = inputActions.performPress(
@@ -1079,6 +1079,8 @@ final class MethodRouter: @unchecked Sendable {
             )
         }
         try await syncCursorToFocusedInput(resolved: resolved, snapshot: snapshot)
+        cursorOverlay.typingIndicator(active: true)
+        defer { cursorOverlay.typingIndicator(active: false) }
         return inputActions.typeText(
             resolved: resolved, text: text, afterNewDocument: afterNew, target: target
         )
@@ -1112,6 +1114,7 @@ final class MethodRouter: @unchecked Sendable {
             try await syncCursorToWindow(resolved: resolved, snapshot: snapshot)
         }
         let pages: Int = req.paramInt("pages") ?? 1
+        cursorOverlay.scrollNudge(direction: direction)
         return inputActions.scroll(
             resolved: resolved,
             element: element,
@@ -1233,6 +1236,8 @@ final class MethodRouter: @unchecked Sendable {
             windowID: resolved.windowID,
             axBounds: bounds
         )
+        cursorOverlay.setDragging(true)
+        defer { cursorOverlay.setDragging(false) }
         let result = inputActions.drag(
             resolved: resolved,
             fromX: fromX, fromY: fromY,

@@ -33,9 +33,14 @@ enum CometMotion {
     static let arcFlow: CGFloat = 0.2
     /// Shorter moves glide straight (an arc on a tiny hop reads as jitter).
     static let minArcDistance: CGFloat = 24
-    /// Fast (default) glide: same budget as the legacy linear glide.
-    static let fastDuration: TimeInterval = 0.12
-    /// Fast trail lookback (Cua's 0.18 s scaled to the 0.12 s glide).
+    /// First appearance of a session fades in at the target.
+    static let firstAppearanceFade: TimeInterval = 0.12
+    /// Visible working-cursor glide: 220 ms at rest, 450 ms by ~800 pt, cap 500 ms.
+    static let visibleMinDuration: TimeInterval = 0.22
+    static let visibleMaxDuration: TimeInterval = 0.45
+    static let visibleDurationCap: TimeInterval = 0.50
+    static let visibleFullDistance: CGFloat = 800
+    /// Fast trail lookback (Cua's 0.18 s scaled toward the visible glide).
     static let fastTrailSecs: TimeInterval = 0.08
     /// Recording mode: Cua's exact trail lookback.
     static let recordingTrailSecs: TimeInterval = 0.18
@@ -58,12 +63,21 @@ enum CometMotion {
         return min(max(ms, 300), 1000) * 1.15 / 1000
     }
 
+    /// Distance-scaled visible glide. Recording mode keeps Cua Fitts timing.
+    static func visibleSeconds(distance: CGFloat) -> TimeInterval {
+        let t = min(max(Double(distance) / Double(visibleFullDistance), 0), 1)
+        let scaled = visibleMinDuration + (visibleMaxDuration - visibleMinDuration) * t
+        return min(scaled, visibleDurationCap)
+    }
+
     static func duration(
         style: CursorMotionStyle, recording: Bool,
         distance: CGFloat, targetWidth: CGFloat?
     ) -> TimeInterval {
-        guard style == .cometSwoop, recording else { return fastDuration }
-        return fittsSeconds(distance: distance, targetWidth: targetWidth ?? defaultTargetWidth)
+        if style == .cometSwoop, recording {
+            return fittsSeconds(distance: distance, targetWidth: targetWidth ?? defaultTargetWidth)
+        }
+        return visibleSeconds(distance: distance)
     }
 
     static func trailSeconds(recording: Bool) -> TimeInterval {
