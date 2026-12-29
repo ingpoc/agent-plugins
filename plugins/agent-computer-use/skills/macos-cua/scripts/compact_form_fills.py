@@ -329,6 +329,38 @@ def label_fill_follows_mutation(steps: list) -> bool:
 
 
 
+def plan_newline_refusal(steps: list) -> dict[str, Any] | None:
+    from runtime_accessibility import newline_refusal
+
+    for index, step in enumerate(steps):
+        if not isinstance(step, dict) or step.get("text") is None:
+            continue
+        refused = newline_refusal(str(step["text"]), bool(step.get("allow_newline", False)))
+        if refused is None:
+            continue
+        probes = [step]
+        # Sequential dispatch still types text when only action=focus/raise/activate.
+        if not step.get("op") and str(step.get("action") or "").lower() in {
+            "focus", "raise", "activate",
+        }:
+            probes.append({**step, "action": ""})
+        for probe in probes:
+            try:
+                typed = compile_native_step(probe).get("method") == "type_text"
+            except (KeyError, TypeError, ValueError):
+                continue  # Preserve the compiler's existing error for malformed steps.
+            if typed:
+                return {
+                    **refused,
+                    "verified": False,
+                    "dispatched": False,
+                    "completion": "unverified",
+                    "error_type": refused["error_code"],
+                    "failure": {"completed_steps": 0, "failed_step": index},
+                }
+    return None
+
+
 def compile_error_payload(err: str, expect: Any) -> dict[str, Any]:
     return {
         "ok": False, "verified": False, "dispatched": False,

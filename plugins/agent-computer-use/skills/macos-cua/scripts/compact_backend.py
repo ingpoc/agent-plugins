@@ -32,6 +32,7 @@ from compact_form_fills import (
     is_label_fill_step,
     observed_window_id,
     plan_must_be_sequential,
+    plan_newline_refusal,
 )
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -206,6 +207,9 @@ class CUABackend:
 
     def act(self, app: str, arguments: dict[str, Any]) -> dict[str, Any]:
         steps_in = arguments.get("steps") if isinstance(arguments.get("steps"), list) and arguments.get("steps") else [arguments]
+        refused = plan_newline_refusal(steps_in)
+        if refused is not None:
+            return refused
         if any(is_app_open_step(step) for step in steps_in):
             shown = self._show_app_window(app)
             rest = [step for step in steps_in if not is_app_open_step(step)]

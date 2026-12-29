@@ -186,6 +186,11 @@ def tool_schemas() -> list[dict[str, Any]]:
         "element": {"type": "integer"},
         "action": {"type": "string"},
         "text": {"type": "string"},
+        "allow_newline": {
+            "type": "boolean",
+            "default": False,
+            "description": "Allow typed newlines, which may submit or send. Otherwise use action=set_value for multiline content.",
+        },
         "key": {"type": "string"},
         "path": {"type": "string"},
         "url": {"type": "string"},
@@ -247,6 +252,8 @@ def tool_schemas() -> list[dict[str, Any]]:
         "expect": expect_schema,
         "error": {"type": ["string", "null"]},
         "error_type": {"type": ["string", "null"]},
+        "error_code": {"type": "string"},
+        "accepted": {"type": "boolean"},
         "full_text_omitted": {"type": "boolean"},
         "failure": _schema({
             "completed_steps": {"type": "integer"},
