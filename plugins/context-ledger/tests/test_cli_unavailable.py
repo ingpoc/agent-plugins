@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import os
-import stat
 import subprocess
 import sys
 import tempfile
@@ -172,6 +171,70 @@ class UnavailableCliTests(unittest.TestCase):
         err = json.loads(buf.getvalue())["error"]
         self.assertEqual(err["code"], "INVALID_ARGUMENT")
         self.assertIn("--scope", err["message"])
+
+    def _setup_init(self) -> None:
+        setup = _boot(self.data, "setup", env=self.env)
+        self.assertEqual(setup.returncode, 0, setup.stderr)
+        init = _boot(self.data, "init", ["--scope", "example-project", "--actor", "example-agent"], env=self.env)
+        self.assertEqual(init.returncode, 0, init.stderr)
+
+    def test_bound_doctor_symlink_names_the_open_check(self) -> None:
+        self._setup_init()
+        binding = self.data / "binding.json"
+        binding.rename(self.data / "binding.real")
+        binding.symlink_to("binding.real")
+        proc = _boot(self.data, "doctor", env=self.env)
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        err = _payload(proc)["error"]
+        self.assertEqual(err["code"], "UNAVAILABLE")
+        self.assertIn("reason", err)
+        self.assertEqual(err["check"], "ledger.open")
+        self.assertIn("runtime", err)
+        self.assertIn("remediation", err)
+        self.assertIn("symlink", err.get("message", ""))
+
+    def test_init_scope_flag_without_value_names_the_flag(self) -> None:
+        setup = _boot(self.data, "setup", env=self.env)
+        self.assertEqual(setup.returncode, 0, setup.stderr)
+        proc = _boot(self.data, "init", ["--scope"], env=self.env)
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        err = _payload(proc)["error"]
+        self.assertEqual(err["code"], "INVALID_ARGUMENT")
+        self.assertIn("--scope", err["message"])
+
+    def test_unusable_runtime_python_is_named(self) -> None:
+        setup = _boot(self.data, "setup", env=self.env)
+        self.assertEqual(setup.returncode, 0, setup.stderr)
+        import hashlib
+
+        sha = hashlib.sha256((ROOT / "requirements.lock").read_bytes()).hexdigest()
+        py = self.data / "runtime" / sha / "bin" / "python"
+        py.unlink()
+        py.write_bytes(b"")
+        os.chmod(py, 0o755)
+        proc = _boot(self.data, "doctor", env=self.env)
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        err = _payload(proc)["error"]
+        self.assertEqual(err["reason"], "runtime_unusable")
+        self.assertEqual(err["check"], "runtime.python")
+        self.assertIn("setup", err["remediation"])
+
+    def test_unreadable_ready_setup_repair_rebuilds(self) -> None:
+        setup = _boot(self.data, "setup", env=self.env)
+        self.assertEqual(setup.returncode, 0, setup.stderr)
+        import hashlib
+
+        sha = hashlib.sha256((ROOT / "requirements.lock").read_bytes()).hexdigest()
+        ready = self.data / "runtime" / sha / ".ready"
+        os.chmod(ready, 0)
+        doctor = _boot(self.data, "doctor", env=self.env)
+        self.assertEqual(doctor.returncode, 2, doctor.stderr)
+        err = _payload(doctor)["error"]
+        self.assertEqual(err["reason"], "runtime_unreadable")
+        self.assertIn("setup --repair", err["remediation"])
+        repair = _boot(self.data, "setup", ["--repair"], env=self.env)
+        self.assertEqual(repair.returncode, 0, repair.stderr)
 
 
 class FindScopeTests(unittest.TestCase):

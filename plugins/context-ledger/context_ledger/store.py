@@ -177,17 +177,18 @@ def plugin_root_from_here() -> Path:
 
 
 def _find_scope_match(body: dict[str, Any], caller_scope: dict[str, Any] | None) -> tuple[str, str]:
-    stored = body.get("scope") or "fleet"
-    matched = retrieval_scope(body, caller_scope)
+    stored, matched = body.get("scope") or "fleet", retrieval_scope(body, caller_scope)
     if stored == "fleet" and matched != "fleet":
-        return matched, f"fleet record names {matched}"
-    if caller_scope is None:
-        return matched, "no caller_scope; fleet only"
-    if matched == "fleet":
-        return matched, "stored fleet; visible to this caller"
-    if matched.startswith("project:"):
-        return matched, f"caller_scope.project includes {matched}"
-    return matched, f"caller_scope.tools includes {matched}"
+        why = f"fleet record names {matched}"
+    elif caller_scope is None:
+        why = "no caller_scope; fleet only"
+    elif matched == "fleet":
+        why = "stored fleet; visible to this caller"
+    elif matched.startswith("project:"):
+        why = f"caller_scope.project includes {matched}"
+    else:
+        why = f"caller_scope.tools includes {matched}"
+    return matched, why
 
 
 def binding_path(plugin_data: Path) -> Path:
@@ -210,7 +211,7 @@ def load_binding(plugin_data: Path) -> dict[str, Any]:
                 "check": "binding.present",
                 "runtime": {"python": sys.executable, "python_version": ".".join(map(str, sys.version_info[:3]))},
                 "remediation": (
-                    "python3 bin/context_ledger.py --data DATA init --scope SCOPE --actor ACTOR"
+                    f"python3 bin/context_ledger.py --data {plugin_data} init --scope SCOPE --actor ACTOR"
                     if missing
                     else "restore owner-only binding.json, then rerun doctor"
                 ),
@@ -264,7 +265,7 @@ def write_binding(plugin_data: Path, binding: dict[str, Any], *, replace: bool) 
 
 def _refuse_symlink(path: Path) -> None:
     if path.is_symlink() or (path.exists() and path.is_symlink()):
-        raise LedgerError("UNAVAILABLE")
+        raise LedgerError("UNAVAILABLE", message=f"{path} must not be a symlink")
     if os.name == "nt":
         return
     try:
@@ -272,7 +273,7 @@ def _refuse_symlink(path: Path) -> None:
     except FileNotFoundError:
         return
     if stat.S_ISLNK(st.st_mode):
-        raise LedgerError("UNAVAILABLE")
+        raise LedgerError("UNAVAILABLE", message=f"{path} must not be a symlink")
 
 
 def _posix_owner_only_error(path: Path, want: int) -> LedgerError:

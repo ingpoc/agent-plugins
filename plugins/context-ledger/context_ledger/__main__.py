@@ -28,7 +28,7 @@ def _opt(args: list[str], name: str) -> str | None:
         return None
     i = args.index(name)
     if i + 1 >= len(args):
-        raise LedgerError("INVALID_ARGUMENT")
+        raise LedgerError("INVALID_ARGUMENT", message=f"{name} requires a value")
     return args[i + 1]
 
 
@@ -39,10 +39,23 @@ def _req(args: list[str], name: str) -> str:
     return value
 
 
+def _doctor_unavailable(exc: LedgerError, plugin_data: Path) -> LedgerError:
+    if exc.code != "UNAVAILABLE":
+        return exc
+    details = dict(exc.details)
+    details.setdefault("reason", "ledger_unopenable")
+    details.setdefault("check", "ledger.open")
+    details.setdefault("runtime", {"python": sys.executable, "python_version": ".".join(map(str, sys.version_info[:3]))})
+    details.setdefault("remediation", f"python3 bin/context_ledger.py --data {plugin_data} doctor")
+    return LedgerError(exc.code, retryable=False, message=exc.message, details=details)
+
+
 def dispatch(plugin_data: Path, command: str, args: list[str]) -> int:
     try:
         return _dispatch(plugin_data, command, args)
     except LedgerError as exc:
+        if command in {"init", "doctor"}:
+            exc = _doctor_unavailable(exc, plugin_data)
         return _print(fail_dict(exc))
 
 

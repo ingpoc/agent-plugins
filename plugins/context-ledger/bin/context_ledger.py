@@ -30,56 +30,42 @@ def _err(code: str, retryable: bool = False, message: str | None = None) -> int:
     return 2
 
 
-def _python_info() -> dict:
-    return {"path": sys.executable, "version": ".".join(str(part) for part in sys.version_info[:3])}
+def _pyver(exe: str | Path | None = None) -> str | None:
+    cmd = [str(exe or sys.executable), "-c", "import sys; print('%d.%d.%d'%sys.version_info[:3])"]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return proc.stdout.strip() or None if proc.returncode == 0 else None
 
 
 def _runtime_info(data: Path | None) -> dict:
-    info: dict = {"path": None, "ready": False, "python": None, "python_version": None}
+    info = {"path": None, "ready": False, "python": None, "python_version": None}
     if data is None or not LOCK_PATH.is_file():
         return info
     runtime = _runtime_dir(data, _lock_sha())
     py = _runtime_python(runtime)
-    info["path"] = str(runtime)
-    info["ready"] = _ready_path(runtime).is_file()
+    info.update(path=str(runtime), ready=_ready_path(runtime).is_file())
     if py.is_file():
-        info["python"] = str(py)
-        try:
-            proc = subprocess.run(
-                [str(py), "-c", "import sys; print('%d.%d.%d' % sys.version_info[:3])"],
-                capture_output=True, text=True, timeout=5,
-            )
-            if proc.returncode == 0:
-                info["python_version"] = proc.stdout.strip() or None
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+        info.update(python=str(py), python_version=_pyver(py))
     return info
 
 
 def _unavailable(reason: str, check: str, remediation: str, data: Path | None = None) -> int:
-    sys.stderr.write(json.dumps({
-        "ok": False,
-        "error": {
-            "code": "UNAVAILABLE",
-            "retryable": False,
-            "reason": reason,
-            "check": check,
-            "runtime": _runtime_info(data),
-            "python": _python_info(),
-            "remediation": remediation,
-        },
-    }, separators=(",", ":")) + "\n")
+    err = {"code": "UNAVAILABLE", "retryable": False, "reason": reason, "check": check,
+           "runtime": _runtime_info(data), "python": {"path": sys.executable, "version": _pyver()},
+           "remediation": remediation}
+    sys.stderr.write(json.dumps({"ok": False, "error": err}, separators=(",", ":")) + "\n")
     return 2
 
 
 def _runtime_unavailable(data: Path) -> int:
+    setup = f"python3 bin/context_ledger.py --data {data} setup"
     if not LOCK_PATH.is_file():
         return _unavailable("lock_missing", "runtime.lock", "reinstall the context-ledger plugin package", data)
     sha = _lock_sha()
     runtime = _runtime_dir(data, sha)
-    ready = _ready_path(runtime)
-    py = _runtime_python(runtime)
-    setup = f"python3 bin/context_ledger.py --data {data} setup"
+    ready, py = _ready_path(runtime), _runtime_python(runtime)
     if not ready.is_file() or not py.is_file():
         return _unavailable("runtime_not_ready", "runtime.ready", setup, data)
     try:
@@ -88,6 +74,8 @@ def _runtime_unavailable(data: Path) -> int:
         return _unavailable("runtime_unreadable", "runtime.ready", f"{setup} --repair", data)
     if got != sha:
         return _unavailable("runtime_lock_mismatch", "runtime.lock_sha", setup, data)
+    if _pyver(py) is None:
+        return _unavailable("runtime_unusable", "runtime.python", setup, data)
     return _unavailable("runtime_not_ready", "runtime.ready", setup, data)
 
 
@@ -166,7 +154,7 @@ def _resolve_data(data: Path | None) -> Path:
     if resolved.exists() and not resolved.is_dir():
         raise SystemExit(_unavailable(
             "data_not_directory", "data.directory",
-            f"--data must be a directory; {resolved} is not", resolved.parent,
+            f"--data must be a directory; {resolved} is not", resolved,
         ))
     try:
         resolved.mkdir(parents=True, exist_ok=True)
@@ -372,7 +360,14 @@ def _cmd_setup(data: Path, args: list[str]) -> int:
                 sys.stderr.write('{"ok":true,"data":{"reused":true}}\n')
                 return 0
         except OSError:
-            return _err("UNAVAILABLE")
+            if not repair:
+                return _unavailable(
+                    "runtime_unreadable", "runtime.ready",
+                    f"python3 bin/context_ledger.py --data {data} setup --repair", data,
+                )
+            import shutil
+
+            shutil.rmtree(runtime)
     if runtime.exists():
         if not repair:
             return _err("UNAVAILABLE")
@@ -436,6 +431,8 @@ def _runtime_ready(data: Path) -> Path | None:
         if ready.read_text(encoding="utf-8").strip() != sha:
             return None
     except OSError:
+        return None
+    if _pyver(py) is None:
         return None
     return py
 
