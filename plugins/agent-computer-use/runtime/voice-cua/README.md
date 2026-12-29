@@ -16,6 +16,13 @@ an unfinalized transport loss starts a new session with saved text history.
 Late spoken updates are added to a busy backend's next continuation without
 starting another response or claiming its work was cancelled.
 
+A spoken stop, wait, pause or cancel on either ChatGPT Live 1 or Grok Voice
+cancels locally. Live transcript deltas use the same completed-transcript path
+as Grok. A new instruction mid-task cancels the running plan and includes a
+one-line summary of finished steps. Tool results on both backends share the
+6,000-character compaction helper. Session action speed is `balanced` unless
+the user says "go faster" or "slow down".
+
 `assistant_reply.source` distinguishes backend text from the spoken transcript.
 Audio latency is sampled once per locally completed speech burst (`turn_id`),
 excluding overlapping speech. Output `item_id` values group audible bursts and

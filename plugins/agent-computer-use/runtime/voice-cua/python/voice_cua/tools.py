@@ -128,6 +128,32 @@ def compact_act_parameters(backend: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_SESSION_SPEEDS = ("deliberate", "balanced", "fast")
+_SESSION_SPEED = "balanced"
+
+
+def session_speed() -> str:
+    return _SESSION_SPEED
+
+
+def set_session_speed(speed: str) -> str:
+    global _SESSION_SPEED
+    if speed not in _SESSION_SPEEDS:
+        raise ValueError("speed must be deliberate, balanced or fast")
+    _SESSION_SPEED = speed
+    return _SESSION_SPEED
+
+
+def faster_session_speed() -> str:
+    index = min(_SESSION_SPEEDS.index(session_speed()) + 1, len(_SESSION_SPEEDS) - 1)
+    return set_session_speed(_SESSION_SPEEDS[index])
+
+
+def slower_session_speed() -> str:
+    index = max(_SESSION_SPEEDS.index(session_speed()) - 1, 0)
+    return set_session_speed(_SESSION_SPEEDS[index])
+
+
 _LEDGER_HELPER = None
 
 
@@ -569,7 +595,9 @@ def _cua_act(args: dict[str, Any]) -> dict[str, Any]:
             return refused
     island_publish("driving", title=f"Using {app}" if app else "Working", app=app, step=step, detail=step)
     backend = get_backend()
-    result = backend.act(app, {key: value for key, value in args.items() if key != "ledger_decision_id"})
+    payload = {key: value for key, value in args.items() if key != "ledger_decision_id"}
+    payload["speed"] = payload.get("speed") or session_speed()
+    result = backend.act(app, payload)
     out = redact_for_model(result if isinstance(result, dict) else {"ok": False})
     if out.get("ok"):
         _STEP_FAILS.pop(step_fp, None)
@@ -700,6 +728,7 @@ def reset_session_state() -> None:
         _STEP_FAILS.clear()
     GATE.reset()
     workflow_store.reset_session()
+    set_session_speed("balanced")
 
 
 SHOW_DETAILS_MAX = 400

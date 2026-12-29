@@ -279,10 +279,12 @@ class CUAClient:
     def click(self, app: str, **kwargs) -> dict:
         return self.call("click", {"app": app, **kwargs}, retry=False)
 
-    def press_key(self, app: str, key: str, window_id: int | None = None) -> dict:
+    def press_key(self, app: str, key: str, window_id: int | None = None, speed: str | None = None) -> dict:
         params: dict[str, Any] = {"app": app, "key": key}
         if window_id is not None:
             params["windowId"] = int(window_id)
+        if speed is not None:
+            params["speed"] = speed
         return self.call("press_key", params, retry=False)
 
     def type_text(
@@ -292,6 +294,7 @@ class CUAClient:
         after_new_document: bool = False,
         window_id: int | None = None,
         element_index: int | None = None,
+        speed: str | None = None,
     ) -> dict:
         params: dict[str, Any] = {"app": app, "text": text}
         if after_new_document:
@@ -300,6 +303,8 @@ class CUAClient:
             params["windowId"] = int(window_id)
         if element_index is not None:
             params["element_index"] = int(element_index)
+        if speed is not None:
+            params["speed"] = speed
         return self.call("type_text", params, retry=False)
 
     def scroll(self, app: str, direction: str, **kwargs) -> dict:
@@ -342,6 +347,7 @@ class CUAClient:
     def execute_plan(
         self, app: str, steps: list[dict], window_id: Any = None,
         resume_from: Any = _OMITTED,
+        speed: str | None = None,
     ) -> dict:
         # Pass every value through unchanged: Swift execute_plan is the single
         # validation boundary and refuses bad types with invalid_argument.
@@ -350,7 +356,13 @@ class CUAClient:
             params["windowId"] = window_id
         if resume_from is not _OMITTED:
             params["resume_from"] = resume_from
+        if speed is not None:
+            params["speed"] = speed
         return self.call("execute_plan", params, retry=False)
+
+    def cancel_action(self, op: str = "status") -> dict:
+        """Out-of-band begin/cancel/status. Bypasses the desktop request lock."""
+        return self.call("cancel_action", {"op": op}, retry=False)
 
     def hide_agent_cursor(self) -> dict:
         return self.call("hide_agent_cursor") or {"ok": True}

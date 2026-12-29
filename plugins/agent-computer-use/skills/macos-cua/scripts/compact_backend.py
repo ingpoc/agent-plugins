@@ -15,7 +15,7 @@ from typing import Any
 # RPCs that never post input; the takeover check waits for the first that can.
 _TAKEOVER_READ_METHODS = frozenset({
     "get_app_state", "list_apps", "runtime_contract", "takeover_probe", "hide_agent_cursor",
-    "cursor_status", "list_windows", "screenshot",
+    "cursor_status", "list_windows", "screenshot", "cancel_action",
 })
 _TAKEOVER_READ_METHODS_TYPED = ("get_app_state", "list_apps")
 _TAKEOVER_ACTION_METHODS = (
@@ -270,6 +270,18 @@ class CUABackend:
         return preflight_plan(client, probe_params)
 
     def act(self, app: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        speed = arguments.get("speed")
+        if speed is not None and speed not in {"deliberate", "balanced", "fast"}:
+            return {"ok": False, "verified": False, "dispatched": False,
+                    "error_type": "invalid_argument",
+                    "error": "speed must be deliberate, balanced or fast"}
+        try:
+            self._rpc(lambda client: client.cancel_action("begin") if hasattr(client, "cancel_action")
+                      else (client.call("cancel_action", {"op": "begin"}, retry=False)
+                            if hasattr(client, "call") else None), retry=False)
+        except Exception:
+            pass
+        self._act_speed = speed
         steps = arguments.get("steps", [arguments])
         if not isinstance(steps, list) or not 1 <= len(steps) <= 50 or not all(isinstance(s, dict) for s in steps):
             return {"ok": False, "verified": False, "dispatched": False,
@@ -421,12 +433,34 @@ class CUABackend:
                         client, app, includeElements=True, disableDiff=True
                     )
                     plan_window = observed_window_id(elements_state)
+                plan_kw: dict[str, Any] = {"speed": speed} if speed is not None else {}
                 if start:
-                    plan = client.execute_plan(app, native_steps, window_id=plan_window, resume_from=start)
-                elif plan_window is None:
+                    plan = client.execute_plan(app, native_steps, window_id=plan_window, resume_from=start, **plan_kw)
+                elif plan_window is None and not plan_kw:
                     plan = client.execute_plan(app, native_steps)
+                elif plan_window is None:
+                    plan = client.execute_plan(app, native_steps, **plan_kw)
                 else:
-                    plan = client.execute_plan(app, native_steps, window_id=plan_window)
+                    plan = client.execute_plan(app, native_steps, window_id=plan_window, **plan_kw)
+                if isinstance(plan, dict) and plan.get("error_type") == "cancelled":
+                    if check is not None:
+                        check.cleanup()
+                    stopped = int(plan.get("completed_steps") or 0)
+                    return {
+                        "ok": False, "verified": False, "cancelled": True,
+                        "dispatched": bool(plan.get("dispatched")),
+                        "completion": "unverified",
+                        "error_type": "cancelled",
+                        "error": plan.get("error") or "cancelled: stopped at a safe boundary",
+                        "completed_steps": stopped,
+                        "stopped_step": plan.get("stopped_step", stopped),
+                        "results": [
+                            self._normalize_step_result(item)
+                            for item in (plan.get("results") or [])
+                            if isinstance(item, dict)
+                        ],
+                        "hint": plan.get("hint") or "The current act or plan was cancelled. Report what already ran.",
+                    }
                 if isinstance(plan, dict) and plan.get("error_type") == "invalid_argument":
                     return {
                         "ok": False, "verified": False, "dispatched": False,
@@ -546,6 +580,25 @@ class CUABackend:
                 for index, step in enumerate(steps):
                     if index < start:
                         continue
+                    if hasattr(client, "call"):
+                        try:
+                            status = client.call("cancel_action", {"op": "status"}, retry=False)
+                        except Exception:
+                            status = None
+                        if isinstance(status, dict) and status.get("cancelled") is True:
+                            if check is not None:
+                                check.cleanup()
+                            return {
+                                "ok": False, "verified": False, "cancelled": True,
+                                "dispatched": bool(results),
+                                "completion": "unverified",
+                                "error_type": "cancelled",
+                                "error": "cancelled: stopped at a safe boundary",
+                                "completed_steps": index,
+                                "stopped_step": index,
+                                "results": results,
+                                "hint": "The current act or plan was cancelled. Report what already ran.",
+                            }
                     if probe and index > start:
                         gate["armed"], gate["index"] = True, index
                         if is_app_open_step(step) or step.get("wait") is not None:
@@ -565,6 +618,20 @@ class CUABackend:
                         takeover = {"completed_steps": gate["hit"]}
                         break
                     results.append(item)
+                    if item.get("error_type") == "cancelled" or item.get("cancelled") is True:
+                        if check is not None:
+                            check.cleanup()
+                        return {
+                            "ok": False, "verified": False, "cancelled": True,
+                            "dispatched": bool(results[:-1]) or item.get("dispatched") is True,
+                            "completion": "unverified",
+                            "error_type": "cancelled",
+                            "error": item.get("error") or "cancelled: stopped at a safe boundary",
+                            "completed_steps": index,
+                            "stopped_step": index,
+                            "results": results,
+                            "hint": "The current act or plan was cancelled. Report what already ran.",
+                        }
                     if gate["armed"] and item.get("ok") is True:
                         # Step posted no input (e.g. checkbox already set): check
                         # now and keep the baseline so the window stays open.
@@ -823,7 +890,17 @@ class CUABackend:
     ) -> dict[str, Any]:
         if step.get("wait") is not None:
             seconds = min(max(float(step["wait"]), 0.0), 45.0)
-            time.sleep(seconds)
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                if hasattr(client, "call"):
+                    try:
+                        status = client.call("cancel_action", {"op": "status"}, retry=False)
+                    except Exception:
+                        status = None
+                    if isinstance(status, dict) and status.get("cancelled") is True:
+                        return {"ok": False, "cancelled": True, "error_type": "cancelled",
+                                "error": "cancelled: stopped at a safe boundary", "dispatched": False}
+                time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
             return {"ok": True, "method": "wait", "wait": seconds}
         op = str(step.get("op") or "").lower()
         action_name = str(step.get("action") or "")
@@ -863,9 +940,10 @@ class CUABackend:
                 client, app, includeElements=True, disableDiff=True
             )
             wid = observed_window_id(state)
+            speed = getattr(self, "_act_speed", None)
             if wid is not None:
-                return client.press_key(app, str(key), window_id=wid)
-            return client.press_key(app, str(key))
+                return client.press_key(app, str(key), window_id=wid, **({"speed": speed} if speed else {}))
+            return client.press_key(app, str(key), **({"speed": speed} if speed else {}))
         text = step.get("text")
         element = step.get("element")
         action = step.get("action")
@@ -894,17 +972,22 @@ class CUABackend:
                 client, app, includeElements=True, disableDiff=True
             )
             wid = observed_window_id(state)
+            speed = getattr(self, "_act_speed", None)
+            extra = {"speed": speed} if speed else {}
             if wid is not None:
                 return client.type_text(
-                    app, str(text), after_new_document=after_new_document, window_id=wid
+                    app, str(text), after_new_document=after_new_document, window_id=wid, **extra
                 )
             return client.type_text(
-                app, str(text), after_new_document=after_new_document
+                app, str(text), after_new_document=after_new_document, **extra
             )
         element = step.get("element")
         if action and element is not None and action_name not in {"click", "set_value", "type"}:
             return client.perform_secondary_action(app, int(element), str(action))
         kwargs: dict[str, Any] = {}
+        speed = getattr(self, "_act_speed", None)
+        if speed:
+            kwargs["speed"] = speed
         if step.get("label"):
             kwargs["label"] = str(step["label"])
         if element is not None:

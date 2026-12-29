@@ -176,8 +176,16 @@ final class InputActions: @unchecked Sendable {
         keyUp?.flags = parsed.flags
         if let refuse = hidRefusal(keyDown, keyUp) { return refuse }
         postHid(keyDown, to: resolved.pid)
-        Thread.sleep(forTimeInterval: min(max(seconds, 0.05), 10))
+        let hold = min(max(seconds, 0.05), 10)
+        let deadline = ProcessInfo.processInfo.systemUptime + hold
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            if ActionCancel.shared.isCancelled { break }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
         postHid(keyUp, to: resolved.pid)
+        if ActionCancel.shared.isCancelled {
+            return ActionCancel.payload(completedSteps: 0, results: [])
+        }
         return [
             "ok": true,
             "method": "cgevent-hold-pid",
@@ -546,6 +554,7 @@ final class InputActions: @unchecked Sendable {
             )
             ok = postHid(up, to: pid) && ok
             i = end
+            if ActionCancel.shared.isCancelled { return false }
         }
         return ok
     }

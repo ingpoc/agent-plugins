@@ -249,11 +249,17 @@ class VoiceProvider:
         self.model = model
         self._send_raw = send_raw or (lambda _e: False)
         self._on_spoken_request: Callable[[str], None] | None = None
+        self._on_user_transcript: Callable[[str], None] | None = None
+        self._is_stop_phrase: Callable[[str], bool] | None = None
 
     def bind(self, send_raw: Callable[[dict[str, Any]], bool], *,
-             on_spoken_request: Callable[[str], None] | None = None) -> None:
+             on_spoken_request: Callable[[str], None] | None = None,
+             on_user_transcript: Callable[[str], None] | None = None,
+             is_stop_phrase: Callable[[str], bool] | None = None) -> None:
         self._send_raw = send_raw
         self._on_spoken_request = on_spoken_request
+        self._on_user_transcript = on_user_transcript
+        self._is_stop_phrase = is_stop_phrase
 
     def spoken_request_id(self) -> str:
         return ""
@@ -465,6 +471,11 @@ class TranscriptBurst:
         with self._lock:
             return bool(self._parts)
 
+    def current(self) -> str:
+        """Buffered utterance so a clear stop can flush without the quiet gap."""
+        with self._lock:
+            return "".join(self._parts).strip()
+
     def flush(self) -> None:
         with self._lock:
             text, context = "".join(self._parts).strip(), self._context
@@ -528,6 +539,14 @@ class LiveProvider(VoiceProvider):
         from voice_cua.tools import note_user_turn
         note_user_turn(text)
         self._remember("user", text)
+        stop = bool(self._is_stop_phrase and self._is_stop_phrase(text))
+        if self._on_user_transcript:
+            # Session owns stop, barge-in and turn logging for both backends.
+            self._on_user_transcript(text)
+            if stop:
+                with self._lock:
+                    self._pending_spoken_update = ""
+                return
         with self._lock:
             backend_busy = bool(self._active_backend_responses or any(self._pending_calls.values()))
             spoken_request_id = self._pending_spoken_request[0] if self._pending_spoken_request else ""
@@ -538,7 +557,7 @@ class LiveProvider(VoiceProvider):
                 step_ref = self._request_step_refs[request_id] = new_step_ref()
             if len(self._request_step_refs) > 256:
                 self._request_step_refs.pop(next(iter(self._request_step_refs)))
-            if backend_busy:
+            if backend_busy and not self._on_user_transcript:
                 self._pending_spoken_update = text
             else:
                 self._pending_spoken_update = ""
@@ -549,13 +568,14 @@ class LiveProvider(VoiceProvider):
                       run_ref_status="linked" if request_id else "unknown",
                       run_ref_gap=None if request_id else "pending_spoken_request_missing",
                       step_ref=step_ref or new_step_ref(), chars=len(text))
-        log_event("user_transcript", run_id=request_id or None,
-                  run_ref_status="linked" if request_id else "unknown",
-                  run_ref_gap=None if request_id else "pending_spoken_request_missing",
-                  step_ref=step_ref or new_step_ref(), chars=len(text), text=text,
-                  provider="openai-live", source="microphone_transcription")
-        print(f"You: {text}", flush=True)
-        island_publish("thinking", title=text[:120], detail="Thinking")
+        if not self._on_user_transcript:
+            log_event("user_transcript", run_id=request_id or None,
+                      run_ref_status="linked" if request_id else "unknown",
+                      run_ref_gap=None if request_id else "pending_spoken_request_missing",
+                      step_ref=step_ref or new_step_ref(), chars=len(text), text=text,
+                      provider="openai-live", source="microphone_transcription")
+            print(f"You: {text}", flush=True)
+            island_publish("thinking", title=text[:120], detail="Thinking")
 
     def _on_said(self, text: str, request_id: str = "") -> None:
         with self._lock:
@@ -1160,6 +1180,9 @@ class LiveProvider(VoiceProvider):
         if et == "session.input_transcript.delta":
             # Buffer per response: the user talking over a reply must not cut it into one row per word.
             fresh = self.heard.add(str(event.get("delta") or ""))
+            pending = self.heard.current()
+            if pending and self._is_stop_phrase and self._is_stop_phrase(pending):
+                self.heard.flush()
             start_ms = event.get("start_ms")
             retired_live_output = False
             if fresh and isinstance(start_ms, int) and not isinstance(start_ms, bool):

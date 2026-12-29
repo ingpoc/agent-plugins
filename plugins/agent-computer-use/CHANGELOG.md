@@ -1,3 +1,11 @@
+## 0.2.179
+
+- Samantha spoken "stop", "wait", "pause" or "cancel" cancels locally on both ChatGPT Live 1 and Grok Voice. Live transcript deltas now take the same completed-transcript stop path as Grok.
+- CUAService `cancel_action` aborts an in-flight act or plan at the next safe boundary (between plan steps, before a press, during a glide, between typing chunks, during a wait) and returns `cancelled` with the steps that already ran.
+- A barge-in with a new instruction cancels the current plan and hands the model the new utterance plus a one-line summary of finished steps.
+- Grok Voice tool results use the same 6,000-character compaction helper as ChatGPT Live 1.
+- Samantha passes `speed` (`deliberate` \| `balanced` \| `fast`) on ACU requests, default `balanced`. Spoken "go faster" / "slow down" changes the session speed.
+
 ## 0.2.174
 
 - Reject malformed MCP state and action fields before opening an app. Sequential plans require an explicit successful validation reply with no dispatch. Direct and batched clicks accept counts from 1 through 3.

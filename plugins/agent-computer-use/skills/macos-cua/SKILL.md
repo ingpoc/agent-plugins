@@ -22,6 +22,8 @@ CUAService alone owns visible cursor; MCP: `state`, `act`. First use: [quickstar
 
 Failed Samantha starts stay in menu and Dynamic Island until new attempt or successful start.
 
+Spoken stop is local. Cancelled plans report completed steps. Default `speed` is balanced.
+
 ## Hard bans
 
 Never use browser DOM or terminal-only commands for native-app actions. Never stop another user's active voice session.

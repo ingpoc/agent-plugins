@@ -79,10 +79,14 @@ enum PlanTakeover {
         resumeFrom: Int,
         monitor: UserTakeoverGuard,
         isPassive: (Int) -> Bool = { _ in false },
+        isCancelled: () -> Bool = { false },
         execute: (Int) async throws -> Bool
     ) async rethrows -> Int? {
         for index in 0..<stepCount {
             if index < resumeFrom { continue }
+            if isCancelled() {
+                return index
+            }
             if index > resumeFrom && monitor.userInputSincePreviousStep() {
                 return index
             }

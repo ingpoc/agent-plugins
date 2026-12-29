@@ -336,7 +336,9 @@ class LiveSession:
         # Provider adapter (GPT-Live / Grok Voice): translates at the socket edge only.
         self.provider: VoiceProvider = make_provider(model, load_settings())
         self.provider.bind(self._send_wire, on_spoken_request=lambda request_id:
-                           self._arm_response_start_watchdog(request_id, allow_implicit=True))
+                           self._arm_response_start_watchdog(request_id, allow_implicit=True),
+                           on_user_transcript=self._on_provider_user_transcript,
+                           is_stop_phrase=self._spoken_task_cancel)
         self.api_key = (api_key or self.provider.resolve_key()).strip()
         self.ws: Any = None
         self._pending_calls: dict[str, dict[str, Any]] = {}
@@ -1154,6 +1156,14 @@ class LiveSession:
                 return
             heard = str(event.get("transcript") or "").strip()
             if heard:
+                speed = self._spoken_speed_command(heard)
+                if speed:
+                    from voice_cua.tools import set_session_speed
+                    set_session_speed(speed)
+                    self._last_user_text = heard
+                    print(f"You: {heard}", flush=True)
+                    island_publish("listening", title=f"Speed {speed}", detail="")
+                    return
                 if self._spoken_task_cancel(heard):
                     self._last_user_text = heard
                     with self._response_lock:
@@ -1177,9 +1187,17 @@ class LiveSession:
                     print(f"You: {heard}", flush=True)
                     return
                 self._last_user_text = heard
+                summary = self._barge_in_progress_summary()
                 self._interrupt_answer_for_new_request("microphone_transcription")
-                self._note_user_turn(heard, defer_response=True, source="microphone_transcription",
+                turn_text = heard if not summary else f"{heard}\n({summary})"
+                self._note_user_turn(turn_text, defer_response=True, source="microphone_transcription",
                                      item_id=str(event.get("item_id") or ""))
+                if summary:
+                    self._send({"type": "conversation.item.create", "item": {
+                        "type": "message", "role": "system",
+                        "content": [{"type": "input_text", "text":
+                                     f"The user interrupted with: {heard}. {summary} "
+                                     "Continue with the new instruction. Do not repeat completed steps."}]}})
                 print(f"You: {heard}", flush=True)
                 # Card title = the final utterance (compact view never shows text).
                 if not (self._audio and self._audio.has_playback()):
@@ -1791,9 +1809,12 @@ class LiveSession:
                     cancelled_inflight = bool(dispatch_started and task_run_id
                                               and task_run_id in self._cancel_requested_by_run)
                 if cancelled_inflight:
-                    result = {"ok": False, "outcome": "unknown",
-                              "error": "Action was interrupted while executing; outcome unknown. Do not repeat it.",
-                              "error_type": "cancelled_outcome_unknown", "retryable": False}
+                    if result.get("error_type") == "cancelled" or result.get("cancelled") is True:
+                        result = {**result, "ok": False, "cancelled": True, "retryable": False}
+                    else:
+                        result = {"ok": False, "outcome": "unknown",
+                                  "error": "Action was interrupted while executing; outcome unknown. Do not repeat it.",
+                                  "error_type": "cancelled_outcome_unknown", "retryable": False}
                 if task_run_id:
                     with self._response_lock:
                         self._task_last_step_refs[task_run_id] = tool_step_ref
@@ -1918,12 +1939,18 @@ class LiveSession:
         arguments: dict[str, Any] | None = None,
     ) -> bool:
         """Post the tool output; returns True when the stale-epoch fallback was used."""
+        from voice_cua.providers import compact_tool_output
+
+        raw_output = json.dumps(result)
+        compacted = compact_tool_output(raw_output)
+        if len(compacted) != len(raw_output):
+            log_event("tool_output_compacted", tool=name, chars=len(raw_output), sent_chars=len(compacted))
         output = {
             "type": "conversation.item.create",
             "item": {
                 "type": "function_call_output",
                 "call_id": call_id,
-                "output": json.dumps(result),
+                "output": compacted,
             },
         }
         if epoch == self._conn_epoch and self._send(output):
@@ -2554,6 +2581,8 @@ class LiveSession:
                         self._spoken_stop_response_ids.clear()
                     self._spoken_stop_response_ids.add(active)
                     self._response_cancellation_step_refs[active] = cancel_step_ref
+            if task_cancel:
+                self._cancel_service_action()
             if task_cancel and run_id:
                 with self._response_lock:
                     self._cancel_requested_by_run[run_id] = cancel_step_ref
@@ -2712,7 +2741,12 @@ class LiveSession:
                     self._stop_requested_response_ids.add(response_id)
                     self._cancelled_response_ids.add(response_id)
                     self._response_condition.notify_all()
-            action = "cancel" if getattr(self.provider, "manages_barge_in", False) else "stopSpeaking"
+            with self._response_lock:
+                run_id = self._response_task_run_ids.get(response_id, "") or self._active_task_run_id
+                mid_task = bool(self._inflight_tools or (run_id and self._task_runs.get(run_id)))
+            action = "cancel" if (
+                getattr(self.provider, "manages_barge_in", False) or mid_task
+            ) else "stopSpeaking"
             self.island_control(action, caused_by_step_ref=new_step_ref(), cancel_source=source)
         return active
 
@@ -2723,9 +2757,58 @@ class LiveSession:
         return bool(re.fullmatch(
             r"\s*(?:(?:wait[,;:]?\s+)?(?:please\s+)?(?:stop(?:\s+(?:it|this|that|the task))?|"
             r"cancel(?:\s+(?:it|this|that|(?:the\s+)?task))?|never\s+mind|leave\s+(?:it|that|this|the task)|"
-            r"you\s+can\s+stop|that'?s\s+enough|forget\s+(?:it|that|this)))[.!?\s]*",
+            r"you\s+can\s+stop|that'?s\s+enough|forget\s+(?:it|that|this)|"
+            r"wait|pause|hold\s+on))[.!?\s]*",
             text, re.IGNORECASE,
         ))
+
+    def _on_provider_user_transcript(self, text: str) -> None:
+        """GPT-Live flush: same local stop/steer path Grok uses for completed transcripts."""
+        self._dispatch_event({
+            "type": "conversation.item.input_audio_transcription.completed",
+            "transcript": text,
+            "item_id": "live-transcript",
+            "source": "microphone_transcription",
+        })
+
+    def _cancel_service_action(self) -> None:
+        """Best-effort out-of-band cancel. Never spawn or reconnect the service."""
+        try:
+            from voice_cua.cua_bridge import get_backend
+            backend = get_backend()
+            client = getattr(backend, "_client", None)
+            if client is None or getattr(client, "_sock", None) is None:
+                return
+            if hasattr(client, "cancel_action"):
+                client.cancel_action("cancel")
+        except Exception:
+            pass
+
+    def _barge_in_progress_summary(self) -> str:
+        with self._response_lock:
+            run_id = self._active_task_run_id
+            rows = list(self._task_runs.get(run_id) or []) if run_id else []
+            inflight = bool(self._inflight_tools)
+        done = [str(row.get("tool") or "step") for row in rows if row.get("ok") is True]
+        if not done and not inflight and not rows:
+            return ""
+        if not done:
+            return "No steps had finished yet."
+        return "Already finished: " + ", ".join(done) + "."
+
+    @staticmethod
+    def _spoken_speed_command(text: str) -> str:
+        cleaned = re.sub(
+            r"^\s*(?:(?:uh+|um+|er+|hmm+|hey|ok(?:ay)?|so|actually|well|alright|samantha)\b[\s,.;:!-]*)+",
+            "", text.replace("’", "'"), flags=re.IGNORECASE,
+        )
+        if re.fullmatch(r"\s*(?:please\s+)?(?:go\s+faster|speed\s+up|faster)[.!?\s]*", cleaned, re.IGNORECASE):
+            from voice_cua.tools import faster_session_speed
+            return faster_session_speed()
+        if re.fullmatch(r"\s*(?:please\s+)?(?:slow\s+down|slower|go\s+slower)[.!?\s]*", cleaned, re.IGNORECASE):
+            from voice_cua.tools import slower_session_speed
+            return slower_session_speed()
+        return ""
 
     def _plan_drop_recovery(self) -> dict[str, Any] | None:
         """At an unrequested drop: what the next session must redeliver or replay (once)."""
@@ -2812,8 +2895,8 @@ class LiveSession:
 
     def send_text(self, text: str, *, request_id: str = "", replay: bool = False,
                   retry_of_run_ref: str = "", interrupt_active: bool = True) -> None:
-        if not replay and self._spoken_task_cancel(text):
-            # A typed stop word takes the same cancel path as a spoken one.
+        if not replay and (self._spoken_task_cancel(text) or self._spoken_speed_command(text)):
+            # A typed stop or speed word takes the same local path as a spoken one.
             self._dispatch_event({"type": "conversation.item.input_audio_transcription.completed",
                                   "transcript": text, "item_id": "typed", "source": "typed"})
             return

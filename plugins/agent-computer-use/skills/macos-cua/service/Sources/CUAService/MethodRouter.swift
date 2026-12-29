@@ -45,9 +45,11 @@ final class MethodRouter: @unchecked Sendable {
     /// Read/config RPCs for the overlay. They bypass the request lock so
     /// `cursor status` can observe visibility while an action is in flight.
     static let cursorControlMethods: Set<String> = ["cursor_status", "configure_cursor"]
+    /// Cancel/begin must run while a desktop request holds `requestRunning`.
+    static let cancelControlMethods: Set<String> = ["cancel_action"]
     /// Methods that never move the tip: no action bracket, so observers
     /// polling them neither show the tip nor extend its idle countdown.
-    static let nonActionMethods: Set<String> = ["runtime_contract", "list_apps", "hide_agent_cursor", "wait", "credential_request", "credential_status", "credential_cancel", "system_volume", "local_sessions", "voice_control", "takeover_probe"]
+    static let nonActionMethods: Set<String> = ["runtime_contract", "list_apps", "hide_agent_cursor", "wait", "credential_request", "credential_status", "credential_cancel", "system_volume", "local_sessions", "voice_control", "takeover_probe", "cancel_action"]
     private static let appWindowMethods: Set<String> = ["get_app_state", "click", "press_key", "hold_key", "type_text", "scroll", "set_value", "select_text", "perform_secondary_action", "drag", "open_item", "execute_plan"]
 
     static func movesTip(_ req: JSONRPCRequest) -> Bool {
@@ -121,6 +123,9 @@ final class MethodRouter: @unchecked Sendable {
                 return .error(id: request.id, code: -32603, message: error.localizedDescription)
             }
         }
+        if Self.cancelControlMethods.contains(request.method) {
+            return .success(id: request.id, handleCancelControl(request))
+        }
         if request.method != "runtime_contract", let p = PermissionGate.missing(for: request.method) {
             // Revoked/missing consent: fail fast instead of hanging on AX / HID calls.
             await MainActor.run { PermissionCenter.shared.refresh() }
@@ -145,6 +150,9 @@ final class MethodRouter: @unchecked Sendable {
             let result = try await dispatch(request)
             return .success(id: request.id, result)
         } catch let e as RPCMethodError {
+            if e.errorType == ActionCancel.errorType {
+                return .success(id: request.id, ActionCancel.payload(completedSteps: 0, results: []))
+            }
             return .error(id: request.id, code: e.code, message: e.message, errorType: e.errorType, hint: e.hint)
         } catch {
             return .error(id: request.id, code: -32603, message: error.localizedDescription)
@@ -234,6 +242,9 @@ final class MethodRouter: @unchecked Sendable {
         case "execute_plan":
             return try await handleExecutePlan(req)
 
+        case "cancel_action":
+            return handleCancelControl(req)
+
         case "takeover_probe":
             // Sequential MCP plans: mark after a step, check before the next.
             switch req.param("op") as String? {
@@ -277,6 +288,21 @@ final class MethodRouter: @unchecked Sendable {
         }
     }
 
+    private func handleCancelControl(_ req: JSONRPCRequest) -> [String: Any] {
+        switch req.param("op") as String? {
+        case "begin":
+            ActionCancel.shared.beginTask()
+            return ActionCancel.shared.snapshot()
+        case "cancel":
+            ActionCancel.shared.cancel()
+            return ActionCancel.shared.snapshot()
+        case "status", nil:
+            return ActionCancel.shared.snapshot()
+        default:
+            return ["ok": false, "error": "cancel_action op must be begin, cancel or status"]
+        }
+    }
+
     @MainActor
     private func handleCursorControl(_ req: JSONRPCRequest) throws -> Any {
         if req.method == "configure_cursor" {
@@ -312,7 +338,8 @@ final class MethodRouter: @unchecked Sendable {
         var results: [[String: Any]] = []
         let stoppedStep = try await PlanTakeover.run(
             stepCount: steps.count, resumeFrom: resumeFrom, monitor: takeoverGuard,
-            isPassive: { index in (steps[index] as? [String: Any])?["method"] as? String == "wait" }
+            isPassive: { index in (steps[index] as? [String: Any])?["method"] as? String == "wait" },
+            isCancelled: { ActionCancel.shared.isCancelled }
         ) { index in
             guard let step = steps[index] as? [String: Any],
                   let method = step["method"] as? String,
@@ -339,6 +366,10 @@ final class MethodRouter: @unchecked Sendable {
                 // Step threw (refused press, unmatched/ambiguous/weak label, ...):
                 // stop the plan but return earlier step results so callers see
                 // which steps already ran and do not replay them.
+                if e.errorType == ActionCancel.errorType {
+                    results.append(ActionCancel.payload(completedSteps: index, results: results))
+                    return false
+                }
                 var failure: [String: Any] = [
                     "ok": false, "error": e.message, "method": method,
                     "dispatched": false, "step": index + 1,
@@ -374,13 +405,18 @@ final class MethodRouter: @unchecked Sendable {
         if resumeFrom > 0 { response["resumed_from"] = resumeFrom }
         if let stoppedStep {
             response["ok"] = false
-            response["error_type"] = PlanTakeover.errorType
-            response["error"] = "user_takeover: paused before step \(stoppedStep)"
-            response["completed_steps"] = stoppedStep
-            response["stopped_step"] = stoppedStep
-            response["resume_from"] = stoppedStep
-            response["hint"] = PlanTakeover.hint(stoppedStep: stoppedStep)
-            response["dispatched"] = stoppedStep > 0
+            if ActionCancel.shared.isCancelled {
+                let cancelled = ActionCancel.payload(completedSteps: stoppedStep, results: results)
+                for (key, value) in cancelled { response[key] = value }
+            } else {
+                response["error_type"] = PlanTakeover.errorType
+                response["error"] = "user_takeover: paused before step \(stoppedStep)"
+                response["completed_steps"] = stoppedStep
+                response["stopped_step"] = stoppedStep
+                response["resume_from"] = stoppedStep
+                response["hint"] = PlanTakeover.hint(stoppedStep: stoppedStep)
+                response["dispatched"] = stoppedStep > 0
+            }
         } else if let failed = results.firstIndex(where: { $0["ok"] as? Bool != true || $0["error"] != nil }) {
             response["failed_step"] = resumeFrom + failed + 1
             response["dispatched"] = results[..<failed].contains { $0["dispatched"] as? Bool == true }
@@ -451,7 +487,18 @@ final class MethodRouter: @unchecked Sendable {
     @MainActor
     private func handleWait(_ req: JSONRPCRequest) async throws -> Any {
         let seconds = min(max(req.paramDouble("seconds") ?? 0, 0), 45)
-        try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+        let deadline = ProcessInfo.processInfo.systemUptime + seconds
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            if ActionCancel.shared.isCancelled {
+                return ActionCancel.payload(completedSteps: 0, results: [])
+            }
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            let slice = min(0.05, max(remaining, 0))
+            try await Task.sleep(nanoseconds: UInt64(slice * 1_000_000_000))
+        }
+        if ActionCancel.shared.isCancelled {
+            return ActionCancel.payload(completedSteps: 0, results: [])
+        }
         return ["ok": true, "method": "wait", "wait": seconds] as [String: Any]
     }
 
@@ -665,6 +712,9 @@ final class MethodRouter: @unchecked Sendable {
         // Tip lands (confirmed: final frame + measured origin + drawn frame)
         // before any press. Unconfirmed after hide + one retry → the press is
         // REFUSED (fail loud) unless the caller opted in with allow_unlanded.
+        if ActionCancel.shared.isCancelled {
+            throw RPCMethodError(code: -32000, message: "cancelled before glide", errorType: ActionCancel.errorType)
+        }
         let landing = await cursorOverlay.glideAndLand(
             screenPoint: point,
             windowID: windowID,
@@ -672,6 +722,10 @@ final class MethodRouter: @unchecked Sendable {
             targetSize: targetSize
         )
         lastLanding = landing
+        // Cancel during the glide: land, then skip the press.
+        if ActionCancel.shared.isCancelled {
+            throw RPCMethodError(code: -32000, message: "cancelled during glide", errorType: ActionCancel.errorType)
+        }
         if gate { try requireLanded(landing) }
         return landing.point
     }
@@ -938,6 +992,9 @@ final class MethodRouter: @unchecked Sendable {
             targetSize: target?.frame.size
         )
 
+        if ActionCancel.shared.isCancelled {
+            return ActionCancel.payload(completedSteps: 0, results: [])
+        }
         let clickCount = max(1, min(req.paramInt("click_count") ?? 1, 3))
         let pressResult: [String: Any]
         if let target, clickCount == 1 {
@@ -1005,6 +1062,9 @@ final class MethodRouter: @unchecked Sendable {
         )
         try await syncCursorToWindow(resolved: resolved, snapshot: snapshot)
         try recheckPinnedFocus(resolved)
+        if ActionCancel.shared.isCancelled {
+            return ActionCancel.payload(completedSteps: 0, results: [])
+        }
         let pressed = inputActions.pressKey(resolved: resolved, key: key)
         let keyNorm = key.lowercased().replacingOccurrences(of: " ", with: "")
         if ["cmd+n", "command+n", "cmd+t", "command+t"].contains(keyNorm) {
@@ -1079,6 +1139,9 @@ final class MethodRouter: @unchecked Sendable {
             )
         }
         try await syncCursorToFocusedInput(resolved: resolved, snapshot: snapshot)
+        if ActionCancel.shared.isCancelled {
+            return ActionCancel.payload(completedSteps: 0, results: [])
+        }
         return inputActions.typeText(
             resolved: resolved, text: text, afterNewDocument: afterNew, target: target
         )
