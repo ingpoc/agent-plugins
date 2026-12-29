@@ -136,6 +136,7 @@ final class MethodRouter: @unchecked Sendable {
         // Action bracket: the idle-hide countdown starts only after the whole
         // request (glide, landing gate, press) returned — never mid-press.
         let isAction = Self.movesTip(request)
+        cursorOverlay.applySpeed(request.param("speed"))
         if isAction { cursorOverlay.beginAction(request.method) }
         defer { if isAction { cursorOverlay.endAction(request.method) } }
         do {
@@ -672,6 +673,7 @@ final class MethodRouter: @unchecked Sendable {
         )
         lastLanding = landing
         if gate { try requireLanded(landing) }
+        await cursorOverlay.dwellBeforeAct()
         return landing.point
     }
 

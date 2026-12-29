@@ -293,18 +293,10 @@ final class CometMotionTests: XCTestCase {
     }
 
     func testPointerShrinkKeepsHotspot() {
-        XCTAssertEqual(HermesPointerView.pointerSize, 21)
-        func tip(_ r: NSRect) -> CGPoint {
-            let s = r.width / 512  // path tip ~ (4, 4) in the viewBox; container at (-4, 30)
-            return CGPoint(x: -4 + r.minX + 4 * s, y: 30 + r.maxY - 4 * s)
-        }
-        let new = tip(HermesPointerView.drawRect)
-        let old = tip(NSRect(x: 18, y: 18, width: 28, height: 28))
-        XCTAssertEqual(new.x, old.x, accuracy: 0.1)
-        XCTAssertEqual(new.y, old.y, accuracy: 0.1)
-        XCTAssertEqual(new.x, CursorOverlay.artHotspot.x, accuracy: 1)
-        XCTAssertEqual(new.y, CursorOverlay.artHotspot.y, accuracy: 1)
+        XCTAssertEqual(CursorOverlay.artHotspot.x, 15, accuracy: 0.1)
+        XCTAssertEqual(CursorOverlay.artHotspot.y, 76, accuracy: 0.1)
         XCTAssertEqual(CursorOverlay.hotspot.x, 15 + CursorOverlay.trailMargin)
+        XCTAssertEqual(CursorOverlay.hotspot.y, 76 + CursorOverlay.trailMargin)
     }
 }
 

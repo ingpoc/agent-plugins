@@ -77,12 +77,17 @@ enum CometMotion {
 
     static func duration(
         style: CursorMotionStyle, recording: Bool,
-        distance: CGFloat, targetWidth: CGFloat?
+        distance: CGFloat, targetWidth: CGFloat?,
+        speed: ACUSpeedProfile = .balanced
     ) -> TimeInterval {
         if style == .cometSwoop, recording {
             return fittsSeconds(distance: distance, targetWidth: targetWidth ?? defaultTargetWidth)
         }
-        return visibleSeconds(distance: distance)
+        var seconds = visibleSeconds(distance: distance) * speed.glideScale
+        if speed == .fast {
+            seconds = min(seconds, speed.fastGlideCap)
+        }
+        return seconds
     }
 
     static func trailSeconds(recording: Bool) -> TimeInterval {

@@ -161,6 +161,70 @@ final class CursorOverlayVisibilityTests: XCTestCase {
         overlay.hide(reason: "explicit")
     }
 
+    func testFogStyleHaloAtRestAndNoneWhenPressed() {
+        let view = FogCursorView(frame: NSRect(x: 0, y: 0, width: 48, height: 48))
+        view.setPressed(false)
+        XCTAssertTrue(view.showsHalo)
+        let restHalo = view.haloPixelCount()
+        XCTAssertGreaterThan(restHalo, 20, "resting fog pointer must draw a white halo")
+        view.setPressed(true)
+        XCTAssertFalse(view.showsHalo)
+        XCTAssertEqual(view.haloPixelCount(), 0, "pressed pointer must drop the halo")
+    }
+
+    func testSpeedProfilesScaleGlideAndDwell() {
+        XCTAssertEqual(ACUSpeedProfile.resolve(env: [:], stored: nil, request: nil), .balanced)
+        XCTAssertEqual(ACUSpeedProfile.resolve(env: ["ACU_SPEED": "fast"], stored: nil, request: nil), .fast)
+        XCTAssertEqual(ACUSpeedProfile.resolve(env: ["ACU_SPEED": "fast"], stored: nil, request: "deliberate"), .deliberate)
+        let base = CometMotion.duration(style: .cometSwoop, recording: false, distance: 400, targetWidth: 32)
+        let slow = CometMotion.duration(style: .cometSwoop, recording: false, distance: 400, targetWidth: 32, speed: .deliberate)
+        let fast = CometMotion.duration(style: .cometSwoop, recording: false, distance: 400, targetWidth: 32, speed: .fast)
+        XCTAssertEqual(slow, base * 1.5, accuracy: 1e-9)
+        XCTAssertLessThanOrEqual(fast, 0.08)
+        XCTAssertEqual(ACUSpeedProfile.deliberate.dwellSeconds, 0.15, accuracy: 1e-9)
+        XCTAssertEqual(ACUSpeedProfile.balanced.dwellSeconds, 0.12, accuracy: 1e-9)
+        XCTAssertEqual(ACUSpeedProfile.fast.dwellSeconds, 0)
+    }
+
+    func testLensShowsBetweenActionsAndHidesWhileActing() throws {
+        let overlay = try makeOverlay()
+        _ = overlay.glideTo(screenPoint: CGPoint(x: 200, y: 200), windowID: nil)
+        overlay.beginAction("click")
+        XCTAssertFalse(overlay.lensVisible)
+        overlay.endAction("click")
+        XCTAssertTrue(overlay.lensVisible, "lens should show while waiting between actions")
+        overlay.beginAction("type_text")
+        XCTAssertFalse(overlay.lensVisible)
+        overlay.endAction("type_text")
+        overlay.hide(reason: "explicit")
+    }
+
+    func testDwellRecordsProfileTiming() async throws {
+        let overlay = try makeOverlay()
+        overlay.applySpeed("fast")
+        await overlay.dwellBeforeAct()
+        var events = overlay.status(includeEvents: true)["events"] as? [[String: Any]] ?? []
+        XCTAssertTrue(events.contains {
+            ($0["event"] as? String) == "dwell" && ($0["ms"] as? Int) == 0
+        })
+        overlay.applySpeed("deliberate")
+        await overlay.dwellBeforeAct()
+        events = overlay.status(includeEvents: true)["events"] as? [[String: Any]] ?? []
+        XCTAssertTrue(events.contains {
+            ($0["event"] as? String) == "dwell" && ($0["ms"] as? Int) == 150
+        })
+        overlay.hide(reason: "explicit")
+    }
+
+    func testFastSpeedSnapsNearbyMoves() throws {
+        let overlay = try makeOverlay()
+        overlay.applySpeed("fast")
+        _ = overlay.glideTo(screenPoint: CGPoint(x: 180, y: 180), windowID: nil)
+        let next = overlay.glideTo(screenPoint: CGPoint(x: 190, y: 186), windowID: nil)
+        XCTAssertEqual(next.wait, 0, accuracy: 0.001)
+        overlay.hide(reason: "explicit")
+    }
+
     private static func fixtureApp() -> ResolvedApp {
         ResolvedApp(
             pid: 0, bundleID: nil, name: "Fixture", windowID: 0, windowTitle: nil,

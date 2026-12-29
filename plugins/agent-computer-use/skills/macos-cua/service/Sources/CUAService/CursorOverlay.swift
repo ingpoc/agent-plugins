@@ -35,6 +35,8 @@ final class CursorOverlay: @unchecked Sendable {
     nonisolated static let motionRecordingEnv = "MACOS_CUA_CURSOR_RECORDING"
     private(set) var motionStyle: CursorMotionStyle = .default
     private(set) var motionRecording = false
+    private(set) var speedProfile: ACUSpeedProfile = .balanced
+    private var lensView: SkyLensView!
     /// Max |panel origin - target| (pt) that counts as "tip landed".
     private let landTolerance: CGFloat = 0.5
     /// Extra time past animDuration before an unacknowledged glide is a miss.
@@ -136,6 +138,7 @@ final class CursorOverlay: @unchecked Sendable {
         )
         motionStyle = motion.style
         motionRecording = motion.recording
+        speedProfile = ACUSpeedProfile.resolve()
         setupPanel()  // created ordered-out: hidden until the first action glides
     }
 
@@ -169,6 +172,13 @@ final class CursorOverlay: @unchecked Sendable {
             frame: NSRect(x: Self.trailMargin, y: Self.trailMargin, width: 210, height: 90)
         )
         root.addSubview(overlayView)
+        lensView = SkyLensView(frame: NSRect(
+            x: Self.trailMargin + Self.artHotspot.x + 10,
+            y: Self.trailMargin + Self.artHotspot.y - 6,
+            width: 18, height: 18
+        ))
+        lensView.isHidden = true
+        root.addSubview(lensView)
         panel.contentView = root
     }
 
@@ -196,6 +206,7 @@ final class CursorOverlay: @unchecked Sendable {
         let origin = NSPoint(x: (appKitPt.x - hs.x).rounded(), y: (appKitPt.y - hs.y).rounded())
 
         cancelPendingHide()  // any new move cancels a pending idle hide
+        setLensVisible(false)
         animationTimer?.invalidate()
         animationTimer = nil
         resolveLandWaiters(false)  // a new glide supersedes any pending landing
@@ -235,10 +246,17 @@ final class CursorOverlay: @unchecked Sendable {
         animTarget = origin
         animStyle = motionStyle
         let distance = hypot(origin.x - current.x, origin.y - current.y)
+        if speedProfile == .fast && distance <= speedProfile.fastSnapDistance {
+            panel.setFrameOrigin(origin)
+            orderPanel(above: windowID)
+            lastGlideMethod = "snap"
+            logLayout(trigger: "overlay_move")
+            return (quartz, 0)
+        }
         let width = targetSize.map { min($0.width, $0.height) }.flatMap { $0 > 0 ? $0 : nil }
         animDuration = CometMotion.duration(
             style: animStyle, recording: motionRecording,
-            distance: distance, targetWidth: width
+            distance: distance, targetWidth: width, speed: speedProfile
         )
         trailSecs = CometMotion.trailSeconds(recording: motionRecording)
         // Control points in panel-origin space; screen clamp shifted likewise.
@@ -274,6 +292,7 @@ final class CursorOverlay: @unchecked Sendable {
         trailView.segments = []
         overlayView.typingIndicator(active: false)
         overlayView.setDragging(false)
+        setLensVisible(false)
         let wasVisible = panel.isVisible
         panel.orderOut(nil)
         panel.alphaValue = 1
@@ -308,6 +327,31 @@ final class CursorOverlay: @unchecked Sendable {
         record("dragging", ["active": dragging])
     }
 
+    func applySpeed(_ raw: String?) {
+        speedProfile = ACUSpeedProfile.resolve(request: raw)
+        record("speed", ["profile": speedProfile.rawValue])
+    }
+
+    /// Pause at the target so a person can see where the next press will land.
+    func dwellBeforeAct() async {
+        let dwell = speedProfile.dwellSeconds
+        record("dwell", ["ms": Int((dwell * 1000).rounded()), "speed": speedProfile.rawValue])
+        guard dwell > 0 else { return }
+        try? await Task.sleep(nanoseconds: UInt64((dwell * 1_000_000_000).rounded()))
+    }
+
+    func setLensVisible(_ visible: Bool) {
+        guard let lensView else { return }
+        if visible && panel.isVisible {
+            lensView.start()
+            record("lens", ["visible": true])
+        } else {
+            lensView.stop()
+        }
+    }
+
+    var lensVisible: Bool { lensView?.isHidden == false }
+
     /// The cursor art around its tip, as an `island_layout` overlay (global top-left points).
     private func logLayout(trigger: String) {
         guard let panel else { return }
@@ -327,6 +371,7 @@ final class CursorOverlay: @unchecked Sendable {
     func beginAction(_ method: String) {
         activeActions += 1
         cancelPendingHide()
+        setLensVisible(false)
         record("action_begin", ["method": method, "visible": panel.isVisible])
     }
 
@@ -335,7 +380,10 @@ final class CursorOverlay: @unchecked Sendable {
         activeActions = max(0, activeActions - 1)
         lastActionEnd = ProcessInfo.processInfo.systemUptime
         record("action_end", ["method": method, "visible": panel.isVisible])
-        if activeActions == 0 { scheduleIdleHide() }
+        if activeActions == 0 {
+            setLensVisible(panel.isVisible)
+            scheduleIdleHide()
+        }
     }
 
     /// Effective safety-net delay. nil = auto-hide off.
@@ -430,6 +478,8 @@ final class CursorOverlay: @unchecked Sendable {
             "idle_hide_ms": idleHideMs,
             "motion_style": motionStyle.rawValue,
             "motion_recording": motionRecording,
+            "speed": speedProfile.rawValue,
+            "lens_visible": lensVisible,
             "auto_hide": idleHideMs > 0,
             "effective_hide_ms": effectiveHideMs as Any,
             "active_actions": activeActions,
@@ -767,7 +817,7 @@ private extension CGRect {
 /// Dark angular pointer shape with cyan glow + depth shadow + floating label.
 final class CUACursorView: NSView {
     private let cursorContainer = NSView()
-    private let pointerView = HermesPointerView()
+    private let pointerView = FogCursorView()
     private let label = NSTextField(labelWithString: "macos-cua · Agent")
     private let typingDots = NSTextField(labelWithString: "···")
     private let ringLayer = CAShapeLayer()
@@ -793,6 +843,7 @@ final class CUACursorView: NSView {
         ringLayer.opacity = 0
         cursorContainer.layer?.addSublayer(ringLayer)
 
+        label.isHidden = true
         label.font = .systemFont(ofSize: 12, weight: .semibold)
         label.textColor = .white
         label.alignment = .center
@@ -826,7 +877,7 @@ final class CUACursorView: NSView {
     override func layout() {
         super.layout()
         cursorContainer.frame = NSRect(x: -4, y: 30, width: 64, height: 64)
-        pointerView.frame = cursorContainer.bounds
+        pointerView.frame = NSRect(x: 4, y: 18, width: 36, height: 42)
         label.frame = NSRect(x: 37, y: 20, width: 160, height: 26)
         typingDots.frame = NSRect(x: 28, y: 52, width: 36, height: 16)
         let ring = CGRect(x: 8, y: 28, width: 22, height: 22)
@@ -885,10 +936,12 @@ final class CUACursorView: NSView {
 
     func setDragging(_ dragging: Bool) {
         self.dragging = dragging
+        pointerView.setPressed(dragging)
         applyPressScale(dragging ? 0.85 : 1)
     }
 
     private func dipAndRing() {
+        pointerView.setPressed(true)
         applyPressScale(0.85)
         ringLayer.removeAllAnimations()
         ringLayer.opacity = 1
@@ -904,6 +957,7 @@ final class CUACursorView: NSView {
         ringLayer.add(fade, forKey: "ring-fade")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
             guard let self, !self.dragging else { return }
+            self.pointerView.setPressed(false)
             self.applyPressScale(1)
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in

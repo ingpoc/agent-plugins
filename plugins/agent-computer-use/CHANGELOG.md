@@ -1,3 +1,8 @@
+## 0.2.177
+
+- The overlay agent cursor stays visible for the whole task: it glides from its last position to each target, shows click, typing, scroll, and drag feedback on every shared input path, and hides only at session end, explicit `cursor hide`, or the 120 s idle safety net. Nearby glides stay at 120 ms; only long moves scale up to 450 ms.
+- The agent pointer uses a black fog-outline arrow, a thinking lens between actions, a short pre-press dwell, and `ACU_SPEED` / request `speed` profiles (`deliberate`, `balanced`, `fast`).
+
 ## 0.2.174
 
 - Reject malformed MCP state and action fields before opening an app. Sequential plans require an explicit successful validation reply with no dispatch. Direct and batched clicks accept counts from 1 through 3.

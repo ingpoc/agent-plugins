@@ -39,6 +39,7 @@ enum PlanArgumentValidation {
     static let common: [Field] = [
         Field("runtimeContract", .any),
         Field("allow_unlanded", .boolean),
+        Field("speed", .string(nonEmpty: true)),
     ]
 
     static let stepCommon: [Field] = [
@@ -56,6 +57,7 @@ enum PlanArgumentValidation {
                 Field("window_id", .windowID),
                 Field("resume_from", .integer(min: 0, max: Int.max)),
                 Field("validate_only", .boolean),
+                Field("speed", .string(nonEmpty: true)),
             ],
             "click": [
                 Field("label", .string(nonEmpty: false)),
