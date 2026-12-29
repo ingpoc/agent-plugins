@@ -230,7 +230,11 @@ class ExecutePlanEntryPointTableTests(unittest.TestCase):
             entry = getattr(EntryPoints, name)
             for params, bad, label in rows:
                 with self.subTest(entry=name, case=label):
-                    self.check(name, entry(json.loads(json.dumps(params))), bad, label)
+                    try:
+                        result = entry(json.loads(json.dumps(params)))
+                    except (TimeoutError, socket.timeout, subprocess.TimeoutExpired) as exc:
+                        self.fail(f"{name} {label}: no reply ({type(exc).__name__}); the plan ran instead of being refused")
+                    self.check(name, result, bad, label)
 
     def test_mcp_act(self):
         rows = []
@@ -240,7 +244,11 @@ class ExecutePlanEntryPointTableTests(unittest.TestCase):
             rows.append(({"app": APP, "steps": [step, MCP_STEP], "allow_unverified": True}, bad, f"step={step!r}"))
         for args, bad, label in rows:
             with self.subTest(entry="mcp", case=label):
-                self.check("mcp", mcp_act(args), bad, label)
+                try:
+                    result = mcp_act(args)
+                except (TimeoutError, socket.timeout, subprocess.TimeoutExpired) as exc:
+                    self.fail(f"mcp {label}: no reply ({type(exc).__name__}); the plan ran instead of being refused")
+                self.check("mcp", result, bad, label)
 
 
 if __name__ == "__main__":
