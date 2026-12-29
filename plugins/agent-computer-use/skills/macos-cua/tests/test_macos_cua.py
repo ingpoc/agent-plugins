@@ -77,7 +77,7 @@ def setUpModule():
         macos_cua, "_restart_driver_daemon", return_value=False
     )
     _RESTART_GUARD.start()
-    global _HIDE_GUARD  # run_actions hides the live cursor at plan end: never in unit tests
+    global _HIDE_GUARD  # unit tests must never hide a live session cursor
     _HIDE_GUARD = mock.patch.object(macos_cua, "_hide_task_cursor", return_value={"ok": True})
     _HIDE_GUARD.start()
 
@@ -2216,7 +2216,7 @@ class CursorProofTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertFalse(result["using_generic_arrow"])
         self.assertEqual(result["engine"], "CUAService")
-        self.assertEqual(result["glide_ms"], 120)
+        self.assertEqual(result["glide_ms"], 220)
         self.assertEqual(status["engine"], "CUAService")
         self.assertTrue(ensured["ok"])
         call_driver.assert_not_called()
@@ -2318,7 +2318,7 @@ class CursorProofTests(unittest.TestCase):
     def test_cursor_overlay_idle_hide_never_races_a_press(self):
         """Source guard: the cursor stays visible for the whole task; idle hide
         is a 120 s crash-safety net that starts only after the whole RPC
-        returned; new moves cancel it; execute_plan hides at plan end."""
+        returned; new moves cancel it; execute_plan does not hide at plan end."""
         svc = Path(__file__).parents[1] / "service" / "Sources" / "CUAService"
         overlay = (svc / "CursorOverlay.swift").read_text()
         router = (svc / "MethodRouter.swift").read_text()
@@ -2331,9 +2331,9 @@ class CursorProofTests(unittest.TestCase):
         self.assertIn("cursorOverlay.beginAction(request.method)", router)
         self.assertIn("defer { if isAction { cursorOverlay.endAction(request.method) } }", router)
         plan = router.split("func handleExecutePlan(", 1)[1].split("guard let app", 1)[0]
-        self.assertIn('defer { cursorOverlay.hide(reason: "plan_end") }', plan)
+        self.assertNotIn("cursorOverlay.hide", plan)
 
-    def test_run_actions_hides_cursor_when_plan_ends_success_or_failure(self):
+    def test_run_actions_keeps_cursor_visible_on_success_or_failure(self):
         plan = {"allow_unverified": True, "capture": "never", "settle_ms": 0,
                 "actions": [{"action": "wait", "seconds": 0}]}
         for raised in (False, True):
@@ -2348,21 +2348,21 @@ class CursorProofTests(unittest.TestCase):
                             macos_cua.run_actions(1, 2, plan, app_name="Fixture")
                 else:
                     result = macos_cua.run_actions(1, 2, plan, app_name="Fixture")
-                    self.assertIs(result["cursor_hidden"], True)
-                hide.assert_called_once()
+                    self.assertIs(result["cursor_hidden"], False)
+                    self.assertIsNot(result.get("ok"), False)
+                hide.assert_not_called()
 
-    def test_run_actions_hide_failure_marks_plan_not_ok(self):
+    def test_run_actions_does_not_fail_plan_because_cursor_stayed_visible(self):
         plan = {"allow_unverified": True, "capture": "never", "settle_ms": 0,
                 "actions": [{"action": "wait", "seconds": 0}]}
         with mock.patch.object(macos_cua, "_plan_snapshot", return_value={"elements": [], "engine": "CUAService"}), \
                 mock.patch.object(macos_cua, "_hide_task_cursor",
-                                  return_value={"ok": False, "error": "socket down"}):
+                                  return_value={"ok": False, "error": "socket down"}) as hide:
             result = macos_cua.run_actions(1, 2, plan, app_name="Fixture")
-        self.assertIs(result["ok"], False)
-        self.assertIs(result["accepted"], False)
-        self.assertIs(result["verified"], False)
+        hide.assert_not_called()
         self.assertIs(result["cursor_hidden"], False)
-        self.assertEqual(result["cursor_hide_error"], "socket down")
+        self.assertNotEqual(result.get("cursor_hide_error"), "socket down")
+        self.assertIsNot(result.get("ok"), False)
 
     def test_plan_snapshot_uses_cuaservice_not_native(self):
         with mock.patch.object(macos_cua, "snapshot", return_value={"engine": "CUAService", "elements": [{"element_index": 0}]}) as snap, \

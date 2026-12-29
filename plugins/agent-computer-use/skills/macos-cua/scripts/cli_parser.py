@@ -389,7 +389,7 @@ def build_parser(*, cua_session: str, key_codes) -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--motion-style", dest="motion_style", choices=["comet_swoop", "linear"],
-        help="configure: cursor.motion.style (default comet_swoop: 0.12 s arc + short trail)",
+        help="configure: cursor.motion.style (default comet_swoop: distance-scaled 220-450 ms arc + short trail)",
     )
     p.add_argument(
         "--recording", dest="recording", choices=["true", "false"],

@@ -345,7 +345,7 @@ def _cleanup_driver_cursors(*, include_named: bool = False) -> dict:
 
 
 def _hide_task_cursor() -> dict:
-    """Task end: hide the CUAService agent cursor. Never masks the plan result."""
+    """Session closeout: hide the CUAService agent cursor. Never masks the plan result."""
     try:
         hidden = _cleanup_driver_cursors(include_named=True).get("hidden")
         return hidden if isinstance(hidden, dict) else {"ok": True}
