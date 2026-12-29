@@ -630,11 +630,9 @@ def _classify_coverage(stats: dict, source: str, now: datetime) -> CoverageHealt
     skipped = int(item.get("skipped") or 0)
     io_errors = int(item.get("io_errors") or 0)
     last_event_at = item.get("last_event_at")
-    age = None
-    if last_event_at:
-        at = authority.parse_instant(last_event_at)
-        if at is not None:
-            age = max(0, int((now - at).total_seconds()))
+    from health import evaluate_source
+    evaluated = evaluate_source(item, now=now)
+    age = evaluated.get("age_seconds")
     stale_after = int(item.get("stale_after_s") or 86400)
     if item.get("status") == "deferred" or item.get("deferred"):
         status = CoverageStatus.DEFERRED
@@ -644,11 +642,13 @@ def _classify_coverage(stats: dict, source: str, now: datetime) -> CoverageHealt
         status = CoverageStatus.IO_ERROR
     elif skipped:
         status = CoverageStatus.SKIPPED
+    elif evaluated.get("reason") == "future_timestamp":
+        status = CoverageStatus.UNKNOWN
     elif (item.get("read") is True and
           (item.get("on_demand") is True or item.get("status") == "healthy_idle") and
           (age is None or age > stale_after)):
         status = CoverageStatus.HEALTHY_IDLE
-    elif age is not None and age > stale_after:
+    elif evaluated.get("status") == "stale" or (age is not None and age > stale_after):
         status = CoverageStatus.STALE
     elif item.get("read") and not io_errors and not skipped:
         status = CoverageStatus.COLLECTED
@@ -987,9 +987,8 @@ def load_inventory(paths: SourcePaths, *, now: datetime | None = None) -> Invent
     # Collector findings
     findings_path = paths.findings_path
     if findings_path is None:
-        env = os.environ.get("DEVOBS_FINDINGS_JSON")
-        if env:
-            findings_path = Path(env)
+        from findings_path import resolve_findings_path
+        findings_path = resolve_findings_path()
     if findings_path and Path(findings_path).exists():
         findings_path = Path(findings_path)
         discovered_docs += 1

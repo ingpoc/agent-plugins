@@ -93,14 +93,14 @@ class PR96Tests(unittest.TestCase):
         self.assertLess(len(json.dumps(compact['coverage']).encode()), 300)
         self.assertNotIn('coverage_details', compact)
         self.assertNotIn('limits', compact)
-        self.assertNotIn('stale 6d', compact['coverage'])
+        self.assertIn('stale 6d', compact['coverage'])
         self.assertIn('missing', compact['coverage'])
-        self.assertNotIn('silent stale', compact['coverage'])
+        self.assertIn('silent unknown', compact['coverage'])
 
         detailed = api.issues('p', include_coverage=True)
         self.assertEqual(detailed['coverage_details']['p:codex']['status'], 'collected')
-        self.assertEqual(detailed['coverage_details']['p:ci']['status'], 'collected')
-        self.assertEqual(detailed['coverage_details']['p:silent']['status'], 'collected')
+        self.assertEqual(detailed['coverage_details']['p:ci']['status'], 'stale')
+        self.assertEqual(detailed['coverage_details']['p:silent']['status'], 'unknown')
         self.assertIn('coverage_gap_scope', detailed)
         self.assertNotIn('limits', detailed)  # static notes are not clipped limits
 
@@ -502,12 +502,13 @@ class PR96Tests(unittest.TestCase):
                                'samantha': {'owners': ['owner:samantha']}},
                                None, collected=out)
         coverage = api.issues('samantha', include_coverage=True)
-        self.assertRegex(coverage['coverage'], r'^legacy snapshot [67]d old \(6 sources\)$')
+        self.assertRegex(coverage['coverage'], r'^gaps: voice\.log stale [67]d; legacy snapshot [67]d old \(6 sources\)$')
         self.assertLess(len(coverage['coverage'].encode()), 300)
         self.assertEqual(set(coverage['coverage_details']),
                          {'samantha:voice.log', 'codex', 'cursor', 'grokbot', 'opencode', 'samantha', 't3'})
+        self.assertEqual(coverage['coverage_details']['samantha:voice.log']['status'], 'stale')
         agent_plugins_coverage = api.issues('agent-plugins')['coverage']
-        self.assertEqual(agent_plugins_coverage, 'ok 1/1 sources')
+        self.assertEqual(agent_plugins_coverage, 'gaps: origin-ci stale 7d')
         self.assertNotIn('legacy snapshot', agent_plugins_coverage)
 
     def test_fresh_collect_coverage_ignores_legacy_primary_snapshot(self):

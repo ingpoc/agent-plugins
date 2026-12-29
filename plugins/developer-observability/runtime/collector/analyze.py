@@ -21,6 +21,7 @@ import hashlib
 import json
 import math
 import re
+import shlex
 import time
 from datetime import datetime
 
@@ -520,15 +521,49 @@ def failures(ctx, events, roll):
     return out
 
 
+def _missing_source_fix(source, item):
+    """Exact restore-and-recollect command for a configured source that is not on disk."""
+    path = item.get('path') if isinstance(item.get('path'), str) and item.get('path') else None
+    kind = item.get('type') if isinstance(item.get('type'), str) and item.get('type') else None
+    project = source.split(':')[0]
+    if path and kind:
+        spec = f"{kind}:{path}:{project}"
+        return (f"Restore {path} (file not found), then run: "
+                f"bin/developer-observability collect --source {shlex.quote(spec)}")
+    if path:
+        return (f"Restore {path} (file not found), then run: "
+                f"bin/developer-observability collect")
+    return (f"Restore missing source {source}, then run: "
+            f"bin/developer-observability collect")
+
+
 def collector_failures(ctx, stats):
     """The collector's own parse/IO gaps are one `collector_failure` finding per unreadable source."""
     out = []
     for source, item in stats.items():
         skipped = item.get('skipped', 0) if isinstance(item.get('skipped', 0), int) else 0
         io_errors = item.get('io_errors', 0) if isinstance(item.get('io_errors', 0), int) else 0
-        if skipped <= 0 and io_errors <= 0:
+        missing = bool(item.get('missing'))
+        if skipped <= 0 and io_errors <= 0 and not missing:
             continue
         project = source.split(':')[0]
+        if missing:
+            path = item.get('path') if isinstance(item.get('path'), str) else None
+            reason = f"file not found: {path}" if path else "configured source file is missing"
+            fix = _missing_source_fix(source, item)
+            headline = f"{project}: missing source {source}: {reason}. {fix}"
+            synthetic = {'project': project, 'source': source, 'kind': 'collector',
+                         'step': 'missing', 'error': True, 'ts': None, 'duration_ms': None,
+                         'metric': None, 'message': reason, 'ref': source, 'session': None, 'condition': None,
+                         'mirror': False, 'test': False, 'version': None}
+            finding = _finding(ctx, 'failure', 'collector_failure', (project, source, 'collector'), [synthetic],
+                               headline, 1,
+                               {'collector': {'skipped': skipped, 'io_errors': io_errors, 'missing': True},
+                                'what_happened': f"Missing source {source}: {reason}.",
+                                'fix': fix})
+            finding['headline'] = scrub(headline, 400) or headline[:400]
+            out.append(finding)
+            continue
         synthetic = {'project': project, 'source': source, 'kind': 'collector',
                      'step': 'parse' if skipped else 'io', 'error': True, 'ts': None, 'duration_ms': None,
                      'metric': None, 'message': '', 'ref': source, 'session': None, 'condition': None,

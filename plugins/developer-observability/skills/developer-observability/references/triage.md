@@ -1,6 +1,9 @@
 # Triage
 
-1. Call `observability_diagnose` to discover projects, then call it with the
+1. Call `observability_health` (or GET `/api/health`) for service liveness, then
+   read `freshness.snapshot` and per-source `freshness.sources`. `ok` is not
+   freshness. Freshness is computed at read time from timestamps. A timestamp
+   more than 5 minutes in the future is `unknown` with reason `future_timestamp`. Call `observability_diagnose` to discover projects, then call it with the
    selected `project_id` for counts and ranked findings. Check snapshot
    freshness, source coverage and unassigned counts. Attribution may be
    provisional. If findings are absent or freshness or `sources.collector` is

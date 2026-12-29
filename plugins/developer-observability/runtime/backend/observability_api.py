@@ -19,6 +19,7 @@ from .contract import safe_session_ref
 from .finding_text import redact
 from . import recommendations
 from collector.scrub import scrub_detail
+from health import FRESH_MAX_AGE_S, clock_now, evaluate_freshness, evaluate_source
 
 
 NO_FINDINGS_HINT = (
@@ -28,7 +29,6 @@ NO_FINDINGS_HINT = (
     '`bin/developer-observability collect --project-dir <dir>`) to produce findings with the bundled '
     'portable collector.')
 # Daily collect keeps snapshots useful for a day; older than 24h is stale, never "no issues".
-FRESH_MAX_AGE_S = 86400
 STALE_NEXT_STEP = (
     'Snapshot is older than 24h (stale). Call observability_collect once, then re-query. '
     'Do not treat empty or low active counts as no issues while freshness is stale.')
@@ -274,11 +274,9 @@ class ObservabilityAPI:
 
     def _envelope(self, data, revision, project_id=None, include_coverage=False):
         stamp = data.get('generated_at')
-        try:
-            age = time.time() - datetime.fromisoformat(stamp.replace('Z', '+00:00')).timestamp()
-            freshness = 'fresh' if 0 <= age <= FRESH_MAX_AGE_S else 'stale'
-        except (ValueError, TypeError, AttributeError):
-            freshness = 'unknown'
+        now = clock_now()
+        snapshot = evaluate_freshness(stamp, now=now)
+        freshness = snapshot['status']
         raw_details = data.get('coverage_details', {})
         coverage_data = data.get('coverage') if isinstance(data.get('coverage'), dict) else {}
         try:
@@ -291,18 +289,10 @@ class ObservabilityAPI:
                 if not isinstance(source, str) or not isinstance(item, dict):
                     continue
                 last_event_at = self._safe_time(item.get('last_event_at'))
-                try:
-                    event_age = max(0, int(generated_epoch - datetime.fromisoformat(last_event_at.replace('Z', '+00:00')).timestamp()))
-                except (ValueError, TypeError, AttributeError):
-                    event_age = item.get('age_seconds') if type(item.get('age_seconds')) is int else None
-                stale_after = item.get('stale_after_s') if isinstance(item.get('stale_after_s'), (int, float)) else 86400
-                reported_status = item.get('status')
-                status = ('missing' if item.get('missing') or item.get('status') == 'missing' else
-                          reported_status if reported_status in ('io_error', 'skipped', 'deferred') else
-                          'healthy_idle' if reported_status == 'healthy_idle' and item.get('read_in_collect') is True else
-                          'collected' if item.get('read_in_collect') is True else
-                          'stale' if event_age is not None and event_age > stale_after else
-                          'collected' if coverage_data.get(source) == 'collected' else 'stale')
+                stale_after = item.get('stale_after_s') if isinstance(item.get('stale_after_s'), (int, float)) else FRESH_MAX_AGE_S
+                evaluated = evaluate_source({**item, 'stale_after_s': stale_after}, now=now)
+                status = evaluated['status']
+                event_age = evaluated['age_seconds']
                 coverage_details[redact(source, 40)] = {
                     'status': status,
                     'collector_heartbeat_at': self._safe_time(item.get('collector_heartbeat_at')) or 'unknown',
@@ -312,6 +302,7 @@ class ObservabilityAPI:
                     and not isinstance(item.get('dropped_rows'), bool) and item.get('dropped_rows') >= 0 else 'unknown',
                     'read_in_collect': item.get('read_in_collect') is True,
                     'age_seconds': event_age, 'stale_after_s': stale_after,
+                    **({'reason': evaluated['reason']} if evaluated.get('reason') else {}),
                 }
         legacy = {key for key, item in coverage_details.items()
                   if ':' not in key and not item.get('read_in_collect') and item.get('status') != 'missing'}
@@ -338,7 +329,7 @@ class ObservabilityAPI:
                 age = item.get('age_seconds')
                 gap_items.append({'source': redact(source, 60),
                                   'status': redact(str(item.get('status', 'unknown')), 20),
-                                  'age_seconds': age if isinstance(age, int) and not isinstance(age, bool) and age >= 0 else None})
+                                  'age_seconds': age if isinstance(age, int) and not isinstance(age, bool) else None})
                 short = source.rsplit(':', 1)[-1]
                 if item.get('status') == 'stale':
                     if isinstance(age, int) and not isinstance(age, bool) and age >= 0:
@@ -385,9 +376,12 @@ class ObservabilityAPI:
         if len(coverage.encode('utf-8')) > 240:
             coverage = coverage.encode('utf-8')[:237].decode('utf-8', 'ignore') + '...'
         envelope = {'schema_version': 1, 'project_id': project_id, 'snapshot_id': revision,
-                    'generated_at': stamp, 'served_at': time.time(), 'freshness': freshness,
+                    'generated_at': stamp, 'served_at': now, 'freshness': freshness,
                     'coverage': coverage[:280],
                     **({'version_scope': data['version_scope']} if 'version_scope' in data else {})}
+        if snapshot.get('reason'):
+            envelope['freshness_reason'] = snapshot['reason']
+            envelope['age_seconds'] = snapshot['age_seconds']
         if freshness == 'stale':
             envelope['next_step'] = STALE_NEXT_STEP
         if include_coverage:
@@ -432,7 +426,7 @@ class ObservabilityAPI:
         return {'what_happened': redact(finding.get('what_happened'), 240),
                 'first_error_line': redact(evidence.get('first_error_line'), 240),
                 'tool': redact(evidence.get('tool'), 80), 'error_type': redact(evidence.get('error_type'), 80),
-                'suggested_investigation': redact(finding.get('fix'), 240)}
+                'suggested_investigation': redact(finding.get('fix'), 400)}
 
     def _attribution_reason(self, finding):
         owner = finding.get('owner_ref')
@@ -1615,7 +1609,7 @@ class ObservabilityAPI:
                 'owner': {key: summary[key] for key in
                           ('owner_ref', 'owner_revision', 'owner_locator', 'workflow_id', 'step_id')},
                 'observed': redact(finding.get('what_happened'), 240),
-                'suggested_investigation': redact(finding.get('fix'), 240),
+                'suggested_investigation': redact(finding.get('fix'), 400),
                 'recommendation_kind': 'rule_based_lead_not_proven_cause',
                 'evidence': {'excerpts': excerpts, 'event_refs': [hashlib.sha256(str(x).encode()).hexdigest()[:24] for x in page],
                              'total_refs': len(events), 'excerpt_limit': 120,

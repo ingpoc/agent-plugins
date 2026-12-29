@@ -27,7 +27,7 @@ class AppsExtension(Extension):
         return {'mimeTypes': ['text/html;profile=mcp-app']}
 
 
-server = MCPServer('developer-observability', extensions=[AppsExtension()], version='0.1.70', instructions=(
+server = MCPServer('developer-observability', extensions=[AppsExtension()], version='0.1.71', instructions=(
     'Prefer compact, high-signal reads: diagnose for triage, tasks → one task → one needed step, '
     'and PR issues → one selected issue or evidence facet. '
     'Expand only for a named gap; do not relay full payloads or raw logs. '
@@ -51,8 +51,8 @@ def load_config():
 
 
 def collected_dir(config):
-    settings = config.get('collector') if isinstance(config.get('collector'), dict) else {}
-    return Path(settings.get('out') or '~/.local/share/developer-observability/collected').expanduser()
+    from findings_path import resolve_collected_dir
+    return resolve_collected_dir(config)
 
 
 def backend():
@@ -64,7 +64,9 @@ def backend():
     projects = config.get('projects') or {}
     if not isinstance(projects, dict):
         raise ValueError('backend_unavailable: config projects must be an object')
-    return ObservabilityAPI(runtime, projects, decider, bool(config.get('discover_projects', True)), collected_dir(config))
+    from findings_path import resolve_findings_path
+    return ObservabilityAPI(runtime, projects, decider, bool(config.get('discover_projects', True)),
+                            resolve_findings_path(config).parent)
 
 
 def harness_name() -> str:
@@ -100,6 +102,26 @@ def invoke(method, *args, **kwargs):
         payload = {'error': message, 'next_step': NEXT_STEPS.get(
             code, 'Check configured backend and snapshot/Decider health; refresh projects before retrying. No fallback decision was made.')}
         return CallToolResult(isError=True, content=[TextContent(type='text', text=json.dumps(payload))], structuredContent=payload)
+
+
+@server.tool(annotations=READ)
+@track
+def observability_health() -> CallToolResult:
+    """Report MCP server liveness separately from snapshot and per-source freshness. ok is not data freshness."""
+    from health import health_payload
+
+    plugin_version = 'unknown'
+    try:
+        plugin_version = json.loads((ROOT / 'plugin.json').read_text()).get('version', 'unknown')
+    except Exception:
+        pass
+    result = health_payload(
+        service='developer-observability-mcp',
+        plugin_version=plugin_version,
+        liveness_extra={'mcp': 'up'},
+    )
+    return CallToolResult(content=[TextContent(type='text', text=json.dumps(result, separators=(',', ':')))],
+                          structuredContent=result)
 
 
 @server.tool(annotations=READ)
