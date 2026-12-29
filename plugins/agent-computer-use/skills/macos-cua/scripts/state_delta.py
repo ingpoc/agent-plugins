@@ -31,10 +31,9 @@ def _parse(text: str) -> tuple[str | None, list[tuple[str, str]]] | None:
                 return None
             records.append(line)
         elif records and ' value="' in records[-1]:
-            # Unescaped AX text can imitate a complete node after a quote.
-            # If both sides of that boundary have values, do not guess IDs.
-            if len(records) > 1 and ' value="' in records[-2]:
-                return None
+            # Non-node lines continue the current value, including values that
+            # contain quotes and therefore look closed on an intermediate line.
+            # Node-shaped continuations stay fail-closed above.
             records[-1] += "\n" + line
         else:
             return None
@@ -89,6 +88,13 @@ def _text_change(old: str, current: tuple[str, str]) -> str | None:
             f"character ranges (0-based, end-exclusive) old[{start}:{old_end}] -> new[{start}:{new_end}]; "
             f"length {len(old_value)} -> {len(new_value)}; "
             f"current excerpt[{excerpt_start}:{excerpt_end}]={excerpt} (excerpt, not full value)")
+
+
+def compact_ax_text(text: str, *, geometry: bool = False) -> str:
+    """Drop trailing AX frames unless the caller asked for coordinates."""
+    if geometry or not text:
+        return text
+    return "\n".join(_GEOMETRY.sub("", line) for line in text.splitlines())
 
 
 def action_state_text(before: str, after: str) -> str:

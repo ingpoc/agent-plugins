@@ -60,8 +60,47 @@ def _backend() -> CUABackend:
 
 def _remember_client(params: dict[str, Any]) -> None:
     info = params.get("clientInfo")
+    if not isinstance(info, dict):
+        meta = params.get("_meta")
+        if isinstance(meta, dict):
+            info = meta.get("io.modelcontextprotocol/clientInfo") or meta.get("clientInfo")
     name = info.get("name") if isinstance(info, dict) else None
-    _CLIENT["name"] = name.strip()[:48] if isinstance(name, str) else ""
+    if isinstance(name, str) and name.strip():
+        _CLIENT["name"] = name.strip()[:48]
+
+
+def _client_name() -> str:
+    return (_CLIENT.get("name") or "").strip().lower()
+
+
+def _text_channel_mode() -> str:
+    """How this client forwards tools/call results to the model.
+
+    Codex and Grok duplicate content+structuredContent. Claude prefers
+    structuredContent. Cursor (and unknown clients) read content text.
+    """
+    name = _client_name()
+    if not name or "cursor" in name:
+        return "full"
+    if any(token in name for token in (
+        "codex", "openai", "grok", "connectors-manager", "claude",
+    )):
+        return "summary"
+    return "full"
+
+
+def _summary_text(payload: Any) -> str:
+    if not isinstance(payload, dict):
+        return json.dumps(payload, default=str, separators=(",", ":"))
+    parts = [f"ok={str(bool(payload.get('ok'))).lower()}"]
+    if "verified" in payload:
+        parts.append(f"verified={str(bool(payload.get('verified'))).lower()}")
+    if payload.get("error_type"):
+        parts.append(f"error_type={payload['error_type']}")
+    if payload.get("error_code"):
+        parts.append(f"error_code={payload['error_code']}")
+    parts.append("full result in structuredContent")
+    return "; ".join(parts)
 
 
 def _agent_name() -> str:
@@ -187,11 +226,7 @@ def tool_schemas() -> list[dict[str, Any]]:
         "element": {"type": "integer", "minimum": 0},
         "action": {"type": "string"},
         "text": {"type": "string"},
-        "allow_newline": {
-            "type": "boolean",
-            "default": False,
-            "description": "Allow typed newlines, which may submit or send. Otherwise use action=set_value for multiline content.",
-        },
+        "allow_newline": {"type": "boolean", "default": False},
         "key": {"type": "string"},
         "path": {"type": "string"},
         "url": {"type": "string"},
@@ -214,20 +249,13 @@ def tool_schemas() -> list[dict[str, Any]]:
         "text": {"type": "string", "minLength": 1},
         "not_text": {"type": "string", "minLength": 1},
         "path": {"type": "string", "minLength": 1},
-        "visual_change": {
-            "type": "boolean",
-            "enum": [True],
-            "description": "Opt-in: verify by before/after image diff of the target window. Fails no_visual_change when unchanged.",
-        },
-        "region": {
-            **_schema({
-                "x": {"type": "number", "minimum": 0},
-                "y": {"type": "number", "minimum": 0},
-                "w": {"type": "number", "exclusiveMinimum": 0},
-                "h": {"type": "number", "exclusiveMinimum": 0},
-            }, ["x", "y", "w", "h"]),
-            "description": "With visual_change: sub-rectangle of the window, in window points.",
-        },
+        "visual_change": {"type": "boolean", "enum": [True]},
+        "region": _schema({
+            "x": {"type": "number", "minimum": 0},
+            "y": {"type": "number", "minimum": 0},
+            "w": {"type": "number", "exclusiveMinimum": 0},
+            "h": {"type": "number", "exclusiveMinimum": 0},
+        }, ["x", "y", "w", "h"]),
         "value": {
             "type": "object",
             "additionalProperties": False,
@@ -250,35 +278,21 @@ def tool_schemas() -> list[dict[str, Any]]:
                 "items": {"oneOf": [{"type": "string", "minLength": 1}, predicate]},
             },
         ],
-        "description": "Required postcondition: settled AX text change and/or exact native path result. visual_change:true checks before/after pixels instead (for canvas/image changes AX cannot see).",
     }
     result_schema = _schema({
         "ok": {"type": "boolean"},
         "verified": {"type": "boolean"},
         "dispatched": {"type": "boolean"},
-        "app_running": {"type": "boolean"},
-        "completion": {"type": "string", "enum": ["verified", "unverified"]},
         "text": {"type": "string"},
-        "method": {"type": ["string", "null"]},
-        "screenshot_before": {"type": ["object", "null"]},
-        "screenshot_after": {"type": ["object", "null"]},
-        "screenshot": {"type": ["object", "null"]},
-        "results": {"type": "array", "items": {"type": "object"}},
-        "expect": expect_schema,
-        "error": {"type": ["string", "null"]},
-        "error_type": {"type": ["string", "null"]},
+        "error_type": {"type": "string"},
         "error_code": {"type": "string"},
-        "accepted": {"type": "boolean"},
-        "full_text_omitted": {"type": "boolean"},
-        "failure": _schema({
-            "completed_steps": {"type": "integer"},
-            "failed_step": {"type": ["integer", "null"]},
-        }),
+        "failure": {"type": "object"},
+        "results": {"type": "array", "items": {"type": "object"}},
     }, ["ok"])
     return [
         {
             "name": "state",
-            "description": "One compact AX state for discovery or after an act miss. Prefer act deltas; at most one query/diff after a miss.",
+            "description": "Compact AX tree for discovery or after an act miss. Default omits coordinates; set geometry true for pixel work.",
             "inputSchema": _schema(
                 {
                     "app": {"type": "string"},
@@ -290,10 +304,8 @@ def tool_schemas() -> list[dict[str, Any]]:
                         "maximum": 200,
                         "default": DEFAULT_MAX,
                     },
-                    "screenshot": {
-                        "type": "boolean",
-                        "description": "Attach a window JPEG only for a visual claim. Default false.",
-                    },
+                    "screenshot": {"type": "boolean"},
+                    "geometry": {"type": "boolean", "default": False},
                 },
                 ["app"],
             ),
@@ -301,16 +313,13 @@ def tool_schemas() -> list[dict[str, Any]]:
                 "ok": {"type": "boolean"},
                 "app": {"type": "string"},
                 "text": {"type": "string"},
-                "elementCount": {"type": ["integer", "null"]},
-                "screenshot": {"type": ["object", "null"]},
-                "pid": {"type": ["integer", "null"]},
-                "error": {"type": "string"},
+                "elementCount": {"type": "integer"},
             }, ["ok"]),
             "annotations": {"readOnlyHint": True, "idempotentHint": True},
         },
         {
             "name": "act",
-            "description": "Drive one Mac app in one native plan. Exact paths use op=open with path, not Finder search; op=open with only app launches it or shows a windowless running app. Verified success returns a compact AX delta (~hundreds of chars; long text as range+excerpt); omitted IDs are stale — use labels or one state. Failures return error_type + nearby context (not a full AX dump). ok/verified only when expect matches. Screenshots attach only when pixels are the evidence (empty AX, Stage Manager thumb, or screenshot:true).",
+            "description": "One native plan for one Mac app. Put every known same-app step in steps (max 50). Exact paths: op=open with path. Success returns a compact AX delta; failures return error_type and failure. ok/verified only when expect matches.",
             "inputSchema": _schema(
                 {
                     "app": {"type": "string"},
@@ -322,19 +331,10 @@ def tool_schemas() -> list[dict[str, Any]]:
                         "items": _schema(step_properties),
                     },
                     "expect": expect_schema,
-                    "allow_unverified": {
-                        "type": "boolean",
-                        "description": "Dispatch only when no AX postcondition is representable; never report completion.",
-                    },
-                    "screenshot": {
-                        "type": "boolean",
-                        "description": "Force a window JPEG when the claim is visual. Default off.",
-                    },
-                    "resume_from": {
-                        "type": "integer",
-                        "minimum": 0,
-                        "description": "After a user_takeover pause, re-send the same steps with resume_from = stopped_step.",
-                    },
+                    "allow_unverified": {"type": "boolean"},
+                    "screenshot": {"type": "boolean"},
+                    "geometry": {"type": "boolean", "default": False},
+                    "resume_from": {"type": "integer", "minimum": 0},
                 },
                 ["app"],
             ),
@@ -342,12 +342,12 @@ def tool_schemas() -> list[dict[str, Any]]:
         },
         {
             "name": "voice_control",
-            "description": "Start, stop, or check Samantha through the same supervisor as the menu-bar switch. Returns running state and local gateway port; start and stop only when authorized.",
+            "description": "Start, stop, or check Samantha. Start and stop only when authorized.",
             "inputSchema": _schema({"operation": {"type": "string", "enum": ["status", "start", "stop"]}}, ["operation"]),
         },
         {
             "name": "sessions",
-            "description": "Read-only: local agent sessions the island hides (Codex threads with title, state, model, effort, cwd, repo, branch, tokens, context %, pid/host, deep_link; idle threads; probe runs flagged probe:true; harness processes). No emails or account ids.",
+            "description": "Read-only local agent sessions. No emails or account ids.",
             "inputSchema": _schema({"include_idle": {"type": "boolean", "default": True},
                                     "include_probes": {"type": "boolean", "default": True},
                                     "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 50}}),
@@ -410,6 +410,7 @@ def _state_payload(arguments: dict[str, Any]) -> dict[str, Any]:
         diff=arguments.get("diff", False),
         max_elements=arguments.get("max", DEFAULT_MAX),
         screenshot=arguments.get("screenshot", False),
+        **({"geometry": True} if arguments.get("geometry") is True else {}),
     )
 
 
@@ -494,7 +495,8 @@ def call_tool(name: str, arguments: dict[str, Any] | None, *, modern: bool) -> d
     failed = isinstance(payload, dict) and (
         payload.get("ok") is False or payload.get("error")
     )
-    text = json.dumps(payload, default=str, separators=(",", ":"))
+    full = json.dumps(payload, default=str, separators=(",", ":"))
+    text = _summary_text(payload) if _text_channel_mode() == "summary" else full
     result: dict[str, Any] = {
         "content": [{"type": "text", "text": text}],
         "isError": bool(failed),
@@ -538,8 +540,8 @@ def handle_rpc(message: dict[str, Any]) -> dict[str, Any] | None:
     if rpc_id is None:
         return None
     modern = META_VERSION in _params_meta(params)
+    _remember_client(params)
     if method == "initialize":
-        _remember_client(params)
         return _rpc_result(rpc_id, initialize_result(params))
     if modern:
         guard = _modern_guard(params, rpc_id)

@@ -120,10 +120,10 @@ Confirm on **this machine’s** `dump-docs` first.
 Native-action loop: **`state`**, **`act`**. Full catalog additionally exposes `voice_control` and read-only `sessions`. Do not re-add `start_session` /
 `verify` / `end_session` to `tools/list`.
 
-- `state`: compact AX (optional `query`/`diff`/`max`). Prefer act deltas over re-state.
-- `act`: label/index/plan + `expect`. Returns compact AX **delta** on verified success;
+- `state`: compact AX (optional `query`/`diff`/`max`/`geometry`). Default text omits `{x,y w×h}`; `geometry:true` restores frames for pixel work. Prefer act deltas over re-state.
+- `act`: label/index/plan + `expect`. Put every known same-app step in one call (max 50). Returns compact AX **delta** on verified success;
   failures use `error_type` taxonomy (see `observe-feedback.md`). Glide then AX.
-- Modern `tools/call` returns `content[].text` **and** `structuredContent` (same payload).
+- `tools/call` always returns `structuredContent`. `content[].text` is the full JSON for Cursor and unknown clients (they read text only). Codex, Grok CLI, Grok Bot, and Claude Code get a short summary (`ok`/`verified`/`error_type`) that points at `structuredContent`, because those clients either duplicate both channels or prefer structured output.
 - The raw `bin/cua-driver-mcp` wrapper is retired (0.2.51); `bin/agent-computer-use-mcp` is the only MCP entry.
 
 ## Cursor host

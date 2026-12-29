@@ -187,10 +187,11 @@ class FailFeedbackTests(unittest.TestCase):
         self.assertNotIn("reason", out["failure"])
         # The settled observation is summarized without returning the full AX tree.
         self.assertTrue(out["full_text_omitted"])
-        self.assertIn("settled observation:", out["text"])
+        self.assertEqual(out["text"], "reason: expect_unverified\nhint: " + ff._REASON_HINTS[ff.EXPECT_UNVERIFIED])
         self.assertNotIn('AXStaticText value="draft"', out["text"])
         self.assertIn("reason: expect_unverified", out["text"])
-        self.assertIn("Save", out["text"])
+        self.assertEqual(out["failure"]["expected_target"]["label"], "Save")
+        self.assertTrue(out["failure"]["observation"]["candidates"] or out["failure"].get("expectation_check"))
 
     def test_expect_unverified_logs_short_expected_and_readback_for_plan(self):
         out = ff.apply_failure_feedback(

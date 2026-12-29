@@ -23,6 +23,7 @@ Resume with the original steps and the zero-based `resume_from` returned on take
 ## Observe
 
 `state` (MCP or CLI) with compact + no screenshot is the default observe.
+MCP `state` omits AX frames unless `geometry:true`.
 `--compact` returns indexed AX `text`, `snapshot_id`, and may omit the
 duplicate structured element array. Omit compact only when element
 tokens/fields are needed. `--no-screenshot` / MCP `screenshot: false`

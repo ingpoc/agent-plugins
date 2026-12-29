@@ -5,7 +5,7 @@ How `act` / `state` speak to the model. **One path:** reuse act deltas; call
 
 ## Success
 
-Verified effectful `act` returns a **compact AX delta**; its size follows the response serializer in `scripts/compact_mcp.py`:
+Verified effectful `act` returns a **compact AX delta**; its size follows the response serializer in `scripts/compact_mcp.py` and `slim_mcp_payload`:
 
 - Header: `Changes during action…` / `No changes during action…`
 - Current IDs only on changed lines; omitted IDs are **stale** — resolve by
@@ -16,8 +16,8 @@ Verified effectful `act` returns a **compact AX delta**; its size follows the re
 
 ## Failure taxonomy
 
-Failed / incomplete acts set `error_type` (+ `failure{reason,tried,nearby,hint}`)
-and a short `text` body.
+Failed / incomplete acts set `error_type` and `failure` (target, candidates, observation).
+`text` is `reason` plus `hint` only.
 
 | `error_type` | Meaning |
 | --- | --- |
