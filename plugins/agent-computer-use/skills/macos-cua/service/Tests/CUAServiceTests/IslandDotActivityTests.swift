@@ -134,7 +134,19 @@ final class IslandDotActivityTests: XCTestCase {
             XCTAssertEqual(stats.eyes, 2, "\(scheme): expected two eyes, got \(stats.eyes)")
             XCTAssertGreaterThan(stats.fillRatio, 0.55, "\(scheme): cloud body should fill the badge, not a thin ring")
             XCTAssertLessThan(stats.radiusCV, 0.12, "\(scheme): outline should stay almost round")
+            XCTAssertGreaterThanOrEqual(stats.minRadius / max(stats.maxRadius, 0.001), 0.85,
+                                        "\(scheme): notches must stay shallow, min/max radius \(stats.minRadius)/\(stats.maxRadius)")
+            XCTAssertGreaterThan(stats.minEyePixels, 12, "\(scheme): eyes must read as ovals, not specks (\(stats.minEyePixels) px)")
         }
+        // Island badge size: two eyes must still be distinct holes, not specks.
+        let badge = ImageRenderer(content: DotMark(size: 16, ink: .white).padding(4).background(Color.black))
+        badge.scale = 2
+        let badgeImage = try XCTUnwrap(badge.cgImage, "badge DotMark")
+        let badgeStats = try Self.dotMarkStats(badgeImage)
+        XCTAssertEqual(badgeStats.eyes, 2, "badge: expected two distinct eyes, got \(badgeStats.eyes)")
+        XCTAssertGreaterThanOrEqual(badgeStats.minEyePixels, 4, "badge: eyes collapsed to specks (\(badgeStats.minEyePixels) px)")
+        XCTAssertGreaterThanOrEqual(badgeStats.minRadius / max(badgeStats.maxRadius, 0.001), 0.85,
+                                    "badge: notches must stay shallow")
     }
 
     /// Offscreen island card with a Dot row, light and dark. Skipped unless CUA_ISLAND_RENDER_DIR is set.
@@ -174,6 +186,9 @@ final class IslandDotActivityTests: XCTestCase {
         var eyes: Int
         var fillRatio: Double
         var radiusCV: Double
+        var minRadius: Double
+        var maxRadius: Double
+        var minEyePixels: Int
     }
 
     /// Pixel stats from a rendered DotMark: lobe peaks on the outer ink edge, enclosed eye holes, fill.
@@ -199,7 +214,7 @@ final class IslandDotActivityTests: XCTestCase {
         }
         guard inkCount > 20, maxX > minX, maxY > minY else {
             XCTFail("DotMark render had no ink")
-            return DotMarkStats(lobes: 0, eyes: 0, fillRatio: 0, radiusCV: 1)
+            return DotMarkStats(lobes: 0, eyes: 0, fillRatio: 0, radiusCV: 1, minRadius: 0, maxRadius: 1, minEyePixels: 0)
         }
         let cx = Double(minX + maxX) / 2
         let cy = Double(minY + maxY) / 2
@@ -231,6 +246,8 @@ final class IslandDotActivityTests: XCTestCase {
             for k in -4...4 { s += radii[(i + k + angles) % angles] }
             smooth[i] = s / 9
         }
+        let minRadius = radii.min() ?? 0
+        let maxRadius = radii.max() ?? 1
         var lobes = 0
         for i in 0..<angles {
             let prev = smooth[(i - 1 + angles) % angles]
@@ -243,6 +260,7 @@ final class IslandDotActivityTests: XCTestCase {
         // Eyes: background-coloured holes fully enclosed by ink, above the vertical midpoint.
         var seen = [Bool](repeating: false, count: w * h)
         var eyes = 0
+        var minEyePixels = Int.max
         let midY = Int(cy.rounded())
         for y in minY...maxY {
             for x in minX...maxX {
@@ -266,12 +284,15 @@ final class IslandDotActivityTests: XCTestCase {
                     }
                 }
                 let holeCY = Double(sumY) / Double(max(count, 1))
-                if !touchesBorder && count >= 8 && count < inkCount / 8 && holeCY < Double(midY) + 4 {
+                if !touchesBorder && count >= 4 && count < inkCount / 8 && holeCY < Double(midY) + 4 {
                     eyes += 1
+                    minEyePixels = min(minEyePixels, count)
                 }
             }
         }
 
-        return DotMarkStats(lobes: lobes, eyes: eyes, fillRatio: fillRatio, radiusCV: radiusCV)
+        return DotMarkStats(lobes: lobes, eyes: eyes, fillRatio: fillRatio, radiusCV: radiusCV,
+                            minRadius: minRadius, maxRadius: maxRadius,
+                            minEyePixels: eyes == 0 ? 0 : minEyePixels)
     }
 }

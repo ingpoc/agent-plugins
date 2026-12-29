@@ -1,6 +1,6 @@
 ## 0.2.172
 
-- Island Dot badge draws Dot's 8-lobe cloud with two eyes, replacing the ring-and-dot placeholder.
+- Island Dot badge draws Dot's puffy 8-lobe cloud with two oval eyes, replacing the ring-and-dot placeholder.
 
 ## 0.2.171
 

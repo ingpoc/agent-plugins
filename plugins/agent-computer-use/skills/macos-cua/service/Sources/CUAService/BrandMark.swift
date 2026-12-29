@@ -77,36 +77,54 @@ struct DotMark: View {
 }
 
 /// Puffy 8-lobe cloud plus two vertical oval eyes, punched with even-odd fill so the eyes stay readable.
+/// Outline is the union of a central disc and 8 lobe circles, so each scallop stays a fat semicircle.
 struct DotCloudShape: Shape {
     static let lobeCount = 8
 
     func path(in rect: CGRect) -> Path {
         let cx = rect.midX
         let cy = rect.midY
-        let maxR = min(rect.width, rect.height) / 2
-        let outer = maxR * 0.96
-        let inner = maxR * 0.74
-        let samples = 192
+        let R = min(rect.width, rect.height) / 2
+        // Tuned so neighbouring lobes meet in a shallow notch (~7% of R) with no pointed tips.
+        let disc = R * 0.62
+        let lobeR = R * 0.48
+        let lobeD = R * 0.50
+        let samples = 256
         var p = Path()
         for i in 0...samples {
             let t = CGFloat(i) / CGFloat(samples) * 2 * .pi - .pi / 2
-            let wave = cos(CGFloat(Self.lobeCount) * t)
-            let u = (wave + 1) / 2
-            let rounded = pow(u, 0.68)
-            var r = inner + (outer - inner) * rounded
-            r *= 1 + 0.028 * sin(3 * t + 0.35)
+            let r = Self.unionRadius(angle: t, disc: disc, lobeR: lobeR, lobeD: lobeD)
             let pt = CGPoint(x: cx + r * cos(t), y: cy + r * sin(t))
             if i == 0 { p.move(to: pt) } else { p.addLine(to: pt) }
         }
         p.closeSubpath()
 
-        let eyeW = rect.width * 0.085
-        let eyeH = rect.height * 0.155
-        let eyeY = cy - rect.height * 0.055
-        let gap = rect.width * 0.055
-        p.addEllipse(in: CGRect(x: cx - gap - eyeW, y: eyeY - eyeH / 2, width: eyeW, height: eyeH))
-        p.addEllipse(in: CGRect(x: cx + gap, y: eyeY - eyeH / 2, width: eyeW, height: eyeH))
+        // Eyes: 0.14R × 0.30R, gap 0.16R, centres 0.08R above the blob centre.
+        // Floor + 2x pixel snap so the 16 pt Island badge still shows two distinct ovals.
+        func snap(_ v: CGFloat) -> CGFloat { (v * 2).rounded() / 2 }
+        let eyeW = max(R * 0.14, 1.75)
+        let eyeH = max(R * 0.30, 3.25)
+        let gap = max(R * 0.16, 1.25)
+        let eyeCY = snap(cy - R * 0.08)
+        let leftCX = snap(cx - (gap + eyeW) / 2)
+        let rightCX = snap(cx + (gap + eyeW) / 2)
+        p.addEllipse(in: CGRect(x: snap(leftCX - eyeW / 2), y: snap(eyeCY - eyeH / 2), width: snap(eyeW), height: snap(eyeH)))
+        p.addEllipse(in: CGRect(x: snap(rightCX - eyeW / 2), y: snap(eyeCY - eyeH / 2), width: snap(eyeW), height: snap(eyeH)))
         return p
+    }
+
+    /// Farthest hit of a centre ray against the disc ∪ lobe circles.
+    static func unionRadius(angle t: CGFloat, disc: CGFloat, lobeR: CGFloat, lobeD: CGFloat) -> CGFloat {
+        var best = disc
+        for i in 0..<lobeCount {
+            let a = CGFloat(i) / CGFloat(lobeCount) * 2 * .pi - .pi / 2
+            let cu = lobeD * cos(t - a)
+            let discTerm = cu * cu - (lobeD * lobeD - lobeR * lobeR)
+            if discTerm >= 0 {
+                best = max(best, cu + sqrt(discTerm))
+            }
+        }
+        return best
     }
 }
 
