@@ -50,6 +50,41 @@ def _ok(*_a, **_k):
     return subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
 
 
+
+class SequentialFakeBackend(compact_mcp.CUABackend):
+    def __init__(self):
+        self.plans = []
+        self.events = []
+
+    def _rpc(self, fn, *, retry=True):
+        return fn(self._cua())
+
+    def _cua(self):
+        backend = self
+
+        class Client:
+            def get_app_state(self, app, **_kw):
+                return {"app": app, "text": WINDOW + '\n  [2] AXStaticText value="done"', "elementCount": 2,
+                        "pid": 42, "window_id": 7}
+
+            def execute_plan(self, app, steps, **_kw):
+                backend.plans.append(steps)
+                return {"before": {"text": WINDOW}, "after": {"text": WINDOW}, "results": []}
+
+            def call(self, method, params=None, **_kw):
+                return {"ok": True, "user_takeover": False}
+
+            def press_key(self, app, key, window_id=None):
+                backend.events.append(("press_key", {"key": key, "window_id": window_id}))
+                return {"ok": True, "method": "press_key", "dispatched": True}
+
+            def type_text(self, app, text, after_new_document=False, window_id=None):
+                backend.events.append(("type_text", {"text": text, "after_new_document": after_new_document}))
+                return {"ok": True, "method": "type_text", "dispatched": True}
+
+        return Client()
+
+
 class OpenAppTests(unittest.TestCase):
     def test_step_detection(self):
         self.assertTrue(compact_backend.is_app_open_step({"op": "open"}))
@@ -98,15 +133,16 @@ class NewDocumentSplitTests(unittest.TestCase):
         self.assertIsNone(compact_backend.new_document_split({"steps": steps[1:]}))
         self.assertIsNone(compact_backend.new_document_split({"op": "key", "key": "cmd+n"}))
 
-    def test_type_after_cmd_n_runs_as_a_second_plan_with_the_new_document_guard(self):
-        backend = FakeBackend([(WINDOW, 2)])
+    def test_type_after_cmd_n_runs_as_one_sequential_plan_with_the_new_document_guard(self):
+        backend = SequentialFakeBackend()
         with patch.object(compact_backend, "NEW_DOCUMENT_SETTLE_S", 0):
             out = backend.act("TextEdit", {
                 "steps": [{"op": "key", "key": "cmd+n"}, {"op": "type_text", "text": "Samantha test"}],
                 "expect": "done",
             })
-        self.assertEqual(len(backend.plans), 2, out)  # cmd+n plan, then the typing plan
-        self.assertTrue(backend.plans[1][0]["params"]["after_new_document"])
+        self.assertEqual(backend.plans, [], out)  # never a native execute_plan (pinned to the old window)
+        self.assertEqual([e[0] for e in backend.events], ["press_key", "type_text"], out)
+        self.assertTrue(backend.events[1][1]["after_new_document"], backend.events)
 
 
 if __name__ == "__main__":

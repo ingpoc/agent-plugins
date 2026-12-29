@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 import os
 import socket
 import subprocess
@@ -80,37 +79,10 @@ def _cli_facade() -> Any:
 NO_WINDOW_HINT = "App has no open window: cua_act op=open with just app shows it (no path), then act."
 
 
-def _shift_plan_offsets(payload: Any, offset: int) -> Any:
-    """Map step positions reported for a split plan's tail back to the caller's steps."""
-    if not isinstance(payload, dict) or offset <= 0:
-        return payload
-    out = dict(payload)
-    moved: dict[int, int] = {}
-    for key in ("resume_from", "completed_steps", "stopped_step", "failed_step"):
-        value = out.get(key)
-        if isinstance(value, int) and not isinstance(value, bool):
-            moved[value] = value + offset
-            out[key] = value + offset
-    failure = out.get("failure")
-    if isinstance(failure, dict):
-        failure = dict(failure)
-        for key in ("failed_step",):
-            value = failure.get(key)
-            if isinstance(value, int) and not isinstance(value, bool):
-                failure[key] = value + offset
-        value = failure.get("completed_steps")
-        if isinstance(value, int) and not isinstance(value, bool):
-            failure["completed_steps"] = value + offset
-        out["failure"] = failure
-    # Step numbers quoted in the takeover message/hint follow the same numbering.
-    for key in ("error", "hint"):
-        text = out.get(key)
-        if isinstance(text, str) and out.get("error_type") == "user_takeover":
-            for before, after in moved.items():
-                text = re.sub(rf"\bstep {before}\b", f"step {after}", text)
-                text = re.sub(rf"\bresume_from={before}\b", f"resume_from={after}", text)
-            out[key] = text
-    return out
+def _is_new_document_key(step: dict[str, Any]) -> bool:
+    return str(step.get("key") or "").lower().replace(" ", "") in {
+        "cmd+n", "command+n", "cmd+t", "command+t",
+    }
 
 
 class CUABackend:
@@ -266,46 +238,14 @@ class CUABackend:
                 arguments = {**arguments, "steps": rest}
             else:
                 arguments = {k: v for k, v in arguments.items() if k not in ("op", "action")}
-        split = new_document_split(arguments)
-        if split is not None:
-            # cmd+n then typing in ONE plan pins every step to the window observed before the
-            # plan (the old document), so CUAService rightly refuses the type as
-            # type_refused_stale_document. Open the new window first, then plan the rest
-            # against it, keeping the after-new-document guard on the first step.
-            # resume_from, completed_steps, stopped_step and failed_step stay in the
-            # caller's original step numbering: a resume past cmd+n must not reopen
-            # the document, and a pause in the rest reports original positions.
-            head, rest = split
-            offset = len(head)
-            steps_all = arguments["steps"]
-            resume_from = arguments.get("resume_from")
-            if resume_from is not None and (
-                not isinstance(resume_from, int) or isinstance(resume_from, bool)
-                or resume_from < 0 or resume_from >= len(steps_all)
-            ):
-                return {
-                    "ok": False, "verified": False, "dispatched": False,
-                    "error": "resume_from must be an integer 0..<len(steps)",
-                    "error_type": "invalid_resume_from",
-                }
-            resume_from = resume_from or 0
-            if resume_from < offset:
-                head_args: dict[str, Any] = {"steps": head, "allow_unverified": True}
-                if resume_from:
-                    head_args["resume_from"] = resume_from
-                opened = self.act(app, head_args)
-                if opened.get("error_type") == "user_takeover" or not opened.get("dispatched"):
-                    return opened
-                time.sleep(NEW_DOCUMENT_SETTLE_S)
-                rest_resume = 0
-            else:
-                rest_resume = resume_from - offset
-            follow = {k: v for k, v in arguments.items() if k not in ("steps", "resume_from")}
-            follow["steps"] = rest
-            if rest_resume:
-                follow["resume_from"] = rest_resume
-            follow["_after_new_document"] = True
-            return _shift_plan_offsets(self.act(app, follow), offset)
+        # cmd+n/cmd+t followed by more steps: run the whole plan as ONE sequential
+        # plan. A native execute_plan pins every step to the window observed before
+        # the plan (the old document), so typing would be refused as
+        # type_refused_stale_document; the sequential loop re-observes the window
+        # before each step. Splitting into two act() calls lost plan state across
+        # the split (resume numbering, the takeover baseline during the settle
+        # wait, earlier results on a later refusal), so the plan is never split.
+        new_document_plan = new_document_split(arguments) is not None
         effectful = has_ui_effect(arguments)
         expect = arguments.get("expect")
         allow_unverified = arguments.get("allow_unverified") is True
@@ -350,7 +290,11 @@ class CUABackend:
             takeover: dict[str, Any] | None = None
             # Label fills after nav/click/type must not compile against a stale
             # pre-plan snapshot — sequential _one re-resolves each fill (r9 #3).
-            use_execute_plan = hasattr(client, "execute_plan") and not plan_must_be_sequential(steps)
+            use_execute_plan = (
+                hasattr(client, "execute_plan")
+                and not plan_must_be_sequential(steps)
+                and not new_document_plan
+            )
             native_steps: list[dict[str, Any]] = []
             after_new = arguments.get("_after_new_document") is True
             elements_state: dict[str, Any] | None = None
@@ -460,6 +404,13 @@ class CUABackend:
                 )
                 results = []
                 after_new = arguments.get("_after_new_document") is True
+                for skipped in steps[:resume_from]:
+                    if not isinstance(skipped, dict):
+                        continue
+                    if _is_new_document_key(skipped):
+                        after_new = True
+                    elif skipped.get("wait") is None:
+                        after_new = False
                 probe = len(steps) > 1 and hasattr(client, "call")
                 # Check for user input right before the step's first action RPC,
                 # not at loop start: the step's own observation RPCs (state,
@@ -559,9 +510,13 @@ class CUABackend:
                         client.call("takeover_probe", {"op": "mark"}, retry=False)
                     if item.get("ok") is not True:
                         break
-                    key = str(step.get("key") or "").lower().replace(" ", "")
-                    if key in {"cmd+n", "command+n", "cmd+t", "command+t"}:
+                    if _is_new_document_key(step):
                         after_new = True
+                        if new_document_plan and item.get("ok") is True and index + 1 < len(steps):
+                            # Let the new window settle. No takeover mark here:
+                            # input during the settle stays "since cmd+n" and the
+                            # next step's check pauses before dispatching it.
+                            time.sleep(NEW_DOCUMENT_SETTLE_S)
                     elif step.get("wait") is None:
                         after_new = False
                 after = self._get_app_state(

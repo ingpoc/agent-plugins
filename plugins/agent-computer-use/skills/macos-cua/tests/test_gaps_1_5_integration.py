@@ -241,35 +241,61 @@ class Gaps1To5IntegrationTests(unittest.TestCase):
 
 
 
-class SplitPlanResumeNumberingTests(unittest.TestCase):
-    """cmd+n plans are split; resume_from and step numbers stay in the caller's numbering."""
+class NewDocumentPlanTests(unittest.TestCase):
+    """cmd+n plans run as ONE sequential plan: numbering, takeover baseline and results span cmd+n."""
 
     class Recorder:
-        def __init__(self, pause_at=None, fail_at=None):
+        """Sequential-path client: records dispatched input, simulates takeover and refusals."""
+
+        def __init__(self, takeover_after=None, refuse_label=None):
             self.events = []
-            self.pause_at = pause_at
-            self.fail_at = fail_at
+            self.windows = []
+            self.guards = []
+            self.input = False
+            self.takeover_after = takeover_after  # set user input once this many actions ran
+            self.refuse_label = refuse_label
+            self.marks = 0
 
         def get_app_state(self, *a, **kw):
-            return {"text": "[0] AXWindow Doc", "window_id": 12 + self.events.count("cmd+n")}
+            return {"text": '[0] AXWindow "Doc"\n  [1] AXButton "Nothing"', "window_id": 12 + self.events.count("cmd+n"),
+                    "elementCount": 2}
 
-        def execute_plan(self, app, steps, window_id=None, resume_from=0):
-            results = []
-            out = dict(before={"text": "Doc"}, after={"text": "Doc"}, results=results, ok=True)
-            for i, s in enumerate(steps[resume_from:], resume_from):
-                if self.pause_at is not None and i == self.pause_at:
-                    self.pause_at = None
-                    out.update(ok=False, error_type="user_takeover", completed_steps=i,
-                               stopped_step=i, resume_from=i, dispatched=True)
-                    break
-                if self.fail_at is not None and i == self.fail_at:
-                    results.append(dict(ok=False, method=s["method"], dispatched=False,
-                                        error="Label not found: Nothing", error_type="target_missing"))
-                    out.update(ok=False)
-                    break
-                self.events.append(s["params"].get("key") or s["params"].get("text"))
-                results.append(dict(ok=True, method=s["method"], dispatched=True))
-            return out
+        def call(self, method, params=None, *a, **kw):
+            assert method == "takeover_probe", method
+            if (params or {}).get("op") == "mark":
+                self.marks += 1
+                # A mark starts a new baseline; input injected after it counts.
+                self.input = False
+                if self.takeover_after is not None and len(self.events) >= self.takeover_after:
+                    self.input = True
+                return {"ok": True}
+            return {"ok": True, "user_takeover": self.input}
+
+        def _acted(self):
+            if self.takeover_after is not None and len(self.events) >= self.takeover_after:
+                self.input = True
+
+        def press_key(self, app, key, window_id=None):
+            self.events.append(key)
+            self.windows.append(window_id)
+            self._acted()
+            return {"ok": True, "method": "press_key", "dispatched": True}
+
+        def type_text(self, app, text, after_new_document=False, window_id=None):
+            self.events.append(text)
+            self.windows.append(window_id)
+            self.guards.append(after_new_document)
+            self._acted()
+            return {"ok": True, "method": "type_text", "dispatched": True}
+
+        def click(self, app, **kw):
+            label = kw.get("label")
+            if self.refuse_label is not None and label == self.refuse_label:
+                return {"ok": False, "method": "click", "dispatched": False,
+                        "error": "Label not found: " + label, "error_type": "target_missing"}
+            self.events.append(label)
+            self._acted()
+            return {"ok": True, "method": "cgevent-click", "dispatched": True, "point": {"x": 1, "y": 1}}
 
     def backend(self, recorder):
         rec = recorder
@@ -283,26 +309,87 @@ class SplitPlanResumeNumberingTests(unittest.TestCase):
 
         return B()
 
-    def test_resume_after_cmd_n_split_does_not_reopen_document(self):
-        b = self.backend(self.Recorder(pause_at=1))
+    def test_cmd_n_plan_is_not_split_into_two_plans(self):
+        rec = self.Recorder()
+        b = self.backend(rec)
+        with mock.patch("compact_backend.time.sleep", lambda s: None):
+            b.act("TextEdit", dict(steps=[{"key": "cmd+n"}, {"text": "first"}], allow_unverified=True))
+        self.assertEqual(rec.events, ["cmd+n", "first"])
+        # Typing after cmd+n targets the new window and keeps the stale-document guard.
+        self.assertEqual(rec.windows, [12, 13])
+        self.assertEqual(rec.guards, [True])
+
+    def test_resume_after_cmd_n_does_not_reopen_document(self):
+        # Pause before "second": takeover is reported once cmd+n and "first" ran.
+        rec = self.Recorder(takeover_after=2)
+        b = self.backend(rec)
         args = dict(steps=[{"key": "cmd+n"}, {"text": "first"}, {"text": "second"}], allow_unverified=True)
         with mock.patch("compact_backend.time.sleep", lambda s: None):
             paused = b.act("TextEdit", args)
             self.assertEqual(paused.get("error_type"), "user_takeover", paused)
-            self.assertEqual(b.r.events, ["cmd+n", "first"])
+            self.assertEqual(rec.events, ["cmd+n", "first"])
             self.assertEqual(paused.get("resume_from"), 2, paused)
             self.assertEqual(paused.get("completed_steps"), 2, paused)
-            self.assertIn("resume_from=2", paused.get("hint", ""), paused)
-            b.act("TextEdit", dict(args, resume_from=paused["resume_from"]))
-        self.assertEqual(b.r.events, ["cmd+n", "first", "second"])
+            # Fresh client and backend per MCP call, as in production (gates wrap the client).
+            resumed = self.Recorder()
+            resumed.events = list(rec.events)
+            self.backend(resumed).act("TextEdit", dict(args, resume_from=paused["resume_from"]))
+            rec = resumed
+        self.assertEqual(rec.events, ["cmd+n", "first", "second"])
+        # "first" already typed into the new document, so "second" is not the first type after cmd+n.
+        self.assertEqual(rec.guards[-1], False, rec.guards)
 
-    def test_partial_failure_after_cmd_n_split_reports_original_failed_step(self):
-        b = self.backend(self.Recorder(fail_at=1))
-        args = dict(steps=[{"key": "cmd+n"}, {"text": "first"}, {"label": "Nothing"}], allow_unverified=True)
+    def test_resume_directly_after_cmd_n_keeps_new_document_guard(self):
+        rec = self.Recorder(takeover_after=1)
+        b = self.backend(rec)
+        args = dict(steps=[{"key": "cmd+n"}, {"text": "first"}, {"text": "second"}], allow_unverified=True)
         with mock.patch("compact_backend.time.sleep", lambda s: None):
-            out = b.act("TextEdit", args)
-        self.assertEqual(b.r.events, ["cmd+n", "first"])
+            paused = b.act("TextEdit", args)
+            self.assertEqual(paused.get("error_type"), "user_takeover", paused)
+            self.assertEqual(paused.get("resume_from"), 1, paused)
+            resumed = self.Recorder()
+            resumed.events = list(rec.events)
+            self.backend(resumed).act("TextEdit", dict(args, resume_from=paused["resume_from"]))
+        self.assertEqual(resumed.events, ["cmd+n", "first", "second"])
+        self.assertEqual(resumed.guards[0], True, resumed.guards)
+
+    def test_input_during_settle_after_cmd_n_pauses_before_next_step(self):
+        rec = self.Recorder()
+        b = self.backend(rec)
+
+        def settle(seconds):
+            if seconds == sys.modules["compact_backend"].NEW_DOCUMENT_SETTLE_S and rec.events == ["cmd+n"]:
+                rec.input = True  # user input lands during the settle wait
+
+        with mock.patch("compact_backend.time.sleep", settle):
+            out = b.act("TextEdit", dict(steps=[{"key": "cmd+n"}, {"text": "SENTINEL"}], allow_unverified=True))
+        self.assertEqual(rec.events, ["cmd+n"], out)
+        self.assertEqual(out.get("error_type"), "user_takeover", out)
+        self.assertEqual(out.get("resume_from"), 1, out)
+        self.assertEqual(out.get("completed_steps"), 1, out)
+
+    def test_refusal_right_after_cmd_n_keeps_cmd_n_result_and_reports_partial(self):
+        rec = self.Recorder(refuse_label="Nothing")
+        b = self.backend(rec)
+        with mock.patch("compact_backend.time.sleep", lambda s: None):
+            out = b.act("TextEdit", dict(steps=[{"key": "cmd+n"}, {"label": "Nothing"}], allow_unverified=True))
+        self.assertEqual(rec.events, ["cmd+n"])
+        self.assertIs(out.get("dispatched"), True, out)
+        self.assertIs(out.get("partial"), True, out)
+        self.assertEqual(out.get("failed_step"), 2, out)
+        self.assertEqual(len(out.get("results") or []), 2, out)
+        self.assertIs((out["results"][0]).get("ok"), True, out)
+
+    def test_partial_failure_after_cmd_n_reports_original_failed_step(self):
+        rec = self.Recorder(refuse_label="Nothing")
+        b = self.backend(rec)
+        with mock.patch("compact_backend.time.sleep", lambda s: None):
+            out = b.act("TextEdit", dict(steps=[{"key": "cmd+n"}, {"text": "first"}, {"label": "Nothing"}],
+                                         allow_unverified=True))
+        self.assertEqual(rec.events, ["cmd+n", "first"])
+        self.assertIs(out.get("partial"), True, out)
         self.assertEqual(out.get("failed_step"), 3, out)
+
 
 if __name__ == "__main__":
     unittest.main()
