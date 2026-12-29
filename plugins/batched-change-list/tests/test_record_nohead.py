@@ -455,6 +455,21 @@ class RecordNoHeadTests(unittest.TestCase):
         self.assertEqual(row.get("verification"), "first outcome")
         self.assertEqual(self.live.read_bytes(), self.data.read_bytes())
 
+    def test_failed_record_restores_when_sidecar_is_missing_and_live_is_unchanged(self):
+        self.install_hook(
+            "pre-commit",
+            "#!/bin/sh\n"
+            f"rm -f {self.live}.record-undo\n"
+            "exit 1\n",
+        )
+        failed = self.bcl("record", "ISSUE-01", "--outcome", "blocked", "--note", "ISSUE-01")
+        self.assertNotEqual(failed.returncode, 0, failed.stdout)
+        row = self.finding(self.live, "ISSUE-01")
+        self.assertEqual(row["status"], "untested")
+        self.assertNotEqual(row.get("verification"), "ISSUE-01")
+        self.assertEqual(self.live.read_bytes(), self.data.read_bytes())
+        self.assertFalse(Path(str(self.live) + ".record-undo").exists())
+
     def test_changelog_keeps_prior_history(self):
         text = (PLUGIN / "CHANGELOG.md").read_text()
         self.assertTrue(text.startswith("## 0.2.3\n"))

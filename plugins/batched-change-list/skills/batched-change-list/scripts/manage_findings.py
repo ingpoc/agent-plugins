@@ -4494,7 +4494,9 @@ def run(args, parser):
             if args.render and (args.render.resolve() == path.resolve() or args.render.resolve() == RENDERER.TEMPLATE.resolve()):
                 raise ValueError("render output must differ from input and template")
             touch_workflow(store["document"])
-            batch_write_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+            batch_write_at = datetime.now(timezone.utc).isoformat(
+                timespec="microseconds" if pending_record_undo is not None else "seconds"
+            ).replace("+00:00", "Z")
             capture_issue_metadata(store["document"], json.loads(original), operations, batch_write_at)
             touch_last_written(store["document"], batch_write_at)
             inventory = RENDERER.load_inventory(args.inventory) if args.inventory else None
@@ -4670,7 +4672,17 @@ def _write_record_undo_tokens(path, tokens):
     if not tokens:
         sidecar.unlink(missing_ok=True)
         return
-    sidecar.write_text(json.dumps(tokens, sort_keys=True) + "\n")
+    payload = (json.dumps(tokens, sort_keys=True) + "\n").encode("utf-8")
+    descriptor, temp_name = tempfile.mkstemp(prefix=f".{sidecar.name}.", suffix=".tmp", dir=sidecar.parent)
+    try:
+        with os.fdopen(descriptor, "wb") as temp:
+            temp.write(payload)
+            temp.flush()
+            os.fsync(temp.fileno())
+        os.replace(temp_name, sidecar)
+    except Exception:
+        Path(temp_name).unlink(missing_ok=True)
+        raise
 
 
 def _store_record_undo_token(path, identifier, token):
