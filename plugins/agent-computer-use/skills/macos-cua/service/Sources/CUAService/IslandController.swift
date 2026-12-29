@@ -715,7 +715,6 @@ final class IslandController {
             loggedListeningReady = true
             SamanthaActivityLog.startup(phase: "island_listening", status: "ok")
         }
-        if s.kind == "idle" { hideAgentCursor() }
     }
 
     /// 1 s clock for tint expiry (4 s) and circle dim (10 s) / removal (60 s).

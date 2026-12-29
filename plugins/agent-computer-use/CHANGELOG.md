@@ -1,7 +1,7 @@
 ## 0.2.177
 
-- The overlay agent cursor stays visible for the whole task: it glides from its last position to each target, shows click, typing, scroll, and drag feedback on every shared input path, and hides only at session end, explicit `cursor hide`, or the 120 s idle safety net. Nearby glides stay at 120 ms; only long moves scale up to 450 ms.
-- The agent pointer uses a black fog-outline arrow, a thinking lens between actions, a short pre-press dwell, and `ACU_SPEED` / request `speed` profiles (`deliberate`, `balanced`, `fast`).
+- The overlay agent cursor stays visible for the whole task: it glides from its last position to each target, shows click, typing, scroll, and drag feedback on every shared input path, and hides only at session end, MCP disconnect, explicit `cursor hide`, or the 120 s idle safety net. Nearby glides stay at 90 ms; only long moves scale up to 180 ms. Coordinate clicks start the glide while the target resolves.
+- The agent pointer uses a black fog-outline arrow, a thinking lens between actions, a short pre-press dwell, and `ACU_SPEED` / request `speed` profiles (`deliberate`, `balanced`, `fast`). Island idle redraws no longer hide the cursor. Background scroll does not raise the target app.
 
 ## 0.2.174
 

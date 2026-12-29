@@ -172,21 +172,21 @@ final class CometMotionTests: XCTestCase {
     }
 
     func testVisibleGlideScalesWithDistance() {
-        XCTAssertEqual(CometMotion.visibleSeconds(distance: 0), 0.12, accuracy: 1e-9)
-        XCTAssertEqual(CometMotion.visibleSeconds(distance: 800), 0.45, accuracy: 1e-9)
-        XCTAssertEqual(CometMotion.visibleSeconds(distance: 4000), 0.45, accuracy: 1e-9)
-        XCTAssertLessThanOrEqual(CometMotion.visibleSeconds(distance: 10_000), 0.45)
+        XCTAssertEqual(CometMotion.visibleSeconds(distance: 0), 0.09, accuracy: 1e-9)
+        XCTAssertEqual(CometMotion.visibleSeconds(distance: 800), 0.18, accuracy: 1e-9)
+        XCTAssertEqual(CometMotion.visibleSeconds(distance: 4000), 0.18, accuracy: 1e-9)
+        XCTAssertLessThanOrEqual(CometMotion.visibleSeconds(distance: 10_000), 0.18)
         for style in CursorMotionStyle.allCases {
             XCTAssertEqual(
                 CometMotion.duration(style: style, recording: false, distance: 0, targetWidth: 4),
-                0.12, accuracy: 1e-9
+                0.09, accuracy: 1e-9
             )
         }
         XCTAssertEqual(CometMotion.trailSeconds(recording: false), 0.08)
         // linear ignores recording mode and still uses the visible curve
         XCTAssertEqual(
             CometMotion.duration(style: .linear, recording: true, distance: 800, targetWidth: 4),
-            0.45, accuracy: 1e-9
+            0.18, accuracy: 1e-9
         )
         XCTAssertEqual(CometMotion.firstAppearanceFade, 0.12, accuracy: 1e-9)
     }
@@ -200,6 +200,7 @@ final class CometMotionTests: XCTestCase {
             0.130
         )
         XCTAssertGreaterThan(CometMotion.visibleSeconds(distance: 800), 0.130)
+        XCTAssertLessThanOrEqual(CometMotion.visibleSeconds(distance: 800), 0.180)
     }
 
     func testRecordingModeUsesCuaFitts() {

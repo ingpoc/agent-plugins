@@ -213,6 +213,24 @@ final class SocketServerSecurityTests: XCTestCase {
         try assertResponse(fd)
     }
 
+    func testLastClientDisconnectNotifiesIdle() async throws {
+        let path = try endpoint()
+        let idle = expectation(description: "last socket close")
+        let s = SocketServer(
+            socketPath: path.path, logger: Logger(label: "rpc-idle-test"),
+            onIdle: { idle.fulfill() }
+        ) { request in
+            .success(id: request.id, ["method": request.method])
+        }
+        defer { s.stop(); try? FileManager.default.removeItem(at: path.deletingLastPathComponent()) }
+        try s.start()
+        let fd = try connect(path)
+        send(frame(Data(#"{"jsonrpc":"2.0","method":"ping","id":1}"#.utf8)), to: fd)
+        try assertResponse(fd)
+        Darwin.close(fd)
+        await fulfillment(of: [idle], timeout: 2)
+    }
+
     func testExcessConcurrentRequestsCloseConnection() async throws {
         let path = try endpoint(), s = server(path, handlerDelay: 250_000_000)
         defer { s.stop(); try? FileManager.default.removeItem(at: path.deletingLastPathComponent()) }

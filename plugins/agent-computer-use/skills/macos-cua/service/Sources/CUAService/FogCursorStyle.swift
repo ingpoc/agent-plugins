@@ -37,12 +37,12 @@ enum ACUSpeedProfile: String, CaseIterable {
     var dwellSeconds: TimeInterval {
         switch self {
         case .deliberate: return 0.15
-        case .balanced: return 0.12
+        case .balanced: return 0.05
         case .fast: return 0
         }
     }
 
-    var fastGlideCap: TimeInterval { 0.08 }
+    var fastGlideCap: TimeInterval { 0.06 }
     var fastSnapDistance: CGFloat { 40 }
 }
 

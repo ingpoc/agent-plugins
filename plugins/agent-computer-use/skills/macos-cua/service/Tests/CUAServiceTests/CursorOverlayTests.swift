@@ -180,9 +180,9 @@ final class CursorOverlayVisibilityTests: XCTestCase {
         let slow = CometMotion.duration(style: .cometSwoop, recording: false, distance: 400, targetWidth: 32, speed: .deliberate)
         let fast = CometMotion.duration(style: .cometSwoop, recording: false, distance: 400, targetWidth: 32, speed: .fast)
         XCTAssertEqual(slow, base * 1.5, accuracy: 1e-9)
-        XCTAssertLessThanOrEqual(fast, 0.08)
+        XCTAssertLessThanOrEqual(fast, 0.06)
         XCTAssertEqual(ACUSpeedProfile.deliberate.dwellSeconds, 0.15, accuracy: 1e-9)
-        XCTAssertEqual(ACUSpeedProfile.balanced.dwellSeconds, 0.12, accuracy: 1e-9)
+        XCTAssertLessThanOrEqual(ACUSpeedProfile.balanced.dwellSeconds, 0.06)
         XCTAssertEqual(ACUSpeedProfile.fast.dwellSeconds, 0)
     }
 
@@ -214,6 +214,47 @@ final class CursorOverlayVisibilityTests: XCTestCase {
             ($0["event"] as? String) == "dwell" && ($0["ms"] as? Int) == 150
         })
         overlay.hide(reason: "explicit")
+    }
+
+    func testGlideOverlapsTargetResolution() async throws {
+        let started = ProcessInfo.processInfo.systemUptime
+        let value = try await ActOverlap.resolveWhileGliding(
+            resolve: {
+                try await Task.sleep(nanoseconds: 150_000_000)
+                return 7
+            },
+            glide: {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+            }
+        )
+        let elapsed = ProcessInfo.processInfo.systemUptime - started
+        XCTAssertEqual(value, 7)
+        XCTAssertLessThan(elapsed, 0.20, "glide and resolution must overlap; serial work would take ~300 ms")
+    }
+
+    func testIslandIdleRenderKeepsOverlayVisibleUntilSamanthaStops() throws {
+        let overlay = try makeOverlay()
+        _ = overlay.glideTo(screenPoint: CGPoint(x: 210, y: 210), windowID: nil)
+        overlay.beginAction("click")
+        XCTAssertEqual(overlay.status(includeEvents: false)["visible"] as? Bool, true)
+        let island = IslandController(gatewayPort: 1, hubPort: nil, startsSystem: false)
+        island.setCursorOverlay(overlay)
+        island.ingest(IslandSnapshot(kind: "working", title: "Click"))
+        island.ingest(IslandSnapshot(kind: "idle"))
+        XCTAssertEqual(
+            overlay.status(includeEvents: false)["visible"] as? Bool, true,
+            "island idle redraw must not hide the overlay during an agent task"
+        )
+        island.stopStreaming()
+        XCTAssertEqual(overlay.status(includeEvents: false)["visible"] as? Bool, false)
+    }
+
+    func testBackgroundScrollDoesNotRaiseTheTargetApp() {
+        XCTAssertFalse(
+            MethodRouter.raisesTargetApp(for: "scroll"),
+            "background scroll must not activate or raise the target"
+        )
+        XCTAssertTrue(MethodRouter.raisesTargetApp(for: "click"))
     }
 
     func testFastSpeedSnapsNearbyMoves() throws {

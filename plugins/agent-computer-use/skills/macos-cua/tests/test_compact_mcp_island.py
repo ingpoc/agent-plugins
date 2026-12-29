@@ -154,6 +154,26 @@ class CompactMcpIslandTests(unittest.TestCase):
             compact_mcp.serve()
         self.assertEqual([c for c in self.fake.calls if c[0] == "end"], [("end", ("acu", k), {}) for k in keys])
 
+    def test_eof_hides_the_agent_cursor(self) -> None:
+        hidden = []
+
+        class Backend:
+            _client = type("C", (), {"_sock": object()})()
+
+            def hide_agent_cursor(self):
+                hidden.append(True)
+                return {"ok": True}
+
+        class FakeBinary:
+            def __init__(self) -> None:
+                self.buffer = io.BytesIO(b"")
+
+        with mock.patch.object(compact_mcp, "_BACKEND", Backend()), mock.patch.object(
+            sys, "stdin", FakeBinary()
+        ), mock.patch.object(sys, "stdout", FakeBinary()):
+            self.assertEqual(compact_mcp.serve(), 0)
+        self.assertEqual(hidden, [True], "MCP session end must hide the overlay cursor")
+
     def test_eof_ends_the_row_once(self) -> None:
         with mock.patch.dict(compact_mcp.HANDLERS, {"act": lambda _args: {"ok": True}}):
             self._act()

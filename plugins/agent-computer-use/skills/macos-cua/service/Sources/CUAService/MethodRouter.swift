@@ -50,6 +50,11 @@ final class MethodRouter: @unchecked Sendable {
     static let nonActionMethods: Set<String> = ["runtime_contract", "list_apps", "hide_agent_cursor", "wait", "credential_request", "credential_status", "credential_cancel", "system_volume", "local_sessions", "voice_control", "takeover_probe"]
     private static let appWindowMethods: Set<String> = ["get_app_state", "click", "press_key", "hold_key", "type_text", "scroll", "set_value", "select_text", "perform_secondary_action", "drag", "open_item", "execute_plan"]
 
+    /// Background delivery: scroll never activates the target app.
+    static func raisesTargetApp(for method: String) -> Bool {
+        method != "scroll"
+    }
+
     static func movesTip(_ req: JSONRPCRequest) -> Bool {
         if nonActionMethods.contains(req.method) { return false }
         if req.method == "get_app_state" { return (req.param("raiseForInput") as Bool?) == true }
@@ -886,49 +891,65 @@ final class MethodRouter: @unchecked Sendable {
         guard let app: String = req.param("app") else {
             throw RPCMethodError(code: -32602, message: "Missing 'app' parameter")
         }
-        let resolved = try appResolver.resolve(app, raiseForInput: true, windowID: pinnedWindowID(req))
-        try requirePinnedAXWindow(resolved)
-        screenshotCapture.invalidate()
-        let elementIndex: Int? = req.paramInt("element_index")
-        let cached = axTree.cachedSnapshot(windowID: resolved.windowID)
-            .flatMap { snap in snap.elements.count > (elementIndex ?? -1) ? snap : nil }
-        let freshWalk = {
-            self.axTree.walk(
-                axApp: resolved.axApp,
-                windowID: resolved.windowID,
-                maxElements: Self.walkBound(for: elementIndex),
-                pid: resolved.pid,
-                bundleID: resolved.bundleID
-            )
-        }
-        var snapshot = cached ?? freshWalk()
-
         let label: String? = req.param("label")
         let x: Double? = req.paramDouble("x")
         let y: Double? = req.paramDouble("y")
+        let elementIndex: Int? = req.paramInt("element_index")
 
-        if let label, !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, elementIndex == nil {
-            // A just-launched app may still be filling its AX tree, and the cached
-            // snapshot can predate it: re-walk (up to ~1.2 s) before failing closed.
-            var attempt = 0
-            while axTree.findElementByLabel(snapshot, label: label) == nil, attempt < 4 {
-                if attempt > 0 { try await Task.sleep(nanoseconds: 300_000_000) }
-                snapshot = freshWalk()
-                attempt += 1
+        // Coordinate clicks know the point immediately: start the glide now
+        // and resolve the app / AX tree while it travels.
+        let earlyPoint: CGPoint? = {
+            guard let x, let y, label == nil, elementIndex == nil else { return nil }
+            return CGPoint(x: x, y: y)
+        }()
+
+        let prepared = try await ActOverlap.resolveWhileGliding(
+            resolve: { () async throws -> (ResolvedApp, AXSnapshot, AXElement?, CGPoint) in
+                let resolved = try self.appResolver.resolve(app, raiseForInput: true, windowID: self.pinnedWindowID(req))
+                try self.requirePinnedAXWindow(resolved)
+                self.screenshotCapture.invalidate()
+                let cached = self.axTree.cachedSnapshot(windowID: resolved.windowID)
+                    .flatMap { snap in snap.elements.count > (elementIndex ?? -1) ? snap : nil }
+                let freshWalk = {
+                    self.axTree.walk(
+                        axApp: resolved.axApp,
+                        windowID: resolved.windowID,
+                        maxElements: Self.walkBound(for: elementIndex),
+                        pid: resolved.pid,
+                        bundleID: resolved.bundleID
+                    )
+                }
+                var snapshot = cached ?? freshWalk()
+                if let label, !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, elementIndex == nil {
+                    var attempt = 0
+                    while self.axTree.findElementByLabel(snapshot, label: label) == nil, attempt < 4 {
+                        if attempt > 0 { try await Task.sleep(nanoseconds: 300_000_000) }
+                        snapshot = freshWalk()
+                        attempt += 1
+                    }
+                }
+                let resolvedTarget = try Self.resolveClickTarget(
+                    snapshot: snapshot,
+                    label: label,
+                    elementIndex: elementIndex,
+                    x: x,
+                    y: y,
+                    walker: self.axTree,
+                    axTrusted: AXIsProcessTrusted()
+                )
+                return (resolved, snapshot, resolvedTarget.target, resolvedTarget.point)
+            },
+            glide: {
+                guard let earlyPoint else { return }
+                _ = await self.cursorOverlay.glideAndLand(
+                    screenPoint: earlyPoint, windowID: nil, axBounds: nil, targetSize: nil
+                )
             }
-        }
-
-        let resolvedTarget = try Self.resolveClickTarget(
-            snapshot: snapshot,
-            label: label,
-            elementIndex: elementIndex,
-            x: x,
-            y: y,
-            walker: axTree,
-            axTrusted: AXIsProcessTrusted()
         )
-        let target = resolvedTarget.target
-        let clickPoint = resolvedTarget.point
+        let resolved = prepared.0
+        let snapshot = prepared.1
+        let target = prepared.2
+        let clickPoint = prepared.3
 
         // Tip lands first, then press — concurrent fire-and-forget left the
         // badge mid-glide while AX/HID already fired.
@@ -1092,7 +1113,10 @@ final class MethodRouter: @unchecked Sendable {
         else {
             throw RPCMethodError(code: -32602, message: "Missing app or direction")
         }
-        let resolved = try appResolver.resolve(app, raiseForInput: true, windowID: pinnedWindowID(req))
+        // Background scroll must not activate or raise the target app.
+        let resolved = try appResolver.resolve(
+            app, raiseForInput: Self.raisesTargetApp(for: "scroll"), windowID: pinnedWindowID(req)
+        )
         screenshotCapture.invalidate()
         let snapshot = axTree.walk(
             axApp: resolved.axApp,

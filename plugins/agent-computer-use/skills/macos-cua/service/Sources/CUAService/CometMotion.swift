@@ -35,10 +35,10 @@ enum CometMotion {
     static let minArcDistance: CGFloat = 24
     /// First appearance of a session fades in at the target.
     static let firstAppearanceFade: TimeInterval = 0.12
-    /// Visible working-cursor glide: 120 ms for a nearby target, 450 ms by ~800 pt.
-    static let visibleMinDuration: TimeInterval = 0.12
-    static let visibleMaxDuration: TimeInterval = 0.45
-    static let visibleDurationCap: TimeInterval = 0.45
+    /// Visible working-cursor glide: 90 ms nearby, 180 ms by ~800 pt.
+    static let visibleMinDuration: TimeInterval = 0.09
+    static let visibleMaxDuration: TimeInterval = 0.18
+    static let visibleDurationCap: TimeInterval = 0.18
     /// Nearby hops stay at the 120 ms floor; longer moves scale up to the cap.
     static let visibleNearbyDistance: CGFloat = 200
     static let visibleFullDistance: CGFloat = 800
@@ -66,7 +66,7 @@ enum CometMotion {
     }
 
     /// Distance-scaled visible glide. Recording mode keeps Cua Fitts timing.
-    /// Nearby moves stay at 120 ms so a short act costs no more than before.
+    /// Nearby moves stay at the 90 ms floor; longer moves scale up to 180 ms.
     static func visibleSeconds(distance: CGFloat) -> TimeInterval {
         if distance <= visibleNearbyDistance { return visibleMinDuration }
         let span = max(visibleFullDistance - visibleNearbyDistance, 1)

@@ -100,7 +100,11 @@ final class ServiceDelegate: NSObject, NSApplicationDelegate {
         }
         islandController?.setCursorOverlay(cursorOverlay!)
 
-        server = SocketServer(socketPath: socketPath, logger: logger) { [router] request in
+        server = SocketServer(socketPath: socketPath, logger: logger, onIdle: { [weak self] in
+            DispatchQueue.main.async {
+                self?.cursorOverlay?.hide(reason: "session_end")
+            }
+        }) { [router] request in
             guard let router else {
                 return JSONRPCResponse(
                     id: request.id,

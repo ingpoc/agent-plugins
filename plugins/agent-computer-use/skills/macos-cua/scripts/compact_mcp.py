@@ -139,6 +139,15 @@ def _finish_activity(app: str = "") -> None:
 
 
 def _end_activity() -> None:
+    try:
+        backend = _BACKEND
+        client = getattr(backend, "_client", None) if backend is not None else None
+        hide = getattr(backend, "hide_agent_cursor", None) if backend is not None else None
+        connected = client is None or getattr(client, "_sock", None) is not None
+        if hide is not None and connected:
+            hide()
+    except Exception:
+        pass
     if not _PULSED["on"]:
         return
     activity = _activity()

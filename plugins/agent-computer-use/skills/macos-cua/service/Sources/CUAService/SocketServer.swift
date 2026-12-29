@@ -11,6 +11,7 @@ final class SocketServer: @unchecked Sendable {
     private let allowedUID: uid_t
     private let readTimeout: TimeAmount
     private let connectionLimit: Int
+    private let onIdle: (@Sendable () -> Void)?
     private let connectionLock = NSLock()
     private var connectionCount = 0
     private var group: MultiThreadedEventLoopGroup?
@@ -22,6 +23,7 @@ final class SocketServer: @unchecked Sendable {
         allowedUID: uid_t = getuid(),
         readTimeout: TimeAmount = .seconds(10),
         connectionLimit: Int = 64,
+        onIdle: (@Sendable () -> Void)? = nil,
         handler: @escaping @Sendable (JSONRPCRequest) async -> JSONRPCResponse
     ) {
         self.socketPath = socketPath
@@ -29,6 +31,7 @@ final class SocketServer: @unchecked Sendable {
         self.allowedUID = allowedUID
         self.readTimeout = readTimeout
         self.connectionLimit = connectionLimit
+        self.onIdle = onIdle
         self.handler = handler
     }
 
@@ -81,7 +84,9 @@ final class SocketServer: @unchecked Sendable {
                         guard let self else { return }
                         self.connectionLock.lock()
                         self.connectionCount -= 1
+                        let idle = self.connectionCount == 0
                         self.connectionLock.unlock()
+                        if idle { self.onIdle?() }
                     }
                     return channel.pipeline.addHandler(rpc).flatMapError { error in
                         rpc.releaseConnection()

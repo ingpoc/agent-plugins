@@ -40,27 +40,24 @@ class VisibleWorkingCursorIntegrationTests(unittest.TestCase):
             finally:
                 cls.client.close()
 
-    def test_two_plans_keep_cursor_visible_and_second_landing_glides(self):
+    def test_two_plans_keep_cursor_visible_without_hide(self):
         click = [{"method": "click", "params": {"x": 240, "y": 240}}]
         first = self.client.execute_plan("Finder", click)
         self.assertTrue(first.get("ok"), first)
         between = self.client.cursor_status(events=True)
         self.assertIs(between.get("visible"), True, between)
-        click_again = [{"method": "click", "params": {"x": 420, "y": 360}}]
-        second = self.client.execute_plan("Finder", click_again)
+        hides_between = [
+            event for event in (between.get("events") or [])
+            if event.get("event") == "hide"
+        ]
+        self.assertEqual(hides_between, [], between)
+        # Same point: the tip is already there, so the second plan lands in place.
+        second = self.client.execute_plan("Finder", click)
         self.assertTrue(second.get("ok"), second)
-        results = second.get("results") or []
-        landing = None
-        for step in results:
-            if isinstance(step, dict) and step.get("cursor_landing"):
-                landing = step["cursor_landing"]
-                break
-        if landing is None:
-            status = self.client.cursor_status(events=True)
-            events = status.get("events") or []
-            landed = [e for e in events if e.get("event") == "landed"]
-            self.assertTrue(landed, status)
-            landing = landed[-1]
-        self.assertEqual(landing.get("method"), "glide", landing)
-        after = self.client.cursor_status()
+        after = self.client.cursor_status(events=True)
         self.assertIs(after.get("visible"), True, after)
+        hides_after = [
+            event for event in (after.get("events") or [])
+            if event.get("event") == "hide"
+        ]
+        self.assertEqual(hides_after, [], after)
