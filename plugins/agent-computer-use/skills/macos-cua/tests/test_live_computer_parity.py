@@ -26,6 +26,11 @@ ORIGINAL_TEXT = "\n".join(["alpha beta gamma", *[f"line {n}" for n in range(2, 1
 SPEC = importlib.util.spec_from_file_location("macos_cua_live", CLI)
 MACOS_CUA = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MACOS_CUA)
+_PLACE = importlib.util.spec_from_file_location(
+    "fixture_placement", ROOT / "scripts" / "fixture_placement.py"
+)
+fixture_placement = importlib.util.module_from_spec(_PLACE)
+_PLACE.loader.exec_module(fixture_placement)
 
 
 def invoke(*arguments: str, timeout: int = 40) -> dict:
@@ -570,7 +575,7 @@ def main() -> int:
     fixture_window_id = None
     try:
         before = textedit_pids()
-        subprocess.run(["open", "-na", "TextEdit", str(temporary)], check=True)
+        fixture_placement.open_fixture_app("TextEdit", temporary)
         opened = True
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline and fixture_pid is None:
@@ -580,6 +585,7 @@ def main() -> int:
                 break
             time.sleep(0.2)
         check(fixture_pid is not None, "isolated TextEdit process starts")
+        fixture_placement.place_fixture_window(fixture_pid)
         fixture_window_id = fixture_window(fixture_pid, temporary.name)
         state, text_window, area = fresh_text_area(
             fixture_pid, fixture_window_id, publish=True
@@ -845,7 +851,7 @@ def main() -> int:
                 pass
         if fixture_pid is not None:
             try:
-                os.kill(fixture_pid, signal.SIGTERM)
+                fixture_placement.close_fixture_app(fixture_pid)
             except ProcessLookupError:
                 pass
         temporary.unlink(missing_ok=True)

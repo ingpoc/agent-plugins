@@ -35,6 +35,7 @@ def load_module(name, path):
 
 bench_rating = load_module("macos_cua_bench_rating", HERE / "bench_rating.py")
 calculator_fixture = load_module("macos_cua_calculator_fixture", HERE / "bench_mcp_runtime.py")
+fixture_placement = load_module("macos_cua_fixture_placement", HERE / "fixture_placement.py")
 REQUIRED = (
     "name",
     "surface",
@@ -256,7 +257,7 @@ def probe_right_click(cua, parity, row: dict[str, Any]) -> dict[str, Any]:
     restored = False
     try:
         before = parity.textedit_pids()
-        subprocess.run(["open", "-na", "TextEdit", str(temporary)], check=True)
+        fixture_placement.open_fixture_app("TextEdit", temporary)
         opened = True
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline and fixture_pid is None:
@@ -267,6 +268,7 @@ def probe_right_click(cua, parity, row: dict[str, Any]) -> dict[str, Any]:
             time.sleep(0.2)
         if fixture_pid is None:
             raise AssertionError("isolated TextEdit process did not start")
+        fixture_placement.place_fixture_window(fixture_pid)
         window_id = parity.fixture_window(fixture_pid, temporary.name)
         _, _, area = parity.fresh_text_area(fixture_pid, window_id)
         click_started = time.monotonic()
@@ -307,10 +309,7 @@ def probe_right_click(cua, parity, row: dict[str, Any]) -> dict[str, Any]:
         }
     finally:
         if opened and fixture_pid is not None:
-            try:
-                os.kill(fixture_pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
+            fixture_placement.close_fixture_app(fixture_pid)
         temporary.unlink(missing_ok=True)
 
 

@@ -28,6 +28,28 @@ final class CursorOverlay: @unchecked Sendable {
         CGPoint(x: artHotspot.x + trailMargin, y: artHotspot.y + trailMargin)
     }
 
+    /// Thinking lens sits below and right of the tip, clear of the arrow body.
+    static func badgeFrame(arrow: CGSize = CGSize(width: 11, height: 18)) -> NSRect {
+        NSRect(
+            x: trailMargin + artHotspot.x + arrow.width + FogCursorView.badgeGap,
+            y: trailMargin + artHotspot.y - arrow.height - FogCursorView.badgeGap - FogCursorView.badgeSize,
+            width: FogCursorView.badgeSize,
+            height: FogCursorView.badgeSize
+        )
+    }
+
+    /// Arrow path in panel coordinates, tip at the hotspot.
+    static func arrowPathInPanel() -> CGPath {
+        let size = FogCursorView.systemArrowSize()
+        let rect = NSRect(
+            x: trailMargin + artHotspot.x,
+            y: trailMargin + artHotspot.y - size.height,
+            width: size.width,
+            height: size.height
+        )
+        return FogCursorView.arrowPath(in: rect, compact: false)
+    }
+
     // MARK: Motion settings (`cursor configure --motion-style/--recording`)
     static let motionStyleDefaultsKey = "cursorMotionStyle"
     static let motionRecordingDefaultsKey = "cursorMotionRecording"
@@ -198,11 +220,7 @@ final class CursorOverlay: @unchecked Sendable {
             frame: NSRect(x: Self.trailMargin, y: Self.trailMargin, width: 210, height: 90)
         )
         root.addSubview(overlayView)
-        lensView = SkyLensView(frame: NSRect(
-            x: Self.trailMargin + Self.artHotspot.x + 10,
-            y: Self.trailMargin + Self.artHotspot.y - 6,
-            width: 18, height: 18
-        ))
+        lensView = SkyLensView(frame: Self.badgeFrame(arrow: FogCursorView.systemArrowSize()))
         lensView.isHidden = true
         root.addSubview(lensView)
         panel.contentView = root
@@ -801,8 +819,9 @@ final class CursorOverlay: @unchecked Sendable {
             landAcked = true
             resolveLandWaiters(true)  // final frame set: landing acknowledged
         }
-        // Keep ticking only to let the trail drain behind the landed tip.
-        if landed && (style != .cometSwoop || elapsed >= animDuration + trailSecs) {
+        // Drop the trail as soon as the tip lands so no faded streak stays
+        // beside the pointer. Recording mode keeps the short drain.
+        if landed && (!motionRecording || style != .cometSwoop || elapsed >= animDuration + trailSecs) {
             animationTimer?.invalidate()
             animationTimer = nil
             trailView.segments = []
@@ -938,22 +957,22 @@ final class CUACursorView: NSView {
         typingDots.wantsLayer = true
         addSubview(typingDots)
 
-        let floatAnimation = CABasicAnimation(keyPath: "transform.translation.y")
-        floatAnimation.fromValue = 0
-        floatAnimation.toValue = 1
-        floatAnimation.duration = 0.85
-        floatAnimation.autoreverses = true
-        floatAnimation.repeatCount = .infinity
-        floatAnimation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        cursorContainer.layer?.add(floatAnimation, forKey: "hermes-pointer-idle")
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     override func layout() {
         super.layout()
-        cursorContainer.frame = NSRect(x: -4, y: 30, width: 64, height: 64)
-        pointerView.frame = NSRect(x: 4, y: 18, width: 36, height: 42)
+        let arrow = FogCursorView.systemArrowSize()
+        let pad = FogCursorView.outlineWidth + FogCursorView.shadowBlurRadius + 1
+        // Tip stays on the art hotspot (15, 76) inside this 210x90 view.
+        cursorContainer.frame = bounds
+        pointerView.frame = NSRect(
+            x: 15 - pad,
+            y: 76 - arrow.height - pad,
+            width: arrow.width + pad * 2,
+            height: arrow.height + pad * 2
+        )
         label.frame = NSRect(x: 37, y: 20, width: 160, height: 26)
         typingDots.frame = NSRect(x: 28, y: 52, width: 36, height: 16)
         let ring = CGRect(x: 8, y: 28, width: 22, height: 22)

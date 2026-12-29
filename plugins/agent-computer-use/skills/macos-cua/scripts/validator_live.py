@@ -3,6 +3,7 @@
 """Opt-in live native-app acceptance scenarios for macos-cua."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,12 @@ import subprocess
 import sys
 import tempfile
 import time
+
+_PLACE = importlib.util.spec_from_file_location(
+    "fixture_placement", Path(__file__).resolve().parent / "fixture_placement.py"
+)
+fixture_placement = importlib.util.module_from_spec(_PLACE)
+_PLACE.loader.exec_module(fixture_placement)
 
 
 def doctor_ready(cua):
@@ -218,7 +225,7 @@ def live_checks(*, progress=False):
                 ).stdout.splitlines()
                 if line.strip().isdigit()
             }
-            subprocess.run(["open", "-na", "TextEdit", str(path)], check=True)
+            fixture_placement.open_fixture_app("TextEdit", path)
             deadline = time.monotonic() + 8
             while time.monotonic() < deadline and fixture_pid is None:
                 after = {
@@ -235,6 +242,7 @@ def live_checks(*, progress=False):
                 time.sleep(0.2)
             if fixture_pid is None:
                 raise AssertionError("isolated TextEdit process did not start")
+            fixture_placement.place_fixture_window(fixture_pid)
             candidates = []
             deadline = time.monotonic() + 8
             while time.monotonic() < deadline and not candidates:
@@ -277,7 +285,7 @@ def live_checks(*, progress=False):
                 handle.close()
             if fixture_pid is not None:
                 try:
-                    os.kill(fixture_pid, signal.SIGTERM)
+                    fixture_placement.close_fixture_app(fixture_pid)
                 except ProcessLookupError:
                     pass
             path.unlink(missing_ok=True)

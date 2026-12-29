@@ -164,14 +164,16 @@ final class CursorOverlayVisibilityTests: XCTestCase {
     }
 
     func testFogStyleHaloAtRestAndNoneWhenPressed() {
-        let view = FogCursorView(frame: NSRect(x: 0, y: 0, width: 48, height: 48))
+        let arrow = FogCursorView.systemArrowSize()
+        let view = FogCursorView(frame: NSRect(x: 0, y: 0, width: arrow.width + 8, height: arrow.height + 8))
         view.setPressed(false)
         XCTAssertTrue(view.showsHalo)
         let restHalo = view.haloPixelCount()
-        XCTAssertGreaterThan(restHalo, 20, "resting fog pointer must draw a white halo")
+        XCTAssertGreaterThan(restHalo, 8, "resting pointer must draw a solid white outline")
         view.setPressed(true)
         XCTAssertFalse(view.showsHalo)
-        XCTAssertEqual(view.haloPixelCount(), 0, "pressed pointer must drop the halo")
+        XCTAssertEqual(view.haloPixelCount(), 0, "pressed pointer must drop the outline")
+        XCTAssertLessThan(view.arrowBounds().width, arrow.width, "press keeps the compact arrow")
     }
 
     func testSpeedProfilesScaleGlideAndDwell() {

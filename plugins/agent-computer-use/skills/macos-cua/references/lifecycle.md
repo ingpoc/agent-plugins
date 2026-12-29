@@ -98,7 +98,5 @@ Cache and proof screenshots live under `~/.cache/macos-cua/`. Retention defaults
 
 ## Test-app hygiene
 
-Live probes may launch Apple test apps or other fixtures. Quit each one
-immediately after its final assertion, before the next app can inherit its
-foreground window. Do not quit Cursor, the user's messenger, or a browser
+Live probes may launch Apple test apps or other fixtures. Open them in the background, small, and away from the frontmost user window, or on a secondary display when one exists. Quit each one immediately after its final assertion, before the next app can inherit its foreground window. Do not quit Cursor, the user's messenger, or a browser
 that still has the user's tabs.

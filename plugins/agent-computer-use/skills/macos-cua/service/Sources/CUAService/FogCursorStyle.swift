@@ -46,10 +46,41 @@ enum ACUSpeedProfile: String, CaseIterable {
     var fastSnapDistance: CGFloat { 40 }
 }
 
-/// Solid black fog pointer: white halo at rest, compact arrowhead when pressed.
+/// Crisp black arrow matching the macOS system pointer. White outline is a
+/// solid stroke. Pressed state keeps the compact arrowhead.
 final class FogCursorView: NSView {
-    static let haloWidth: CGFloat = 3.5
+    static let outlineWidth: CGFloat = 1.5
+    static let outlineBlurRadius: CGFloat = 0
+    static let shadowBlurRadius: CGFloat = 1
+    static let badgeSize: CGFloat = 14
+    static let badgeGap: CGFloat = 4
     private(set) var pressed = false
+
+    /// Opaque size of `NSCursor.arrow` on this display, in points.
+    static func systemArrowSize() -> CGSize {
+        let image = NSCursor.arrow.image
+        let width = max(Int(image.size.width.rounded()), 1)
+        let height = max(Int(image.size.height.rounded()), 1)
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ) else { return CGSize(width: 11, height: 18) }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        image.draw(in: NSRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)),
+                   from: .zero, operation: .copy, fraction: 1)
+        NSGraphicsContext.restoreGraphicsState()
+        var minX = width, minY = height, maxX = 0, maxY = 0
+        for y in 0..<height {
+            for x in 0..<width where (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.2 {
+                minX = min(minX, x); maxX = max(maxX, x)
+                minY = min(minY, y); maxY = max(maxY, y)
+            }
+        }
+        guard maxX >= minX, maxY >= minY else { return CGSize(width: 11, height: 18) }
+        return CGSize(width: maxX - minX + 1, height: maxY - minY + 1)
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -67,56 +98,71 @@ final class FogCursorView: NSView {
 
     var showsHalo: Bool { !pressed }
 
-    /// Procedural rounded pointer, tip at the top-left of the draw rect.
+    /// System-arrow silhouette. Tip sits at the top-left of `rect`.
+    /// Compact keeps the same tip and shrinks the body for the press state.
     static func arrowPath(in rect: NSRect, compact: Bool) -> CGPath {
-        let w = compact ? rect.width * 0.62 : rect.width
-        let h = compact ? rect.height * 0.62 : rect.height
-        let origin = CGPoint(x: rect.minX, y: rect.maxY)
-        let p = CGMutablePath()
-        p.move(to: origin)
-        p.addLine(to: CGPoint(x: origin.x + w * 0.18, y: origin.y - h * 0.72))
-        p.addQuadCurve(
-            to: CGPoint(x: origin.x + w * 0.38, y: origin.y - h * 0.58),
-            control: CGPoint(x: origin.x + w * 0.22, y: origin.y - h * 0.78)
-        )
-        p.addLine(to: CGPoint(x: origin.x + w * 0.52, y: origin.y - h * 0.92))
-        p.addQuadCurve(
-            to: CGPoint(x: origin.x + w * 0.70, y: origin.y - h * 0.78),
-            control: CGPoint(x: origin.x + w * 0.68, y: origin.y - h * 0.96)
-        )
-        p.addLine(to: CGPoint(x: origin.x + w * 0.42, y: origin.y - h * 0.46))
-        p.addLine(to: CGPoint(x: origin.x + w * 0.78, y: origin.y - h * 0.46))
-        p.addQuadCurve(
-            to: CGPoint(x: origin.x + w * 0.78, y: origin.y - h * 0.28),
-            control: CGPoint(x: origin.x + w * 0.92, y: origin.y - h * 0.37)
-        )
-        p.addLine(to: CGPoint(x: origin.x + w * 0.34, y: origin.y - h * 0.28))
-        p.closeSubpath()
-        return p
+        let scale = compact ? 0.72 : 1
+        let w = rect.width * scale
+        let h = rect.height * scale
+        let tip = CGPoint(x: rect.minX, y: rect.maxY)
+        // Traced from the opaque pixels of NSCursor.arrow (11 x 18 pt).
+        // Tip, left spine, notch, tail, then the right wing.
+        let unit: [(CGFloat, CGFloat)] = [
+            (0.10, 0.00),
+            (0.00, 0.82),
+            (0.40, 0.82),
+            (0.50, 1.00),
+            (0.80, 1.00),
+            (0.80, 0.76),
+            (1.00, 0.59),
+        ]
+        let path = CGMutablePath()
+        for (index, point) in unit.enumerated() {
+            let mapped = CGPoint(x: tip.x + point.0 * w, y: tip.y - point.1 * h)
+            if index == 0 { path.move(to: mapped) } else { path.addLine(to: mapped) }
+        }
+        path.closeSubpath()
+        return path
+    }
+
+    /// Arrow bounds in this view, used by geometry tests.
+    func arrowBounds() -> CGRect {
+        let path = Self.arrowPath(in: drawRect(), compact: pressed)
+        return path.boundingBoxOfPath
+    }
+
+    func drawRect() -> NSRect {
+        let pad = Self.outlineWidth + Self.shadowBlurRadius + 1
+        return bounds.insetBy(dx: pad, dy: pad)
     }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        let inset: CGFloat = pressed ? 10 : 6
-        let drawRect = bounds.insetBy(dx: inset, dy: inset)
-        let path = Self.arrowPath(in: drawRect, compact: pressed)
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        ctx.setShouldAntialias(true)
+        ctx.interpolationQuality = .none
+        layer?.contentsScale = scale
+        let path = Self.arrowPath(in: drawRect(), compact: pressed)
 
         if showsHalo {
             ctx.saveGState()
-            ctx.setShadow(offset: .zero, blur: Self.haloWidth + 1.5,
-                          color: NSColor.white.withAlphaComponent(0.95).cgColor)
+            ctx.setShadow(offset: .zero, blur: Self.outlineBlurRadius, color: nil)
             ctx.addPath(path)
-            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.92).cgColor)
-            ctx.setLineWidth(Self.haloWidth)
-            ctx.setLineJoin(.round)
+            ctx.setStrokeColor(NSColor.white.cgColor)
+            ctx.setLineWidth(Self.outlineWidth)
+            ctx.setLineJoin(.miter)
+            ctx.setLineCap(.butt)
             ctx.strokePath()
             ctx.restoreGState()
         }
 
         ctx.saveGState()
-        ctx.setShadow(offset: CGSize(width: 0, height: -1.5), blur: pressed ? 1.5 : 3.5,
-                      color: NSColor.black.withAlphaComponent(0.45).cgColor)
+        ctx.setShadow(
+            offset: CGSize(width: 0, height: -0.5),
+            blur: Self.shadowBlurRadius,
+            color: NSColor.black.withAlphaComponent(0.28).cgColor
+        )
         ctx.addPath(path)
         ctx.setFillColor(NSColor.black.cgColor)
         ctx.fillPath()
