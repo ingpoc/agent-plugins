@@ -2,6 +2,11 @@
 
 Built from commit history (`git log -- plugins/comet-control`). Dates are commit dates.
 
+## 0.1.29
+
+- CLI quickstart: one start, send, closeout flow; its example.com click uses "Learn more".
+- First click after start: wait out the viewport resize animation (bounded 1 s) instead of failing ACTIONABILITY_UNSTABLE.
+
 ## 0.1.28
 
 - Bound leased CDP commands and quarantine unknown-outcome timeouts so closeout and expiry reaping can progress; retain ownership until exact window/tab absence is proved.

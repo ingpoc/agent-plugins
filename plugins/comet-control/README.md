@@ -6,7 +6,7 @@ Portable [Agent Plugin](https://agent-plugins.org/specification). Install: [`AGE
 
 ## Overview
 
-**Purpose.** Gives each agent one leased, visible Perplexity Comet window. Agents drive and verify web apps through it, and other tabs, other agents, and Google Chrome stay untouched. A local broker (`plugin/comet_control/native/broker.py`) pairs with an unpacked Comet extension (`plugin/comet_control/extension/`). Agents call the lease controller (`skills/comet-control/scripts/durable_lease_controller.py start|send|status|closeout`) as the `comet-control` skill describes. There is no MCP server.
+**Purpose.** One leased, visible Perplexity Comet window per agent; other tabs, agents, and Google Chrome stay untouched. Local broker (`plugin/comet_control/native/broker.py`) pairs with unpacked Comet extension (`plugin/comet_control/extension/`). CLI start → send → closeout: [quickstart](skills/comet-control/references/fast-path.md). No MCP server.
 
 **Requirements.** macOS, [Perplexity Comet](https://www.perplexity.ai/comet) installed and opened at least once, and `python3`. The one-time extension load uses the `agent-computer-use` plugin, or you can do it by hand. The tests also need `websockets==16.0` and `Pillow`.
 
