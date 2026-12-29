@@ -40,6 +40,7 @@ enum PlanArgumentValidation {
         Field("runtimeContract", .any),
         Field("allow_unlanded", .boolean),
         Field("speed", .string(nonEmpty: true)),
+        Field("skip_settle", .boolean),
     ]
 
     static let speeds: Set<String> = ["deliberate", "balanced", "fast"]

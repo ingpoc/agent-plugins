@@ -214,7 +214,8 @@ class VisualCheck:
 
 def apply_visual_result(payload: dict[str, Any], visual: dict[str, Any], ax_ok: bool) -> dict[str, Any]:
     """Fold the image comparison into the act payload."""
-    payload["visual"] = visual
+    slim_visual = {key: visual[key] for key in ("changed", "changed_ratio", "bbox") if key in visual}
+    payload["visual"] = slim_visual
     if visual.get("changed") is None:
         if payload.get("dispatched"):
             payload.update(ok=False, verified=False, completion="unverified",

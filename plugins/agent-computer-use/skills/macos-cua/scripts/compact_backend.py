@@ -98,8 +98,23 @@ def slim_mcp_payload(payload: Any, *, geometry: bool = False) -> Any:
     if isinstance(out.get("text"), str):
         out["text"] = compact_ax_text(out["text"], geometry=geometry)
     if out.get("ok") is True:
-        for key in ("error", "error_type", "expect", "completion", "method"):
+        for key in ("error", "error_type", "expect", "completion", "method", "dispatched"):
             out.pop(key, None)
+        results = out.get("results")
+        if isinstance(results, list) and len(results) == 1 and isinstance(results[0], dict) and results[0].get("ok") is True:
+            out.pop("results", None)
+    if out.get("error_type") == "no_visual_change":
+        visual = out.get("visual")
+        if isinstance(visual, dict):
+            visual = dict(visual)
+            visual.pop("compared", None)
+            out["visual"] = visual
+        failure = out.get("failure")
+        completed = None
+        if isinstance(failure, dict):
+            completed = failure.get("completed_steps")
+        out["failure"] = {"completed_steps": completed or 0}
+        out["text"] = "no_visual_change: region unchanged; do not claim done."
     return _drop_nulls(out)
 
 
@@ -311,20 +326,34 @@ class CUABackend:
         return preflight_plan(client, probe_params)
 
     def act(self, app: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        started = time.monotonic()
+        started = time.perf_counter()
         self._verify_ms = 0
+        self._verify_ran = False
+        self._phases = {
+            "resolve": 0, "dispatch": 0, "settle": 0, "verify": 0, "delta": 0,
+        }
         self._act_speed = "balanced"
         raw = self._act_raw(app, arguments)
-        if isinstance(raw, dict):
-            raw["timings_ms"] = {
-                "total": int(round((time.monotonic() - started) * 1000)),
-                "verify": int(getattr(self, "_verify_ms", 0) or 0),
-            }
-            log_act_timings(app, getattr(self, "_act_speed", "balanced"), raw)
-        return slim_mcp_payload(
+        delta_started = time.perf_counter()
+        slim = slim_mcp_payload(
             raw,
             geometry=isinstance(arguments, dict) and arguments.get("geometry") is True,
         )
+        self._phases["delta"] = max(0, int(round((time.perf_counter() - delta_started) * 1000)))
+        if self._verify_ran and self._verify_ms <= 0:
+            self._verify_ms = 1
+        self._phases["verify"] = int(self._verify_ms)
+        if isinstance(slim, dict):
+            slim["timings_ms"] = {
+                "resolve": int(self._phases.get("resolve") or 0),
+                "dispatch": int(self._phases.get("dispatch") or 0),
+                "settle": int(self._phases.get("settle") or 0),
+                "verify": int(self._phases.get("verify") or 0),
+                "delta": int(self._phases.get("delta") or 0),
+                "total": max(1, int(round((time.perf_counter() - started) * 1000))),
+            }
+            log_act_timings(app, getattr(self, "_act_speed", "balanced"), slim)
+        return slim
 
     def _act_raw(self, app: str, arguments: dict[str, Any]) -> dict[str, Any]:
         speed, speed_error = resolve_speed(arguments)
@@ -463,6 +492,7 @@ class CUABackend:
                 refused = self._preflight(client, app, steps, arguments)
                 if refused:
                     return refused
+            dispatch_started = time.perf_counter()
             if native_steps and use_execute_plan:
                 # Pin keyboard plans to the observed window so press_key /
                 # type_text children cannot land in a sibling window after a
@@ -658,6 +688,15 @@ class CUABackend:
                 )
 
             results = prefix + results
+            dispatch_ms = int(round((time.perf_counter() - dispatch_started) * 1000)) if "dispatch_started" in locals() else 0
+            settle_ms = 0
+            for item in results:
+                settled = item.get("settled") if isinstance(item, dict) else None
+                if isinstance(settled, dict):
+                    settle_ms += int(settled.get("elapsed_ms") or 0)
+            self._phases["dispatch"] = dispatch_ms
+            self._phases["settle"] = settle_ms
+            self._phases["resolve"] = max(0, int(round((time.perf_counter() - dispatch_started) * 1000)) - dispatch_ms) if "dispatch_started" in locals() else 0
             if takeover is not None:
                 if check is not None:
                     check.cleanup()
@@ -690,7 +729,8 @@ class CUABackend:
             )
             if partial:
                 dispatched = True
-            verify_started = time.monotonic()
+            verify_started = time.perf_counter()
+            self._verify_ran = bool(dispatched and not partial and effectful and ax_supported)
             if dispatched and not partial and effectful and ax_supported:
                 # AX trees can lag shell and TextEdit updates. Wait on the
                 # service AX observer / changed-signal, with a <=50 ms fallback
@@ -728,7 +768,8 @@ class CUABackend:
                         if getattr(exc, "code", None) == -32001:
                             after = {"running": False}
                         break
-            self._verify_ms = int(round((time.monotonic() - verify_started) * 1000))
+            elapsed_verify = (time.perf_counter() - verify_started) * 1000
+            self._verify_ms = max(1, int(round(elapsed_verify))) if self._verify_ran else 0
             text = str(after.get("text") or "") if isinstance(after, dict) else ""
             if partial:
                 verified = False
@@ -801,7 +842,7 @@ class CUABackend:
                     payload["completion"] = "unverified"
                     delta = action_state_text(before_text, text) if effectful else ""
                     prefix = "allow_unverified: dispatched; do not claim done."
-                    if delta.startswith("Changes during action") or delta.startswith("No changes during action"):
+                    if delta.startswith("Δ") or delta.startswith("Changes during action") or delta.startswith("No changes during action"):
                         body = prefix + "\n" + delta
                     else:
                         body = prefix + " One fresh state only if labels unknown; else retry act."

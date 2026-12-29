@@ -42,8 +42,33 @@ SUCCESS = {
     "ok": True,
     "verified": True,
     "dispatched": True,
-    "text": "Changes during action. IDs shown are current; omitted IDs are stale, use labels or state for other targets.\n~ [7] AXStaticText value=\"56\"",
-    "results": [{"ok": True, "method": "ax-press"}],
+    "text": "Δ\n~ [7] AXStaticText value=\"56\"",
+    "results": [{"ok": True, "method": "ax-press", "dispatched": True}],
+    "timings_ms": {"resolve": 12, "dispatch": 140, "settle": 0, "verify": 8, "delta": 2, "total": 162},
+}
+
+LIVE_SUCCESS = {
+    "ok": True,
+    "verified": True,
+    "dispatched": True,
+    "text": (
+        "Δ\n~ [12] AXTextArea: text changed; new[0:24]; length 18 -> 24; "
+        "excerpt=\"The quick brown fox ju\""
+    ),
+    "results": [{"ok": True, "dispatched": True, "method": "ax-press"}],
+}
+
+LIVE_FAILURE = {
+    "ok": False,
+    "verified": False,
+    "dispatched": True,
+    "error_type": "no_visual_change",
+    "text": "reason: no_visual_change\nhint: Dispatched but the target region looks unchanged",
+    "visual": {"changed": False, "changed_ratio": 0.0, "compared": {"w": 1440, "h": 900}},
+    "failure": {
+        "completed_steps": 1,
+        "expected_target": {"op": "click", "label": "Save", "app": "TextEdit", "expect": {"visual_change": True}},
+    },
 }
 
 FAILURE = fail_feedback.apply_failure_feedback(
@@ -81,16 +106,22 @@ class TokenBudgetTests(unittest.TestCase):
         act = next(tool for tool in tools if tool["name"] == "act")
         self.assertLessEqual(token_count(listed), 1900, token_count(listed))
         self.assertLessEqual(token_count(compact(act["inputSchema"])), 950)
+        self.assertNotIn("type", act["inputSchema"]["properties"]["speed"])
         self.assertLessEqual(token_count(compact(act["outputSchema"])), 220)
         self.assertLessEqual(token_count(compact(act)), 1300)
 
     def test_recorded_success_failure_and_multiline_delta_stay_within_budget(self):
-        success = compact_backend.slim_mcp_payload(SUCCESS)
-        failure = compact_backend.slim_mcp_payload(FAILURE)
+        success = compact_backend.slim_mcp_payload(LIVE_SUCCESS)
+        failure = compact_backend.slim_mcp_payload(LIVE_FAILURE)
         delta = state_delta.action_state_text(MULTILINE_BEFORE, MULTILINE_AFTER)
-        self.assertLessEqual(token_count(compact(success)), 180, compact(success))
-        self.assertLessEqual(token_count(compact(failure)), 340, compact(failure))
-        self.assertTrue(delta.startswith("Changes during action"), delta)
+        self.assertLessEqual(token_count(compact(success)), 80, compact(success))
+        self.assertLessEqual(token_count(compact(failure)), 180, compact(failure))
+        self.assertTrue(delta.startswith("Δ"), delta)
+        self.assertNotIn("IDs shown are current", compact(success))
+        self.assertNotIn("results", success)
+        self.assertNotIn("dispatched", success)
+        self.assertNotIn("compared", compact(failure))
+        self.assertNotIn("expected_target", compact(failure))
         self.assertLessEqual(token_count(delta), 150, delta)
         self.assertLess(len(delta), 400)
 
@@ -101,7 +132,7 @@ class EfficiencyFixTests(unittest.TestCase):
 
     def test_multiline_delta_parser_does_not_fall_back_to_full_tree(self):
         result = state_delta.action_state_text(MULTILINE_BEFORE, MULTILINE_AFTER)
-        self.assertTrue(result.startswith("Changes during action"), result)
+        self.assertTrue(result.startswith("Δ"), result)
         self.assertNotEqual(result, MULTILINE_AFTER)
         self.assertLess(len(result), 400)
 
@@ -136,15 +167,16 @@ class EfficiencyFixTests(unittest.TestCase):
         self.assertNotIn("null", encoded)
         self.assertNotIn("cursor_landing", encoded)
         self.assertNotIn("{1,2 3x4}", payload["text"])
-        self.assertEqual(payload["results"], [{"ok": True, "method": "ax-press"}])
+        self.assertNotIn("results", payload)
+        self.assertNotIn("dispatched", payload)
 
     def test_failure_text_does_not_repeat_structured_failure(self):
         self.assertEqual(
             FAILURE["text"],
             "reason: target_missing\nhint: " + fail_feedback._REASON_HINTS[fail_feedback.TARGET_MISSING],
         )
-        self.assertEqual(FAILURE["failure"]["expected_target"]["label"], "Save")
-        self.assertTrue(FAILURE["failure"]["observation"]["candidates"])
+        self.assertEqual(FAILURE["failure"]["target"]["label"], "Save")
+        self.assertTrue(FAILURE["failure"].get("candidates"))
         self.assertNotIn("nearby:", FAILURE["text"])
         self.assertNotIn("tried:", FAILURE["text"])
 

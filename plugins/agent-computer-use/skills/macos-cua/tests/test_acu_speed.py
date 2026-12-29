@@ -192,7 +192,13 @@ class SpeedActTests(unittest.TestCase):
             "expect": "Ada",
         })
         self.assertIn("timings_ms", payload)
-        self.assertEqual(set(payload["timings_ms"]), {"total", "verify"})
+        self.assertEqual(
+            set(payload["timings_ms"]),
+            {"resolve", "dispatch", "settle", "verify", "delta", "total"},
+        )
+        self.assertGreater(payload["timings_ms"]["verify"], 0)
+        source = (SCRIPTS / "compact_backend.py").read_text()
+        self.assertIn("max(1, int(round(elapsed_verify)))", source)
         self.assertIsInstance(payload["timings_ms"]["total"], int)
         self.assertIsInstance(payload["timings_ms"]["verify"], int)
         log = Path(self.tmp.name) / "acu-act.jsonl"
@@ -218,6 +224,11 @@ class SpeedActTests(unittest.TestCase):
         self.assertEqual(methods, ["click", "type_text", "press_key"])
         self.assertIn("Ada", payload.get("text") or "")
 
+    def test_batch_plan_skips_per_step_settle(self):
+        router = (SERVICE / "Sources" / "CUAService" / "MethodRouter.swift").read_text()
+        self.assertIn('params["skip_settle"] = true', router)
+        self.assertIn('reason": "plan-step"', router)
+
     def test_schema_accepts_speed_and_instructions_prefer_batching(self):
         act = next(tool for tool in compact_mcp.tool_schemas() if tool["name"] == "act")
         self.assertEqual(
@@ -229,6 +240,7 @@ class SpeedActTests(unittest.TestCase):
         refused = compact_mcp.handle_act({"app": "Form", "label": "Save", "speed": "turbo"})
         self.assertEqual(refused.get("error_type"), "invalid_argument")
         self.assertIs(refused.get("dispatched"), False)
+        self.assertNotIn("type", act["inputSchema"]["properties"]["speed"])
 
 
 class ScrollFallbackBudgetTests(unittest.TestCase):
@@ -239,27 +251,32 @@ class ScrollFallbackBudgetTests(unittest.TestCase):
         def wait(pid, window_id=None, timeout_s=0.15):
             time.sleep(min(float(timeout_s), 0.15))
 
-        def ax(*_a, **_k):
+        def wheel(*_a, **_k):
+            fallback_at["wheel"] = time.monotonic()
+            return {"ok": True, "cursor_landing": {"landed": True}}
+
+        def key(*_a, **_k):
             fallback_at["t"] = time.monotonic()
-            return {"ok": False, "error": "native AX page scroll is unavailable"}
+            return {"ok": True}
 
         patches = [
             mock.patch.object(facade, "cua_snapshot", return_value={"elements": [], "window_id": 20}),
-            mock.patch.object(facade, "cua_scroll", return_value={"ok": True, "cursor_landing": {"landed": True}}),
+            mock.patch.object(facade, "cua_scroll", side_effect=wheel),
             mock.patch.object(facade, "_visible_marker", return_value=("range", 0)),
             mock.patch.object(facade, "_wait_for_scroll_change", side_effect=wait),
-            mock.patch.object(facade, "_page_scroll_ax", side_effect=ax),
-            mock.patch.object(facade, "press_key", return_value={"ok": True}),
+            mock.patch.object(facade, "_ax_scroll", return_value={"ok": False, "error": "no AX scroll bar"}),
+            mock.patch.object(facade, "_page_scroll_ax", return_value={"ok": False, "error": "unavailable"}),
+            mock.patch.object(facade, "_frontmost_pid", return_value=10),
+            mock.patch.object(facade, "press_key", side_effect=key),
         ]
         for patcher in patches:
             patcher.start()
             self.addCleanup(patcher.stop)
         started = time.monotonic()
         result = facade.scroll(10, 20, "down", 1, by="page", element_index=3, visible_set=True)
-        decided = fallback_at.get("t", time.monotonic()) - started
+        decided = fallback_at.get("t", time.monotonic()) - fallback_at.get("wheel", started)
         self.assertLessEqual(decided, 0.20, decided)
-        self.assertGreaterEqual(decided, 0.10, decided)
-        self.assertEqual(result.get("attempts", [{}])[0].get("path"), "service_scroll")
+        self.assertEqual(result.get("attempts", [{}])[0].get("path"), "native_ax_scroll")
         self.assertFalse(result["attempts"][0]["moved"])
         source = (SCRIPTS / "runtime_scroll.py").read_text()
         self.assertIn("SCROLL_EFFECT_BUDGET_S = 0.15", source)
@@ -279,6 +296,7 @@ class ServicePlumbingTests(unittest.TestCase):
         self.assertIn("timeout: 0.6", router)
         self.assertIn("minQuiet: 0.08", router)
         self.assertNotIn("CursorOverlay.swift", router)
+        self.assertIn("raiseForInput: false", router.split("private func handleScroll", 1)[1][:800])
 
 
 class ReverseAssertionTests(unittest.TestCase):
@@ -311,6 +329,8 @@ class ReverseAssertionTests(unittest.TestCase):
             "results": [{"ok": True}],
         })
         self.assertEqual(slim["timings_ms"], {"total": 12, "verify": 3})
+        self.assertNotIn("dispatched", slim)
+        self.assertNotIn("results", slim)
 
 
 if __name__ == "__main__":

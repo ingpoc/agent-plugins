@@ -9,9 +9,10 @@ import sys
 import time
 from pathlib import Path
 
-# Wheel-first: decide "no effect" from AX scroll position / visible rows
-# within this budget, then fall back. Not the old 0.6 s poll.
+# AX scroll-bar / AX scroll action first. Wheel only when AX cannot move.
+# Decide "no effect" within this budget, then fall back.
 SCROLL_EFFECT_BUDGET_S = 0.15
+_WHEEL_MISS: set[tuple[int, int]] = set()
 
 
 def _page_scroll_ax(pid, window_id, element_index, direction, amount, observation=None):
@@ -88,21 +89,15 @@ def scroll(
     page = by == "page" and element_index is not None and snap is not None
     before = (_visible_marker(pid, window_id, element_index, snap, direction, visible_set)
                   if page else None)
-    gestured = cua_scroll(
-        pid, direction, amount, by=by, element_index=element_index, x=x, y=y,
-        window_id=window_id,
-    )
     if not page:
-        return gestured
-    horizontal = str(direction).lower() in ("left", "right")
-    wheel_ok = gestured.get("ok") is not False and not gestured.get("error")
-    # The wheel RPC has no horizontal axis on older services; left/right then
-    # start the ladder at the AX page action instead of stopping here.
-    if not wheel_ok and not (horizontal and "Invalid direction" in str(gestured.get("error"))):
-        return gestured
-    landing = gestured.get("cursor_landing")
+        return cua_scroll(
+            pid, direction, amount, by=by, element_index=element_index, x=x, y=y,
+            window_id=window_id,
+        )
+    landing = None
     measurable = before is not None
     attempts = []
+    cache_key = (int(pid), int(window_id or 0))
 
     def moved():
         if not measurable:
@@ -122,20 +117,41 @@ def scroll(
         _log_scroll_path(out)
         return out
 
-    # Wheel first. The RPC is accepted even when a text view ignores it, so
-    # judge by AX scroll position or visible rows. Fall back only when the
-    # wheel has no effect, and decide that within SCROLL_EFFECT_BUDGET_S.
-    attempts.append({"path": "service_scroll", "ok": wheel_ok, "error": gestured.get("error"),
-                     "moved": moved() if wheel_ok else False})
-    if attempts[-1]["moved"]:
-        return done(gestured, "service_scroll")
-    ax = _page_scroll_ax(pid, window_id, element_index, direction, amount, observation=snap)
+    # AX scroll bar / AX page action first: instant and works in the background.
+    ax = _ax_scroll(pid, window_id, element_index, direction, amount, observation=snap)
     attempts.append({"path": "native_ax_scroll", "ok": bool(ax.get("ok")),
                      "error": ax.get("error"), "moved": moved() if ax.get("ok") else False})
-    if ax.get("ok") and (attempts[-1]["moved"] or not measurable):
+    if ax.get("ok") and attempts[-1]["moved"]:
         return done(ax, "native_ax_scroll")
+    skip_wheel = cache_key in _WHEEL_MISS
+    gestured = {"ok": False, "error": "wheel skipped after earlier miss"}
+    wheel_ok = False
+    if not skip_wheel:
+        gestured = cua_scroll(
+            pid, direction, amount, by=by, element_index=element_index, x=x, y=y,
+            window_id=window_id,
+        )
+        landing = gestured.get("cursor_landing")
+        horizontal = str(direction).lower() in ("left", "right")
+        wheel_ok = gestured.get("ok") is not False and not gestured.get("error")
+        if not wheel_ok and not (horizontal and "Invalid direction" in str(gestured.get("error"))):
+            return gestured
+        attempts.append({"path": "service_scroll", "ok": wheel_ok, "error": gestured.get("error"),
+                         "moved": moved() if wheel_ok else False})
+        if attempts[-1]["moved"]:
+            return done(gestured, "service_scroll")
+        _WHEEL_MISS.add(cache_key)
+    else:
+        attempts.append({"path": "service_scroll", "ok": False, "error": "cached wheel miss",
+                         "moved": False})
     key = {"down": "pagedown", "up": "pageup"}.get(str(direction).lower())
-    if key:
+    background = str(delivery_mode or "background").lower() != "foreground"
+    frontmost = False
+    try:
+        frontmost = _frontmost_pid() == int(pid)
+    except Exception:
+        frontmost = False
+    if key and (not background or frontmost):
         pressed = press_key(pid, window_id, key, "background")
         key_ok = pressed.get("ok") is not False and not pressed.get("error")
         attempts.append({"path": "page-key", "ok": key_ok, "error": pressed.get("error"),
@@ -149,6 +165,59 @@ def scroll(
            "moved": False, "cursor_landing": landing, "engine": "CUAService"}
     _log_scroll_path(out)
     return out
+
+
+def _ax_scroll(pid, window_id, element_index, direction, amount, observation=None):
+    """Set the AX scroll bar, else perform the AX page-scroll action."""
+    barred = _set_scroll_bar(pid, window_id, element_index, direction, amount, observation)
+    if barred.get("ok"):
+        return barred
+    return _page_scroll_ax(pid, window_id, element_index, direction, amount, observation=observation)
+
+
+def _set_scroll_bar(pid, window_id, element_index, direction, amount, observation=None):
+    """Nudge AXScrollArea/AXScrollBar AXValue. Instant and background-safe."""
+    snap = observation if observation is not None else snapshot(
+        pid, window_id, max_elements=max(80, int(element_index) + 1)
+    )
+    if not isinstance(snap, dict) or snap.get("error"):
+        return {"ok": False, "error": "no scroll-bar observation"}
+    snap["window_id"] = snap.get("window_id") or window_id
+    try:
+        resolved, error = _resolve_native_ax_element(pid, snap, element_index)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    if error:
+        return {"ok": False, "error": error}
+    element, services = resolved
+    horizontal = str(direction).lower() in ("left", "right")
+    current = element
+    bar = None
+    for _ in range(8):
+        bar = _ax_value(current, "AXHorizontalScrollBar" if horizontal else "AXVerticalScrollBar", services)
+        if bar is not None:
+            break
+        current = _ax_value(current, "AXParent", services)
+        if current is None:
+            break
+    if bar is None:
+        return {"ok": False, "error": "no AX scroll bar"}
+    value = _ax_value(bar, "AXValue", services)
+    if value is None:
+        return {"ok": False, "error": "scroll bar value unreadable"}
+    try:
+        step = 0.1 * max(1, int(amount))
+    except (TypeError, ValueError):
+        step = 0.1
+    delta = step if str(direction).lower() in ("down", "right") else -step
+    nxt = min(1.0, max(0.0, float(value) + delta))
+    try:
+        err = services.AXUIElementSetAttributeValue(bar, "AXValue", nxt)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    if err not in (0, None):
+        return {"ok": False, "error": f"AX scroll bar set failed: {err}"}
+    return {"ok": True, "accepted": True, "path": "ax-scroll-bar", "value": nxt}
 
 
 def _wait_for_scroll_change(pid, window_id=None, timeout_s=SCROLL_EFFECT_BUDGET_S):

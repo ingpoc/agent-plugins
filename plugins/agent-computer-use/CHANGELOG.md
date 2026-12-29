@@ -4,7 +4,8 @@
 - Post-act verification waits on an AX notification / changed-signal in the service, with a fallback poll of at most 50 ms, and returns as soon as the expected change is observed. The previous 200 ms poll is gone.
 - Agents are told to batch common sequences (click a field, type, Enter) in one `act` so the plan returns one compact delta.
 - `act` structured results include compact `timings_ms` (`total`, `verify`), also appended to `~/.cache/macos-cua/acu-act.jsonl`.
-- Verified scroll stays wheel-first and judges effect by AX scroll position or visible rows. The service event-driven wait decides a no-effect fallback within 150 ms; key scroll runs only after the wheel (and AX page action) have no effect.
+- Verified scroll prefers AX scroll-bar value or an AX scroll action, then wheel, and caches a wheel miss per window. Background scroll never raises the app and does not send Page keys unless the app is already frontmost. A no-effect decision stays within 150 ms.
+- `act` timings report resolve, dispatch, settle, verify, delta, and total. Success payloads drop the delta preamble, old ranges, single-step `results`, and `dispatched` when `ok`. `no_visual_change` failures keep `error_type`, a one-line hint, and `completed_steps`.
 
 ## 0.2.176
 

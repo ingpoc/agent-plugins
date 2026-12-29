@@ -247,6 +247,7 @@ class CUAServiceRuntimeTests(unittest.TestCase):
         self.assertEqual(client.calls[-1], ("type_text", {"app": BUNDLE, "text": "a\nb", "windowId": 77}))
 
     def test_scroll_element_and_point_contract(self):
+        getattr(macos_cua, "_WHEEL_MISS", set()).clear()
         res, client = self._run({"get_app_state": _state(), "scroll": {"ok": True}}, macos_cua.scroll, 4242, 77, "down", 2,
                                 by="page", element_index=1)
         self.assertEqual([c[0] for c in client.calls], ["get_app_state", "scroll"])

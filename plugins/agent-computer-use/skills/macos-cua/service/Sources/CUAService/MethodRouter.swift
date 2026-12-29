@@ -337,6 +337,9 @@ final class MethodRouter: @unchecked Sendable {
             if let speed = req.param("speed") as String? {
                 params["speed"] = params["speed"] ?? speed
             }
+            // Plans verify once at the end. Skip per-step click settle so a
+            // batched click/type/Enter stays cheaper than three separate acts.
+            params["skip_settle"] = true
             let child = JSONRPCRequest(
                 jsonrpc: "2.0",
                 method: method,
@@ -1027,6 +1030,20 @@ final class MethodRouter: @unchecked Sendable {
             return result
         }
 
+        if (req.param("skip_settle") as Bool?) == true {
+            var result = pressResult
+            result["cursor_landing"] = lastLanding?.dict as Any
+            result["settled"] = [
+                "settled": true,
+                "elapsed_ms": 0,
+                "notifications": 0,
+                "reason": "plan-step",
+            ]
+            result["label"] = label as Any
+            result["element_index"] = (target?.index ?? elementIndex) as Any
+            return result
+        }
+
         // Settle. Balanced keeps timeout: 0.6 and minQuiet: 0.08.
         let settled = await settleEngine.waitForQuiescence(
             app: resolved.axApp,
@@ -1151,7 +1168,8 @@ final class MethodRouter: @unchecked Sendable {
         else {
             throw RPCMethodError(code: -32602, message: "Missing app or direction")
         }
-        let resolved = try appResolver.resolve(app, raiseForInput: true, windowID: pinnedWindowID(req))
+        // Background scroll must not raise or activate the app.
+        let resolved = try appResolver.resolve(app, raiseForInput: false, windowID: pinnedWindowID(req))
         screenshotCapture.invalidate()
         let snapshot = axTree.walk(
             axApp: resolved.axApp,

@@ -146,8 +146,12 @@ def log_act_timings(app: str, speed: str, payload: dict[str, Any]) -> None:
             "ok": payload.get("ok") is True,
             "verified": payload.get("verified") is True,
             "timings_ms": {
-                "total": int(timings.get("total") or 0),
+                "resolve": int(timings.get("resolve") or 0),
+                "dispatch": int(timings.get("dispatch") or 0),
+                "settle": int(timings.get("settle") or 0),
                 "verify": int(timings.get("verify") or 0),
+                "delta": int(timings.get("delta") or 0),
+                "total": int(timings.get("total") or 0),
             },
         }
         with (root / "acu-act.jsonl").open("a", encoding="utf-8") as handle:

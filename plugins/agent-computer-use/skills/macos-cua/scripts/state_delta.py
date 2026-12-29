@@ -80,14 +80,13 @@ def _text_change(old: str, current: tuple[str, str]) -> str | None:
     while suffix < limit - start and old_value[-suffix - 1] == new_value[-suffix - 1]:
         suffix += 1
     old_end, new_end = len(old_value) - suffix, len(new_value) - suffix
-    excerpt_start = max(0, start - 32)
-    excerpt_end = min(len(new_value), max(start + 32, new_end), excerpt_start + 160)
+    excerpt_start = max(0, start - 8)
+    excerpt_end = min(len(new_value), excerpt_start + 24)
     excerpt = json.dumps(new_value[excerpt_start:excerpt_end], ensure_ascii=False)
     node = _NODE.fullmatch(current[0])
     return (f"~ [{node.group('index')}] {updated[0].strip()}: text changed; "
-            f"character ranges (0-based, end-exclusive) old[{start}:{old_end}] -> new[{start}:{new_end}]; "
-            f"length {len(old_value)} -> {len(new_value)}; "
-            f"current excerpt[{excerpt_start}:{excerpt_end}]={excerpt} (excerpt, not full value)")
+            f"new[{start}:{new_end}]; length {len(old_value)} -> {len(new_value)}; "
+            f"excerpt={excerpt}")
 
 
 def compact_ax_text(text: str, *, geometry: bool = False) -> str:
@@ -114,9 +113,7 @@ def action_state_text(before: str, after: str) -> str:
     before_semantics = [semantic for _, semantic in before_nodes]
     after_semantics = [semantic for _, semantic in after_nodes]
     matcher = SequenceMatcher(None, before_semantics, after_semantics, autojunk=False)
-    lines = [
-        "Changes during action. IDs shown are current; omitted IDs are stale, use labels or state for other targets."
-    ]
+    lines = ["Δ"]
     changed = False
     for tag, old_start, old_end, new_start, new_end in matcher.get_opcodes():
         if tag == "equal":
@@ -133,7 +130,6 @@ def action_state_text(before: str, after: str) -> str:
             marker = "+" if tag == "insert" else "~"
             lines.extend(f"{marker} {after_nodes[index][0]}" for index in range(new_start, new_end))
     if not changed:
-        unchanged = "No changes during action. IDs omitted here are stale; use labels or state for other targets."
-        return unchanged if len(unchanged) <= len(after) else after
+        return after
     delta = "\n".join(lines)
     return after if len(delta) > len(after) else delta

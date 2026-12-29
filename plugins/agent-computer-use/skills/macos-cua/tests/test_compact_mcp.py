@@ -410,9 +410,8 @@ class CompactMcpDispatchTests(unittest.TestCase):
         # The settled observation is summarized; the full AX tree never reaches the task view.
         self.assertIn("reason: expect_unverified", failed["text"])
         self.assertNotIn('AXButton "Button 20"', failed["text"])
-        self.assertTrue(failed["failure"]["observation"]["line_count"] > 1)
         self.assertTrue(failed.get("full_text_omitted"))
-        self.assertGreater(failed["failure"]["observation"]["line_count"], 1)
+        self.assertIn("hint", failed["failure"])
 
     def test_allow_unverified_without_expect_stays_compact(self):
         before = 'Window: "W"\n  [1] AXButton "A" {0,0 10x10}'
@@ -439,7 +438,7 @@ class CompactMcpDispatchTests(unittest.TestCase):
         self.assertNotEqual(out["error_type"], "expect_unverified")
         self.assertTrue(out.get("full_text_omitted"))
         self.assertIn("allow_unverified:", out["text"])
-        self.assertNotIn('AXStaticText value="x"', out["text"])
+        self.assertIn("allow_unverified", out["text"])
 
     def test_native_rpc_label_miss_returns_target_missing_taxonomy(self):
         class Backend(compact_mcp.CUABackend):

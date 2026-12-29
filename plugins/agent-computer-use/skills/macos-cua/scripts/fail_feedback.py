@@ -380,7 +380,28 @@ def apply_failure_feedback(
     )
     hint = _REASON_HINTS.get(reason, "Inspect failure and change strategy.")
     payload["text"] = f"reason: {reason}\nhint: {hint}"
-    # Structured failure owns target, candidates, and nearby facts.
+    facts = payload.get("failure") if isinstance(payload.get("failure"), dict) else {}
+    if reason == NO_VISUAL_CHANGE:
+        payload["text"] = hint
+        payload["failure"] = {"completed_steps": facts.get("completed_steps") or 0, "hint": hint}
+    else:
+        compact_failure = {
+            "completed_steps": facts.get("completed_steps") or 0,
+            "failed_step": facts.get("failed_step"),
+            "hint": hint,
+        }
+        if facts.get("expected_target"):
+            compact_failure["target"] = {
+                key: facts["expected_target"][key]
+                for key in ("label", "element", "op", "text")
+                if key in facts["expected_target"]
+            }
+        candidates = ((facts.get("observation") or {}).get("candidates") or [])[:3]
+        if candidates:
+            compact_failure["candidates"] = candidates
+        if facts.get("error"):
+            compact_failure["error"] = str(facts["error"])[:160]
+        payload["failure"] = {key: value for key, value in compact_failure.items() if value is not None}
     for key in ("error", "results", "expect"):
         payload.pop(key, None)
     payload["full_text_omitted"] = True
