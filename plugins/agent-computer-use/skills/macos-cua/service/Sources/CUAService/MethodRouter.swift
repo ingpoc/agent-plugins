@@ -20,6 +20,8 @@ final class MethodRouter: @unchecked Sendable {
     private let inputActions: InputActions
     private let logger: Logger
     private var requestRunning = false
+    /// Shared across execute_plan and sequential MCP plans (takeover_probe).
+    let takeoverGuard = UserTakeoverGuard()
     var voiceControl: (@MainActor (String) async -> [String: Any])?
 
     init(
@@ -45,7 +47,7 @@ final class MethodRouter: @unchecked Sendable {
     static let cursorControlMethods: Set<String> = ["cursor_status", "configure_cursor"]
     /// Methods that never move the tip: no action bracket, so observers
     /// polling them neither show the tip nor extend its idle countdown.
-    static let nonActionMethods: Set<String> = ["runtime_contract", "list_apps", "hide_agent_cursor", "wait", "credential_request", "credential_status", "credential_cancel", "system_volume", "local_sessions", "voice_control"]
+    static let nonActionMethods: Set<String> = ["runtime_contract", "list_apps", "hide_agent_cursor", "wait", "credential_request", "credential_status", "credential_cancel", "system_volume", "local_sessions", "voice_control", "takeover_probe"]
     private static let appWindowMethods: Set<String> = ["get_app_state", "click", "press_key", "hold_key", "type_text", "scroll", "set_value", "select_text", "perform_secondary_action", "drag", "open_item", "execute_plan"]
 
     static func movesTip(_ req: JSONRPCRequest) -> Bool {
@@ -96,6 +98,20 @@ final class MethodRouter: @unchecked Sendable {
                               message: "RUNTIME_CONTRACT_FAILED: stale client or unverified service; rebuild, sync and reconnect")
             }
         }
+        // Validation is pure. Refuse malformed plans before permission refresh,
+        // screen checks, or even starting a cursor action.
+        if request.method == "execute_plan" {
+            let raw = request.rawParams ?? request.params?.mapValues(\.value)
+            if let failure = PlanArgumentValidation.validate(raw) {
+                return .success(id: request.id, [
+                    "ok": false, "dispatched": false, "error_type": "invalid_argument",
+                    "error": failure.message, "results": [[String: Any]](),
+                ] as [String: Any])
+            }
+            if (request.param("validate_only") as Bool?) == true {
+                return .success(id: request.id, ["ok": true, "validated": true, "dispatched": false])
+            }
+        }
         if Self.cursorControlMethods.contains(request.method) {
             do {
                 return .success(id: request.id, try handleCursorControl(request))
@@ -140,6 +156,13 @@ final class MethodRouter: @unchecked Sendable {
         // Per-request landing contract (requests are serialized above).
         lastLanding = nil
         allowUnlanded = (req.param("allow_unlanded") as Bool?) == true
+        // Step methods called directly use the same schema table as plan steps.
+        if let failure = PlanArgumentValidation.validateMethod(req.method, req.rawParams ?? req.params?.mapValues(\.value)) {
+            return [
+                "ok": false, "dispatched": false, "error_type": "invalid_argument",
+                "error": failure.message,
+            ] as [String: Any]
+        }
         let value = try await route(req)
         // Every input result reports how the tip landed before its press.
         if var dict = value as? [String: Any], dict["cursor_landing"] == nil,
@@ -211,6 +234,18 @@ final class MethodRouter: @unchecked Sendable {
         case "execute_plan":
             return try await handleExecutePlan(req)
 
+        case "takeover_probe":
+            // Sequential MCP plans: mark after a step, check before the next.
+            switch req.param("op") as String? {
+            case "mark":
+                takeoverGuard.noteStepFinished()
+                return ["ok": true] as [String: Any]
+            case "check":
+                return ["ok": true, "user_takeover": takeoverGuard.userInputSincePreviousStep()] as [String: Any]
+            default:
+                throw RPCMethodError(code: -32602, message: "takeover_probe op must be mark or check")
+            }
+
         case "wait":
             return try await handleWait(req)
 
@@ -269,26 +304,21 @@ final class MethodRouter: @unchecked Sendable {
         // A plan is a whole task: the cursor stays visible across its steps
         // and hides when the plan ends, success or failure.
         defer { cursorOverlay.hide(reason: "plan_end") }
-        guard let app: String = req.param("app"),
-              let steps: [Any] = req.param("steps"),
-              !steps.isEmpty, steps.count <= 50
-        else {
-            throw RPCMethodError(code: -32602, message: "Missing app or 1...50 plan steps")
-        }
-        let allowed = Set([
-            "click", "press_key", "type_text", "scroll", "set_value",
-            "select_text", "perform_secondary_action", "drag", "open_item",
-            "get_app_state", "wait",
-        ])
+        let app: String = req.param("app")!
+        let steps: [Any] = req.param("steps")!
         let pin = try req.paramCGWindowID("windowId", "window_id")
         let before = await planState(app: app, windowID: pin)
+        let resumeFrom: Int = req.paramInt("resume_from") ?? 0
         var results: [[String: Any]] = []
-        for raw in steps {
-            guard let step = raw as? [String: Any],
+        let stoppedStep = try await PlanTakeover.run(
+            stepCount: steps.count, resumeFrom: resumeFrom, monitor: takeoverGuard,
+            isPassive: { index in (steps[index] as? [String: Any])?["method"] as? String == "wait" }
+        ) { index in
+            guard let step = steps[index] as? [String: Any],
                   let method = step["method"] as? String,
-                  allowed.contains(method)
+                  PlanArgumentValidation.methods.contains(method)
             else {
-                throw RPCMethodError(code: -32602, message: "Invalid plan step")
+                return false
             }
             var params = step["params"] as? [String: Any] ?? [:]
             params["app"] = params["app"] ?? app
@@ -305,31 +335,57 @@ final class MethodRouter: @unchecked Sendable {
             let value: Any
             do {
                 value = try await dispatch(child)
-            } catch let e as RPCMethodError where e.code == Self.cursorNotLandedCode {
-                // Refused press: stop the plan, keep before/after evidence.
-                results.append([
-                    "ok": false, "error": e.message,
-                    "error_code": "CURSOR_NOT_LANDED", "method": method,
-                ])
-                break
+            } catch let e as RPCMethodError {
+                // Step threw (refused press, unmatched/ambiguous/weak label, ...):
+                // stop the plan but return earlier step results so callers see
+                // which steps already ran and do not replay them.
+                var failure: [String: Any] = [
+                    "ok": false, "error": e.message, "method": method,
+                    "dispatched": false, "step": index + 1,
+                ]
+                if e.code == Self.cursorNotLandedCode {
+                    failure["error_code"] = "CURSOR_NOT_LANDED"
+                }
+                if let errorType = e.errorType {
+                    failure["error_type"] = errorType
+                }
+                results.append(failure)
+                return false
             }
             var result = value as? [String: Any] ?? ["ok": false, "error": "invalid step result"]
+            if result["dispatched"] == nil {
+                result["dispatched"] = result["ok"] as? Bool != false && result["error"] == nil
+            }
             if method == "get_app_state" && result["error"] == nil {
                 result["ok"] = true
                 result["method"] = "focus"
             }
             results.append(result)
-            if result["ok"] as? Bool == false || result["error"] != nil {
-                break
-            }
+            return !(result["ok"] as? Bool == false || result["error"] != nil)
         }
         let after = await planState(app: app, windowID: pin)
-        return [
-            "ok": results.count == steps.count && results.allSatisfy { $0["ok"] as? Bool == true },
+        var response: [String: Any] = [
+            "ok": stoppedStep == nil && resumeFrom + results.count == steps.count
+                && results.allSatisfy { $0["ok"] as? Bool == true },
             "before": before,
             "after": after,
             "results": results,
-        ] as [String: Any]
+        ]
+        if resumeFrom > 0 { response["resumed_from"] = resumeFrom }
+        if let stoppedStep {
+            response["ok"] = false
+            response["error_type"] = PlanTakeover.errorType
+            response["error"] = "user_takeover: paused before step \(stoppedStep)"
+            response["completed_steps"] = stoppedStep
+            response["stopped_step"] = stoppedStep
+            response["resume_from"] = stoppedStep
+            response["hint"] = PlanTakeover.hint(stoppedStep: stoppedStep)
+            response["dispatched"] = stoppedStep > 0
+        } else if let failed = results.firstIndex(where: { $0["ok"] as? Bool != true || $0["error"] != nil }) {
+            response["failed_step"] = resumeFrom + failed + 1
+            response["dispatched"] = results[..<failed].contains { $0["dispatched"] as? Bool == true }
+        }
+        return response
     }
 
     @MainActor
@@ -738,6 +794,91 @@ final class MethodRouter: @unchecked Sendable {
     }
 
     // MARK: - click
+    static func describeClickCandidates(_ candidates: [AXElement]) -> String {
+        candidates.prefix(5).map { el in
+            "[\(el.index)] \(el.role) \"\((el.label ?? el.value ?? "").prefix(40))\""
+        }.joined(separator: "; ")
+    }
+
+    /// Resolve a click target fail-closed: when a non-empty label is supplied,
+    /// it MUST match an element in snapshot — never fall back to a blind x/y
+    /// coordinate click (cgevent-click-pid) or an unverified element_index.
+    static func resolveClickTarget(
+        snapshot: AXSnapshot,
+        label: String?,
+        elementIndex: Int?,
+        x: Double?,
+        y: Double?,
+        walker: AXTreeWalker,
+        axTrusted: Bool = true
+    ) throws -> (target: AXElement?, point: CGPoint) {
+        if let rawLabel = label,
+           !rawLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if let elementIndex {
+                if let matched = walker.findElementByIndex(snapshot, index: elementIndex),
+                   walker.elementMatchesLabel(matched, label: rawLabel) {
+                    if walker.clickIndexAgrees(snapshot, element: matched, label: rawLabel) {
+                        return (matched, CGPoint(x: matched.frame.midX, y: matched.frame.midY))
+                    }
+                    throw RPCMethodError(
+                        code: -32602,
+                        message: "weak_match: element_index \(elementIndex) "
+                            + Self.describeClickCandidates([matched])
+                            + " matches label \(rawLabel) only loosely and is not its unique target."
+                            + " Nothing clicked; retry with the exact label or the element_index of the intended control.",
+                        errorType: "weak_match",
+                        hint: "Retry with the exact label or the element_index of the intended control."
+                    )
+                }
+            } else {
+                switch walker.resolveClickLabel(snapshot, label: rawLabel) {
+                case .match(let matched):
+                    return (matched, CGPoint(x: matched.frame.midX, y: matched.frame.midY))
+                case .ambiguous(let candidates):
+                    throw RPCMethodError(
+                        code: -32602,
+                        message: "ambiguous_target: label \(rawLabel) matches \(candidates.count) controls: "
+                            + Self.describeClickCandidates(candidates)
+                            + ". Nothing clicked; retry with element_index of the intended control.",
+                        errorType: "ambiguous_target",
+                        hint: "Retry with element_index of the intended control."
+                    )
+                case .weak(let candidate, let kind):
+                    throw RPCMethodError(
+                        code: -32602,
+                        message: "weak_match: label \(rawLabel) matches only by \(kind): "
+                            + Self.describeClickCandidates([candidate])
+                            + ". Nothing clicked; retry with that exact label or its element_index.",
+                        errorType: "weak_match",
+                        hint: "Retry with the candidate's exact label or element_index."
+                    )
+                case .missing:
+                    break
+                }
+            }
+            throw RPCMethodError(
+                code: -32602,
+                message: "Label not found: \(rawLabel). elementCount=\(snapshot.elements.count) axTrusted=\(axTrusted). If the tree is AXUnknown, re-enable Accessibility for CUAService and relaunch."
+            )
+        }
+        if let x, let y {
+            return (nil, CGPoint(x: x, y: y))
+        }
+        if let elementIndex {
+            if let matched = walker.findElementByIndex(snapshot, index: elementIndex) {
+                return (matched, CGPoint(x: matched.frame.midX, y: matched.frame.midY))
+            }
+            throw RPCMethodError(
+                code: -32602,
+                message: "Element index out of range: \(elementIndex). elementCount=\(snapshot.elements.count)"
+            )
+        }
+        throw RPCMethodError(
+            code: -32602,
+            message: "No target: provide label, element_index, or x/y"
+        )
+    }
+
 
     @MainActor
     private func handleClick(_ req: JSONRPCRequest) async throws -> Any {
@@ -765,40 +906,28 @@ final class MethodRouter: @unchecked Sendable {
         let x: Double? = req.paramDouble("x")
         let y: Double? = req.paramDouble("y")
 
-        var target: AXElement?
-
-        if let elementIndex {
-            target = axTree.findElementByIndex(snapshot, index: elementIndex)
-        } else if let label {
-            target = axTree.findElementByLabel(snapshot, label: label)
+        if let label, !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, elementIndex == nil {
             // A just-launched app may still be filling its AX tree, and the cached
-            // snapshot can predate it: re-walk (up to ~1.2 s) before failing.
+            // snapshot can predate it: re-walk (up to ~1.2 s) before failing closed.
             var attempt = 0
-            while target == nil, x == nil, attempt < 4 {
+            while axTree.findElementByLabel(snapshot, label: label) == nil, attempt < 4 {
                 if attempt > 0 { try await Task.sleep(nanoseconds: 300_000_000) }
                 snapshot = freshWalk()
-                target = axTree.findElementByLabel(snapshot, label: label)
                 attempt += 1
             }
         }
 
-        let clickPoint: CGPoint
-        if let x, let y {
-            clickPoint = CGPoint(x: x, y: y)
-        } else if let target {
-            clickPoint = CGPoint(x: target.frame.midX, y: target.frame.midY)
-        } else {
-            if let label {
-                throw RPCMethodError(
-                    code: -32602,
-                    message: "Label not found: \(label). elementCount=\(snapshot.elements.count) axTrusted=\(AXIsProcessTrusted()). If the tree is AXUnknown, re-enable Accessibility for CUAService and relaunch."
-                )
-            }
-            throw RPCMethodError(
-                code: -32602,
-                message: "No target: provide label, element_index, or x/y"
-            )
-        }
+        let resolvedTarget = try Self.resolveClickTarget(
+            snapshot: snapshot,
+            label: label,
+            elementIndex: elementIndex,
+            x: x,
+            y: y,
+            walker: axTree,
+            axTrusted: AXIsProcessTrusted()
+        )
+        let target = resolvedTarget.target
+        let clickPoint = resolvedTarget.point
 
         // Tip lands first, then press — concurrent fire-and-forget left the
         // badge mid-glide while AX/HID already fired.

@@ -580,7 +580,7 @@ def lint_source(skill: Path | None = None) -> list[dict[str, Any]]:
         and '"method": "scroll"' in mcp
         and '"method": "drag"' in mcp
         and '"method": "select_text"' in mcp
-        and '"execute_plan", {"app": app, "steps": steps}, retry=False' in cua_client,
+        and 'params: dict[str, Any] = {"app": app, "steps": steps}' in cua_client,
         "known filesystem targets must not become Finder searches or replayable multi-RPC action chains",
     )
     add(

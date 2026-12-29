@@ -67,6 +67,8 @@ def expectation_is_supported(expect: Any) -> bool:
         return bool(expect) and all(expectation_is_supported(item) for item in expect)
     if not isinstance(expect, dict) or not expect:
         return False
+    if expect.get("visual_change") is True:
+        return True
     if expectation_supports_value(expect):
         return True
     return any(

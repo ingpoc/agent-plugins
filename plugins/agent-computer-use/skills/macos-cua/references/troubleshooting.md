@@ -1,18 +1,12 @@
 # Troubleshooting
 
-Agent path (plugin ≥ 0.2.18): **`state` + `act` only**. Act-first batched
-`act`/`plan` per app; `state` only for discovery or after an act miss. Do **not**
-call `start_session` / `verify` / `end_session`, `list_apps`, or raw cua-driver.
-
-On success, reuse the **compact AX delta** from `act`. On failure, read
-`error_type` + nearby context — see [`observe-feedback.md`](observe-feedback.md).
-Do not dump full AX trees into chat.
+Follow [`SKILL.md`](../SKILL.md) and [`observe-feedback.md`](observe-feedback.md): `state` + `act` only; no `start_session` / `verify` / `end_session`, `list_apps`, raw cua-driver, or full AX dumps.
 
 After probe apps you launched, quit them. Do not quit Cursor, the user's messenger, or their browser session. Overlay wedge → diagnose service; only restart with authorization and no active session threatened.
 
 | Symptom | Fix |
 | --- | --- |
-| Anything looks off (service or TCC) | `python3 scripts/macos-cua.py doctor` first — read-only; `failed` names the check, `cuaservice.recovery` gives the fix |
+| Anything looks off (service or TCC) | `"$PLUGIN/bin/acu" status --short` first — read-only. Deeper: `python3 "$PLUGIN/skills/macos-cua/scripts/macos-cua.py" doctor` checks socket health; may recover service and retire legacy operator. `failed` names the check; restart only with authorization |
 | Tree is Apple-menu items | Do not use menu bar as snapshot root. Open sheet/popover/dialog, else app menu, else one window |
 | Label miss after prior click | Current-tree first (in-place retitles, `Clear`=`All Clear`). One fresh `state` only if that tree still has no match. Never seed a postcondition `expect` from a pre-mutation tree |
 | `perform_action` hangs until MCP timeout | Inspect the CUAService failure and retry only after resolving the cause |

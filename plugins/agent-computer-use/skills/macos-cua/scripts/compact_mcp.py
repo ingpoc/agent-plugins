@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import importlib.util
 import json
+import math
 import os
 import sys
 import tempfile
@@ -183,9 +184,14 @@ def tool_schemas() -> list[dict[str, Any]]:
     step_properties = {
         "op": {"type": "string", "enum": operations},
         "label": {"type": "string"},
-        "element": {"type": "integer"},
+        "element": {"type": "integer", "minimum": 0},
         "action": {"type": "string"},
         "text": {"type": "string"},
+        "allow_newline": {
+            "type": "boolean",
+            "default": False,
+            "description": "Allow typed newlines, which may submit or send. Otherwise use action=set_value for multiline content.",
+        },
         "key": {"type": "string"},
         "path": {"type": "string"},
         "url": {"type": "string"},
@@ -208,6 +214,20 @@ def tool_schemas() -> list[dict[str, Any]]:
         "text": {"type": "string", "minLength": 1},
         "not_text": {"type": "string", "minLength": 1},
         "path": {"type": "string", "minLength": 1},
+        "visual_change": {
+            "type": "boolean",
+            "enum": [True],
+            "description": "Opt-in: verify by before/after image diff of the target window. Fails no_visual_change when unchanged.",
+        },
+        "region": {
+            **_schema({
+                "x": {"type": "number", "minimum": 0},
+                "y": {"type": "number", "minimum": 0},
+                "w": {"type": "number", "exclusiveMinimum": 0},
+                "h": {"type": "number", "exclusiveMinimum": 0},
+            }, ["x", "y", "w", "h"]),
+            "description": "With visual_change: sub-rectangle of the window, in window points.",
+        },
         "value": {
             "type": "object",
             "additionalProperties": False,
@@ -230,7 +250,7 @@ def tool_schemas() -> list[dict[str, Any]]:
                 "items": {"oneOf": [{"type": "string", "minLength": 1}, predicate]},
             },
         ],
-        "description": "Required postcondition: settled AX text change and/or exact native path result.",
+        "description": "Required postcondition: settled AX text change and/or exact native path result. visual_change:true checks before/after pixels instead (for canvas/image changes AX cannot see).",
     }
     result_schema = _schema({
         "ok": {"type": "boolean"},
@@ -247,6 +267,8 @@ def tool_schemas() -> list[dict[str, Any]]:
         "expect": expect_schema,
         "error": {"type": ["string", "null"]},
         "error_type": {"type": ["string", "null"]},
+        "error_code": {"type": "string"},
+        "accepted": {"type": "boolean"},
         "full_text_omitted": {"type": "boolean"},
         "failure": _schema({
             "completed_steps": {"type": "integer"},
@@ -308,6 +330,11 @@ def tool_schemas() -> list[dict[str, Any]]:
                         "type": "boolean",
                         "description": "Force a window JPEG when the claim is visual. Default off.",
                     },
+                    "resume_from": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "After a user_takeover pause, re-send the same steps with resume_from = stopped_step.",
+                    },
                 },
                 ["app"],
             ),
@@ -329,27 +356,69 @@ def tool_schemas() -> list[dict[str, Any]]:
     ]
 
 
+def _argument_error(name: str, arguments: dict[str, Any]) -> str | None:
+    """Check raw fields before compilation can drop them or open an app."""
+    schema = next(t["inputSchema"] for t in tool_schemas() if t["name"] == name)
+    if not isinstance(arguments, dict):
+        return "invalid arguments: expected an object"
+    if not isinstance(arguments.get("app"), str) or not arguments["app"].strip():
+        return "invalid app: a non-empty string is required"
+
+    def check(fields, properties, path):
+        if not isinstance(fields, dict):
+            return f"invalid {path}: expected an object"
+        for key, value in fields.items():
+            rule = properties.get(key)
+            if rule is None:
+                return f"invalid {path}.{key}: unknown field"
+            kind = rule.get("type")
+            if kind == "array":
+                if not isinstance(value, list) or not rule["minItems"] <= len(value) <= rule["maxItems"]:
+                    return f"invalid {path}.{key}: expected 1...50 steps"
+                for i, step in enumerate(value):
+                    error = check(step, rule["items"]["properties"], f"steps[{i}]")
+                    if error:
+                        return error
+            elif kind in ("integer", "number"):
+                numeric = type(value) is int or (kind == "number" and type(value) is float and math.isfinite(value))
+                if not numeric or not rule.get("minimum", -math.inf) <= value <= rule.get("maximum", math.inf):
+                    return f"invalid {path}.{key}: expected {kind} in range"
+            elif kind == "string" and (not isinstance(value, str) or "enum" in rule and value not in rule["enum"]):
+                return f"invalid {path}.{key}: expected a supported string"
+            elif kind == "boolean" and type(value) is not bool:
+                return f"invalid {path}.{key}: expected boolean"
+        # Local-only steps lose these fields when compiled to native RPCs.
+        if str(fields.get("action", "")).lower() == "set_checked":
+            if not fields.get("label", "").strip() or "checked" not in fields:
+                return f"invalid {path}: set_checked requires label and checked"
+        if str(fields.get("action", "")).lower() == "set_value" and not ("value" in fields or "text" in fields):
+            return f"invalid {path}: set_value requires value or text"
+        if ("x" in fields) != ("y" in fields):
+            return f"invalid {path}: give x and y together"
+        return None
+
+    return check(arguments, schema["properties"], name)
+
+
 def _state_payload(arguments: dict[str, Any]) -> dict[str, Any]:
-    app = str(arguments.get("app") or "").strip()
-    if not app:
-        return {"ok": False, "error": "app is required"}
-    max_elements = int(arguments.get("max") or DEFAULT_MAX)
-    max_elements = max(1, min(max_elements, 200))
-    query = arguments.get("query")
+    error = _argument_error("state", arguments)
+    if error:
+        return {"ok": False, "dispatched": False, "error_type": "invalid_argument", "error": error}
     return _backend().state(
-        app,
-        query=str(query) if query else None,
-        diff=bool(arguments.get("diff")),
-        max_elements=max_elements,
-        screenshot=arguments.get("screenshot") is True,
+        arguments["app"].strip(),
+        query=arguments.get("query"),
+        diff=arguments.get("diff", False),
+        max_elements=arguments.get("max", DEFAULT_MAX),
+        screenshot=arguments.get("screenshot", False),
     )
 
 
 def handle_act(arguments: dict[str, Any]) -> dict[str, Any]:
-    app = str(arguments.get("app") or "").strip()
-    if not app:
-        return {"ok": False, "error": "app is required"}
-    return _backend().act(app, arguments)
+    error = _argument_error("act", arguments)
+    if error:
+        return {"ok": False, "verified": False, "dispatched": False,
+                "error_type": "invalid_argument", "error": error}
+    return _backend().act(arguments["app"].strip(), arguments)
 
 
 HANDLERS = {
@@ -568,6 +637,12 @@ def _handoff_if_stale(message: dict[str, Any], stdin: MCPInput) -> None:
         installed = json.loads((APP / RECORD).read_text())
         if installed == _CLIENT_CONTRACT:
             return
+        # A stale process can hand off to an older build that coerces invalid
+        # fields. Refuse malformed requests here before forwarding anything.
+        params = message.get("params")
+        if isinstance(params, dict) and params.get("name") in ("act", "state"):
+            if _argument_error(params["name"], params.get("arguments")):
+                return
         current = _backend()._cua().call("runtime_contract", retry=True)
         if not isinstance(current, dict) or current != installed or current == _CLIENT_CONTRACT:
             return

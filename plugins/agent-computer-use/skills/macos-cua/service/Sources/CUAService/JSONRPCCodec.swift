@@ -6,14 +6,24 @@ struct JSONRPCRequest: Codable {
     let method: String
     let params: [String: AnyCodable]?
     let id: AnyCodable?
+    /// Params as JSONSerialization parsed them: keeps 1.0 (float) distinct from 1,
+    /// which JSONDecoder turns into Int. Not part of Codable.
+    var rawParams: [String: Any]? = nil
 
+    enum CodingKeys: String, CodingKey { case jsonrpc, method, params, id }
+
+    /// Decoder reads go through the method's schema table: a key the table
+    /// does not declare is never returned, so it cannot be consumed unvalidated.
     func param<T>(_ key: String) -> T? {
-        params?[key]?.value as? T
+        guard PlanArgumentValidation.declares(method, key) else {
+            return nil
+        }
+        return params?[key]?.value as? T
     }
 
     func paramInt(_ key: String) -> Int? {
         if let v: Int = param(key) { return v }
-        if let v: Double = param(key) { return Int(v) }
+        if let v: Double = param(key) { return Int(exactly: v) }
         return nil
     }
 
@@ -28,6 +38,9 @@ struct JSONRPCRequest: Codable {
     /// overflowing JSON number would kill the sole backend; return an RPC error.
     func paramCGWindowID(_ keys: String...) throws -> CGWindowID? {
         for key in keys {
+            guard PlanArgumentValidation.declares(method, key) else {
+                continue
+            }
             guard let raw = params?[key]?.value else { continue }
             if raw is NSNull { continue }
             if let value = raw as? Int {
@@ -117,7 +130,11 @@ enum FrameCodec {
         guard buffer.count >= 4 + frameLen else { return nil }
         let body = buffer.subdata(in: 4..<(4 + frameLen))
         buffer.removeSubrange(0..<(4 + frameLen))
-        return try JSONDecoder().decode(JSONRPCRequest.self, from: body)
+        var request = try JSONDecoder().decode(JSONRPCRequest.self, from: body)
+        if let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
+            request.rawParams = object["params"] as? [String: Any]
+        }
+        return request
     }
 }
 
