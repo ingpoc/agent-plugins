@@ -770,6 +770,18 @@ def _index_line(home, rel):
     return line or None
 
 
+def _head_blob(home, rel):
+    result = subprocess.run(["git", "-C", str(home), "show", f"HEAD:{rel}"], capture_output=True)
+    return result.stdout if result.returncode == 0 else None
+
+
+def _snapshot_commit_landed(home, record, prior):
+    if _repo_head(home) == prior["head"]:
+        return False
+    blob = _head_blob(home, record["snapshot"])
+    return blob is not None and blob != (prior["snapshot"] or b"")
+
+
 def _capture_record_artifacts(record, live, report):
     live = Path(live)
     report = Path(report)
@@ -813,21 +825,28 @@ def _restore_index(home, rel, prior_line):
 
 
 def _rollback_record(record, live, report, prior, written_live):
-    """Restore every record artifact, or none. Never undo a landed commit."""
+    """Restore every record artifact, or none. Never undo a landed snapshot commit."""
     live = Path(live)
     home = Path(record["home"]) if record.get("home") else None
-    if home and home.exists() and _repo_head(home) != prior["head"]:
+    if home and home.exists() and _snapshot_commit_landed(home, record, prior):
         return
     lock_paths = [tracker_lock.tracker_lock_path(live)]
     if home and home.exists():
         lock_paths.insert(0, live_state.snapshot_lock_path(home))
 
     def restore():
-        if live.read_bytes() != written_live:
-            return
+        current = live.read_bytes()
         if home and home.exists():
             _restore_index(home, record["snapshot"], prior["index_snapshot"])
             _restore_index(home, record["html"], prior["index_html"])
+        if current != written_live:
+            # Concurrent write stays. Point the in-repo copy at live so retry is not exit 2.
+            if home and home.exists():
+                snapshot = home / record["snapshot"]
+                snapshot.write_bytes(current)
+                live.with_suffix(".unsnapshotted").write_text(
+                    hashlib.sha256(current).hexdigest() + "\n")
+            return
         _restore_bytes(live, prior["live"])
         _restore_bytes(live.with_suffix(".unsnapshotted"), prior["marker"])
         _restore_bytes(report, prior["report"])

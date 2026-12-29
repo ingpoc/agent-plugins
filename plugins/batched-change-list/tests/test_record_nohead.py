@@ -127,6 +127,28 @@ class RecordNoHeadTests(unittest.TestCase):
         self.assertNotEqual(failed.returncode, 0, failed.stdout)
         self.assertEqual(self.finding(self.live, "ISSUE-02")["status"], "blocked")
         self.assertEqual(self.finding(self.live, "ISSUE-02")["verification"], "concurrent ISSUE-02")
+        self.assertEqual(self.live.read_bytes(), self.data.read_bytes())
+        (self.home / ".git/hooks/pre-commit").unlink()
+        retry = self.bcl("record", "ISSUE-01", "--outcome", "blocked", "--note", "retry after concurrent")
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertEqual(self.finding(self.live, "ISSUE-02")["status"], "blocked")
+        self.assertEqual(self.live.read_bytes(), self.data.read_bytes())
+
+    def test_unrelated_commit_during_failed_record_still_rolls_back(self):
+        self.install_hook(
+            "pre-commit",
+            "#!/bin/sh\n"
+            "echo side > side.txt\n"
+            "git add side.txt\n"
+            "git commit -q -m 'unrelated during record' --no-verify --only -- side.txt\n"
+            "exit 1\n",
+        )
+        failed = self.bcl("record", "ISSUE-01", "--outcome", "blocked", "--note", "hook commits elsewhere")
+        self.assertNotEqual(failed.returncode, 0, failed.stdout)
+        self.assertEqual(self.finding(self.live, "ISSUE-01")["status"], "untested")
+        self.assertEqual(self.finding(self.data, "ISSUE-01")["status"], "untested")
+        self.assertTrue((self.home / "side.txt").is_file())
+        self.assertEqual(self.git("log", "-1", "--pretty=%s").stdout.strip(), "unrelated during record")
 
     def test_landed_snapshot_commit_is_not_rolled_back(self):
         self.install_hook(
