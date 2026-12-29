@@ -18,6 +18,8 @@ python3 "$SKILL/scripts/macos-cua.py" state <App> --compact --no-screenshot
 python3 "$SKILL/scripts/macos-cua.py" click-point <App> 40 40 --button right
 ```
 
+Resume with the original steps and the zero-based `resume_from` returned on takeover. App-only opens count as steps. Omit the index to start at zero. Invalid indexes and malformed steps are refused before launch.
+
 ## Observe
 
 `state` (MCP or CLI) with compact + no screenshot is the default observe.

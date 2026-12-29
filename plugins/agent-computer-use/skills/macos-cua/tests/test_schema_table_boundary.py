@@ -65,6 +65,43 @@ def dispatched(log):
 
 
 class PreflightFailsClosed(unittest.TestCase):
+    def test_cli_rejects_ambiguous_and_invalid_plans_before_focus(self):
+        from compact_backend import _cli_facade
+        cli = _cli_facade()
+        for plan in ('{"steps":[],"actions":[]}', '{"actions":[],"resume_from":1}',
+                     '{"actions":[null]}', '{"app":"Other","steps":[{"method":"wait"}]}'):
+            client = mock.Mock()
+            client.call.return_value = {"ok": False, "dispatched": False, "error_type": "invalid_argument"}
+            with self.subTest(plan=plan), mock.patch("sys.argv", ["macos-cua", "run", "Finder", plan]), \
+                 mock.patch.object(cli, "_cuaservice_client", return_value=client), \
+                 mock.patch.object(cli, "_acquire_visual_focus", side_effect=AssertionError("focus acquired")), \
+                 mock.patch.object(cli, "_emit_json") as emit:
+                cli._main()
+                self.assertIs(emit.call_args.args[0]["dispatched"], False)
+
+    def test_staged_socket_and_identity_are_required(self):
+        if __package__:
+            from . import integration_execute_plan_entry_points as entry
+        else:
+            import integration_execute_plan_entry_points as entry
+        with mock.patch.object(entry, "raw_rpc", return_value={"result": {"version": "2378"}}) as rpc:
+            for sock in ("", str(Path.home() / ".cache/macos-cua/cua-service.sock")):
+                with mock.patch.object(entry, "SOCK", sock), self.assertRaises(RuntimeError):
+                    entry.verify_stage()
+            rpc.assert_not_called()
+            with mock.patch.object(entry, "SOCK", "/tmp/staged-test.sock"), self.assertRaises(RuntimeError):
+                entry.verify_stage()
+
+    def test_plan_fixture_imports_in_both_discovery_modes(self):
+        import subprocess
+        import sys
+        names = [p.stem for p in (ROOT / "tests").glob("test_*.py")
+                 if "import PlanRPCFixture" in p.read_text() and p.name != Path(__file__).name]
+        for prefix, cwd in (("tests.", ROOT), ("", ROOT / "tests")):
+            proc = subprocess.run([sys.executable, "-c", "import " + ", ".join(prefix + n for n in names)],
+                                  cwd=cwd, capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
     def assert_refused(self, preflight):
         out, log = run_sequential(preflight)
         self.assertIn("preflight", log)
@@ -147,6 +184,15 @@ class McpNoCoercion(unittest.TestCase):
                 with self.subTest(steps=steps):
                     out = compact_mcp.handle_act({"app": "Finder", "steps": steps})
                     self.assertEqual(out.get("error_type"), "invalid_argument")
+
+    def test_incomplete_local_steps_cannot_follow_launch(self):
+        for step in ({"action": "set_checked", "label": "Option"},
+                     {"action": "set_checked", "checked": True},
+                     {"action": "set_value", "label": "Name"}):
+            with self.subTest(step=step), mock.patch.object(compact_mcp, "_backend") as backend:
+                result = compact_mcp.handle_act({"app": "Finder", "steps": [{"op": "open"}, step]})
+                backend.assert_not_called()
+                self.assertEqual(result["error_type"], "invalid_argument")
 
     def test_unknown_fields_refused(self):
         cases = [

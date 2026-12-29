@@ -12,7 +12,10 @@ from unittest import mock
 
 from PIL import Image, ImageDraw
 
-from plan_rpc_fixture import PlanRPCFixture
+if __package__:
+    from .plan_rpc_fixture import PlanRPCFixture
+else:
+    from plan_rpc_fixture import PlanRPCFixture
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
@@ -314,6 +317,32 @@ class NewDocumentPlanTests(unittest.TestCase):
                 return fn(self.r)
 
         return B()
+
+    def test_open_and_new_document_pause_and_resume_on_same_connection(self):
+        rec = self.Recorder(takeover_after=1)
+        backend = self.backend(rec)
+        steps = [{"op": "open"}, {"key": "cmd+n"}, {"text": "first"}]
+        with mock.patch.object(backend, "_show_app_window", return_value={"ok": True}) as launch, \
+             mock.patch("compact_backend.time.sleep", lambda s: None):
+            paused = backend.act("TextEdit", dict(steps=steps, allow_unverified=True))
+            self.assertEqual(paused.get("resume_from"), 2, paused)
+            self.assertEqual(len(paused["results"]), 2)
+            rec.takeover_after = None
+            rec.input = False
+            backend.act("TextEdit", dict(steps=steps, allow_unverified=True, resume_from=2))
+        self.assertEqual(launch.call_count, 1)
+        self.assertEqual(rec.events, ["cmd+n", "first"])
+
+    def test_nonleading_open_stays_in_order(self):
+        rec = self.Recorder()
+        backend = self.backend(rec)
+        def show(app):
+            rec.events.append("open")
+            return {"ok": True}
+        with mock.patch.object(backend, "_show_app_window", side_effect=show):
+            backend.act("TextEdit", dict(steps=[{"key": "a"}, {"op": "open"}, {"key": "b"}],
+                                         allow_unverified=True))
+        self.assertEqual(rec.events, ["a", "open", "b"])
 
     def test_cmd_n_plan_is_not_split_into_two_plans(self):
         rec = self.Recorder()

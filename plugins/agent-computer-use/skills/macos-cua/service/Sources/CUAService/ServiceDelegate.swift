@@ -25,9 +25,17 @@ final class ServiceDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        cursorOverlay = CursorOverlay()
+        #if DEBUG
+        // A staged RPC test must never take over the installed island socket,
+        // consume voice resume markers, or open onboarding.
+        if ProcessInfo.processInfo.environment["MACOS_CUA_TEST_SOCKET"] == socketPath {
+            startRPC()
+            return
+        }
+        #endif
         islandGate.start()
         islandGateURLHandler = IslandGateURLHandler(gate: islandGate)
-        cursorOverlay = CursorOverlay()
         islandController = IslandController(socketPath: IslandHubSocketServer.defaultPath(), startsNowPlaying: true, gate: islandGate)
         islandController?.start()  // island + hub live from launch, Samantha or not
         voiceSupervisor = VoiceSupervisor()
@@ -62,6 +70,10 @@ final class ServiceDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in _ = await voice.start() }
         }
 
+        startRPC()
+    }
+
+    private func startRPC() {
         let appResolver = AppResolver(logger: logger)
         let axTree = AXTreeWalker(logger: logger)
         let screenshotCapture = ScreenshotCapture(logger: logger)

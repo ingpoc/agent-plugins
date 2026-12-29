@@ -2,9 +2,9 @@
 """Table-driven execute_plan argument checks through MCP act, cua_client, raw RPC and the CLI.
 
 Live service rows (all four) run on macOS against the service at MACOS_CUA_TEST_SOCKET
-(default: the installed service). Set ACU_ENTRY_PLUGIN to the plugin folder whose
-runtime contract matches that service. Nothing here should dispatch: every bad row
-is refused before dispatch, and good rows use wait steps only.
+(required, non-default). Set ACU_ENTRY_PLUGIN to the plugin folder whose
+runtime contract matches that service. For a staged app set AGENT_COMPUTER_USE_APP
+to exercise the packaged MCP launcher. Good rows only wait or validate.
 """
 from __future__ import annotations
 
@@ -18,12 +18,12 @@ import sys
 import unittest
 from pathlib import Path
 
-INTEGRATION_REQUIRES = "macOS with the updated CUAService installed on the default socket"
+INTEGRATION_REQUIRES = "macOS with a matching staged CUAService on MACOS_CUA_TEST_SOCKET"
 
 ROOT = Path(os.environ.get("ACU_ENTRY_PLUGIN") or Path(__file__).resolve().parents[3])
 SCRIPTS = ROOT / "skills" / "macos-cua" / "scripts"
 SERVICE = ROOT / "skills" / "macos-cua" / "service"
-SOCK = os.environ.get("MACOS_CUA_TEST_SOCKET") or str(Path("~/.cache/macos-cua/cua-service.sock").expanduser())
+SOCK = os.environ.get("MACOS_CUA_TEST_SOCKET", "")
 APP = os.environ.get("ACU_ENTRY_APP", "TextEdit")
 
 WAIT2 = [{"method": "wait", "params": {"seconds": 0.01}}] * 2
@@ -33,12 +33,9 @@ _CONTRACT = None
 
 
 def raw_rpc(method, params, contract=True):
-    global _CONTRACT
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(30)
     s.connect(SOCK)
-    if contract and _CONTRACT is None:
-        _CONTRACT = (raw_rpc("runtime_contract", {}, contract=False).get("result") or {})
     full = {**params, "runtimeContract": _CONTRACT} if contract else dict(params)
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": full}).encode()
     s.sendall(struct.pack("<I", len(body)) + body)
@@ -59,14 +56,17 @@ def raw_rpc(method, params, contract=True):
     return json.loads(data)
 
 
-def service_available():
-    if sys.platform != "darwin" or not Path(SOCK).exists():
-        return False
-    try:
-        raw_rpc("runtime_contract", {})
-        return True
-    except OSError:
-        return False
+def verify_stage():
+    global _CONTRACT
+    default = Path("~/.cache/macos-cua/cua-service.sock").expanduser()
+    if not SOCK or not Path(SOCK).is_absolute() or Path(SOCK).resolve() == default.resolve():
+        raise RuntimeError("set MACOS_CUA_TEST_SOCKET to a staged service socket")
+    sys.path.insert(0, str(SCRIPTS))
+    from runtime_contract import package_identity
+    expected = package_identity(ROOT)
+    if raw_rpc("runtime_contract", {}, contract=False).get("result") != expected:
+        raise RuntimeError("staged service does not match the candidate package")
+    _CONTRACT = expected
 
 
 def refused(result):
@@ -173,9 +173,12 @@ def mcp_act(arguments):
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "act", "arguments": arguments}},
     ]
-    proc = subprocess.run([sys.executable, "-u", str(SCRIPTS / "compact_mcp.py")],
+    command = ([str(ROOT / "bin" / "agent-computer-use-mcp")] if os.environ.get("AGENT_COMPUTER_USE_APP")
+               else [sys.executable, "-u", str(SCRIPTS / "compact_mcp.py")])
+    proc = subprocess.run(command,
                           input="".join(json.dumps(m) + "\n" for m in messages),
-                          text=True, capture_output=True, timeout=30, check=True)
+                          text=True, capture_output=True, timeout=30, check=True,
+                          env={**os.environ, "MACOS_CUA_NO_RELAUNCH": "1"})
     replies = (json.loads(line) for line in proc.stdout.splitlines())
     res = next(reply["result"] for reply in replies if reply.get("id") == 1)
     return dict(res.get("structuredContent") or {})
@@ -198,8 +201,12 @@ MCP_STEP_ROWS = [
 ]
 
 
-@unittest.skipUnless(service_available(), "needs the macOS CUAService socket")
 class ExecutePlanEntryPointTableTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        verify_stage()
+
+
     def check(self, entry, result, expect_refusal, label):
         if expect_refusal:
             self.assertTrue(refused(result), f"{entry} {label}: expected invalid_argument refusal, got {json.dumps(result)[:300]}")
@@ -246,7 +253,10 @@ class ExecutePlanEntryPointTableTests(unittest.TestCase):
 
 
 # --- Schema-table coverage: every declared field of every method, plus an unknown field. ---
-import test_schema_table_reads as _schema  # noqa: E402
+if __package__:
+    from . import test_schema_table_reads as _schema
+else:
+    import test_schema_table_reads as _schema
 
 BAD_BY_KIND = {
     "string": [5, True, ["a"]],

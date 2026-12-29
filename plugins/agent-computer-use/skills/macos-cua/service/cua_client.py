@@ -51,11 +51,14 @@ def _next_id() -> int:
     return _counter
 
 
+_OMITTED = object()
+
+
 class CUAClient:
     """JSON-RPC 2.0 client with length-prefixed framing over Unix socket."""
 
     def __init__(self, socket_path: str | Path | None = None):
-        self.socket_path = str(socket_path or DEFAULT_SOCKET)
+        self.socket_path = str(socket_path or os.environ.get("MACOS_CUA_TEST_SOCKET") or DEFAULT_SOCKET)
         self._sock: socket.socket | None = None
         self.relaunch: dict[str, Any] | None = None
 
@@ -86,6 +89,8 @@ class CUAClient:
                 due = now - refused_since >= 1.0
             else:
                 due = True
+            if self.socket_path == os.environ.get("MACOS_CUA_TEST_SOCKET"):
+                raise CUAServiceUnavailable("staged service socket unavailable") from last
             if recovery is None and due:
                 recovery = self._recover()
                 if recovery.get("relaunched") or recovery.get("spawned"):
@@ -336,14 +341,14 @@ class CUAClient:
 
     def execute_plan(
         self, app: str, steps: list[dict], window_id: Any = None,
-        resume_from: Any = None,
+        resume_from: Any = _OMITTED,
     ) -> dict:
         # Pass every value through unchanged: Swift execute_plan is the single
         # validation boundary and refuses bad types with invalid_argument.
         params: dict[str, Any] = {"app": app, "steps": steps}
         if window_id is not None:
             params["windowId"] = window_id
-        if resume_from is not None:
+        if resume_from is not _OMITTED:
             params["resume_from"] = resume_from
         return self.call("execute_plan", params, retry=False)
 

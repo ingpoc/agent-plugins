@@ -60,7 +60,21 @@ final class PlanArgumentValidationTests: XCTestCase {
         XCTAssertNil(PlanArgumentValidation.integer(NSNumber(value: UInt64.max)))
         XCTAssertNotNil(PlanArgumentValidation.validateMethod("click", ["x": 1]))
         for count in 1...3 {
-            XCTAssertNil(PlanArgumentValidation.validateMethod("click", ["click_count": count]))
+            XCTAssertNil(PlanArgumentValidation.validateMethod("click", ["click_count": count, "element_index": 0]))
+        }
+    }
+
+    func testLateAndSkippedTargetsAreValidatedBeforeLaunch() {
+        for (method, params) in [("click", [:]), ("click", ["label": " "]),
+                                 ("open_item", ["path": "relative"]), ("open_item", ["url": "relative"]),
+                                 ("open_item", ["path": "/tmp", "url": "file:///tmp"])] {
+            let bad: [String: Any] = ["method": method, "params": params]
+            let focus: [String: Any] = ["method": "get_app_state", "params": ["raiseForInput": true]]
+            for steps in [[focus, bad], [bad, focus]] {
+                for start in 0...1 {
+                    XCTAssertNotNil(PlanArgumentValidation.validate(["app": "Finder", "steps": steps, "resume_from": start]))
+                }
+            }
         }
     }
 

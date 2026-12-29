@@ -9,7 +9,10 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from plan_rpc_fixture import PlanRPCFixture
+if __package__:
+    from .plan_rpc_fixture import PlanRPCFixture
+else:
+    from plan_rpc_fixture import PlanRPCFixture
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))

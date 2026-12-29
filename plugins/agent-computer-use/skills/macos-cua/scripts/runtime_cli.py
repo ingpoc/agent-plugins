@@ -164,11 +164,23 @@ def _main():
             with open(js[1:]) as f:
                 js = f.read()
         plan = json.loads(js)
-        native_plan = isinstance(plan, dict) and "steps" in plan and "actions" not in plan
-        if native_plan:
+        native_plan = isinstance(plan, dict) and any(
+            key in plan for key in ("steps", "resume_from", "validate_only")
+        )
+        if not native_plan:
+            errors = _plan_contract().validate_plan(plan)
+            if errors:
+                _emit_json({"ok": False, "accepted": False, "verified": False, "dispatched": False,
+                            "code": "invalid_plan", "error_type": "invalid_argument", "errors": errors},
+                           require_ok=True)
+                return
+        else:
             # Resolving a window can launch or focus an app. Validate first.
             from compact_backend import preflight_plan
-            plan.setdefault("app", args.app)
+            if plan.setdefault("app", args.app) != args.app:
+                _emit_json({"ok": False, "dispatched": False, "error_type": "invalid_argument",
+                            "error": "plan app must match the CLI target"})
+                return
             if "validate_only" in plan and type(plan["validate_only"]) is not bool:
                 _emit_json({"ok": False, "dispatched": False, "error_type": "invalid_argument",
                             "error": "invalid validate_only: must be a boolean"})

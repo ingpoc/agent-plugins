@@ -433,7 +433,7 @@ if __name__ == "__main__":
 
 
 class ResumeFromValidationTests(unittest.TestCase):
-    """resume_from defaults to 0 only when omitted or null; bad values are refused before dispatch."""
+    """resume_from defaults to 0 only when omitted; bad values are refused before dispatch."""
 
     OK = {"ok": True, "before": {"text": "x"}, "after": {"text": "x z"}, "results": [{"ok": True}]}
 
@@ -443,12 +443,10 @@ class ResumeFromValidationTests(unittest.TestCase):
             "TextEdit", {"steps": STEPS, "expect": "z", **extra})
         return out, calls
 
-    def test_omitted_and_null_resume_from_start_at_step_0(self):
-        for extra in ({}, {"resume_from": None}):
-            with self.subTest(extra=extra):
-                out, calls = self.run_act(extra)
-                self.assertEqual(len(calls), 1, out)
-                self.assertNotIn("resume_from", calls[0])
+    def test_omitted_resume_from_start_at_step_0(self):
+        out, calls = self.run_act({})
+        self.assertEqual(len(calls), 1, out)
+        self.assertNotIn("resume_from", calls[0])
 
     def test_zero_resume_from_is_accepted(self):
         out, calls = self.run_act({"resume_from": 0})
@@ -456,7 +454,7 @@ class ResumeFromValidationTests(unittest.TestCase):
         self.assertNotEqual(out.get("error_type"), "invalid_argument", out)
 
     def test_invalid_resume_from_values_are_refused_before_dispatch(self):
-        for bad in (False, True, -1, "1", 1.0, len(STEPS), 99):
+        for bad in (None, False, True, -1, "1", 1.0, len(STEPS), 99):
             with self.subTest(resume_from=bad):
                 out, calls = self.run_act({"resume_from": bad})
                 self.assertEqual(calls, [], out)

@@ -98,6 +98,20 @@ final class MethodRouter: @unchecked Sendable {
                               message: "RUNTIME_CONTRACT_FAILED: stale client or unverified service; rebuild, sync and reconnect")
             }
         }
+        // Validation is pure. Refuse malformed plans before permission refresh,
+        // screen checks, or even starting a cursor action.
+        if request.method == "execute_plan" {
+            let raw = request.rawParams ?? request.params?.mapValues(\.value)
+            if let failure = PlanArgumentValidation.validate(raw) {
+                return .success(id: request.id, [
+                    "ok": false, "dispatched": false, "error_type": "invalid_argument",
+                    "error": failure.message, "results": [[String: Any]](),
+                ] as [String: Any])
+            }
+            if (request.param("validate_only") as Bool?) == true {
+                return .success(id: request.id, ["ok": true, "validated": true, "dispatched": false])
+            }
+        }
         if Self.cursorControlMethods.contains(request.method) {
             do {
                 return .success(id: request.id, try handleCursorControl(request))
@@ -290,20 +304,6 @@ final class MethodRouter: @unchecked Sendable {
         // A plan is a whole task: the cursor stays visible across its steps
         // and hides when the plan ends, success or failure.
         defer { cursorOverlay.hide(reason: "plan_end") }
-        // Single validation boundary: every execute_plan argument is type- and
-        // range-checked on the raw JSON before anything is observed or dispatched.
-        let rawParams: [String: Any]? = req.rawParams ?? req.params?.mapValues(\.value)
-        if let failure = PlanArgumentValidation.validate(rawParams) {
-            return [
-                "ok": false, "dispatched": false, "error_type": "invalid_argument",
-                "error": failure.message, "results": [[String: Any]](),
-            ] as [String: Any]
-        }
-        if (req.param("validate_only") as Bool?) == true {
-            // Callers that run a plan step by step (sequential MCP plans) check
-            // the same arguments here without dispatching.
-            return ["ok": true, "validated": true, "dispatched": false] as [String: Any]
-        }
         let app: String = req.param("app")!
         let steps: [Any] = req.param("steps")!
         let pin = try req.paramCGWindowID("windowId", "window_id")

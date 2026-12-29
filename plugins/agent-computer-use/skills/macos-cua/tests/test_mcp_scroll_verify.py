@@ -8,7 +8,10 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from plan_rpc_fixture import PlanRPCFixture
+if __package__:
+    from .plan_rpc_fixture import PlanRPCFixture
+else:
+    from plan_rpc_fixture import PlanRPCFixture
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("compact_mcp", ROOT / "scripts" / "compact_mcp.py")

@@ -231,6 +231,19 @@ enum PlanArgumentValidation {
                 return fail("invalid \(at).\(f.name) \(describe(v)): \(rule(f.kind))")
             }
         }
+        // Check target shape here too, before an earlier step can activate
+        // anything. Target availability still depends on the live window.
+        if method == "click", params["element_index"] == nil, params["x"] == nil,
+           (params["label"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return fail("invalid \(at): click requires a label, element_index, or x/y")
+        }
+        if method == "open_item" {
+            let path = params["path"] as? String
+            let url = params["url"] as? String
+            guard (path == nil) != (url == nil) else { return fail("invalid \(at): give exactly one of path or url") }
+            if let path, !path.hasPrefix("/") { return fail("invalid \(at).path: must be absolute") }
+            if let url, URL(string: url)?.scheme == nil { return fail("invalid \(at).url: missing scheme") }
+        }
         return nil
     }
 

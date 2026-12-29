@@ -15,7 +15,10 @@ import unittest
 from unittest.mock import Mock, patch
 
 
-from plan_rpc_fixture import PlanRPCFixture
+if __package__:
+    from .plan_rpc_fixture import PlanRPCFixture
+else:
+    from plan_rpc_fixture import PlanRPCFixture
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_ROOT = ROOT.parents[1]

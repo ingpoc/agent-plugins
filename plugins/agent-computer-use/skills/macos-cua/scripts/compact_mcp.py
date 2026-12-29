@@ -387,6 +387,12 @@ def _argument_error(name: str, arguments: dict[str, Any]) -> str | None:
                 return f"invalid {path}.{key}: expected a supported string"
             elif kind == "boolean" and type(value) is not bool:
                 return f"invalid {path}.{key}: expected boolean"
+        # Local-only steps lose these fields when compiled to native RPCs.
+        if str(fields.get("action", "")).lower() == "set_checked":
+            if not fields.get("label", "").strip() or "checked" not in fields:
+                return f"invalid {path}: set_checked requires label and checked"
+        if str(fields.get("action", "")).lower() == "set_value" and not ("value" in fields or "text" in fields):
+            return f"invalid {path}: set_value requires value or text"
         if ("x" in fields) != ("y" in fields):
             return f"invalid {path}: give x and y together"
         return None

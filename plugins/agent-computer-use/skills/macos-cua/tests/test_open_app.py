@@ -39,7 +39,8 @@ class FakeBackend(compact_mcp.CUABackend):
                 assert method == "execute_plan" and params["validate_only"]
                 return {"ok": True, "validated": True, "dispatched": False}
 
-            def execute_plan(self, app, steps):
+            def execute_plan(self, app, steps, **kwargs):
+                backend.start = kwargs.get("resume_from", 0)
                 backend.plans.append(steps)
                 return {"before": {"text": WINDOW}, "after": {"text": WINDOW + "\n  [2] AXStaticText value=\"done\""},
                         "results": [{"ok": True, "method": "ax-press"}]}
@@ -121,6 +122,28 @@ class OpenAppTests(unittest.TestCase):
         self.assertTrue(out["ok"], out)
         self.assertEqual(len(backend.plans), 1)
         self.assertNotIn("open", [s.get("method") for s in backend.plans[0]])
+
+    def test_resume_checked_before_open_even_without_an_rpc(self):
+        for steps in ([{"op": "open"}], [{"op": "open"}, {"wait": 0}]):
+            for bad in (len(steps), -1, False, 0.0, None):
+                with self.subTest(steps=steps, bad=bad):
+                    backend = FakeBackend([(WINDOW, 2)])
+                    with patch.object(backend, "_show_app_window", return_value={"ok": True}) as launch:
+                        out = backend.act("Calendar", {"steps": steps, "resume_from": bad})
+                    launch.assert_not_called()
+                    self.assertEqual(out.get("error_type"), "invalid_argument")
+                    self.assertFalse(out["dispatched"])
+                    self.assertFalse(backend.plans)
+
+    def test_open_keeps_native_resume_slots_and_never_replays(self):
+        steps = [{"action": "open"}, {"wait": 0}, {"op": "click", "label": "Today"}]
+        for start in (0, 1, 2):
+            backend = FakeBackend([(WINDOW, 2)])
+            with patch.object(backend, "_show_app_window", return_value={"ok": True}) as launch:
+                out = backend.act("Calendar", {"steps": steps, "resume_from": start, "expect": "done"})
+            self.assertEqual(launch.call_count, int(start == 0), out)
+            self.assertEqual(len(backend.plans[0]), len(steps))
+            self.assertEqual(backend.start, max(1, start))
 
     def test_missing_app_fails_once_with_reason(self):
         def missing(*_a, **_k):
