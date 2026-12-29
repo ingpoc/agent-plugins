@@ -766,8 +766,9 @@ class StoreTests(unittest.TestCase):
         init = _boot(data, "init", ["--scope", "example-project", "--actor", "example-agent"])
         self.assertEqual(init.returncode, 0, init.stderr)
         db = data / "ledger" / "ledger.sqlite3"
-        db.unlink()
+        # Preserve ledger identity so the test actually reaches the v2 migration.
         conn = sqlite3.connect(db)
+        conn.execute("DROP TABLE IF EXISTS v2_meta")
         conn.execute("CREATE TABLE v2_meta (oops TEXT)")
         conn.commit()
         conn.close()

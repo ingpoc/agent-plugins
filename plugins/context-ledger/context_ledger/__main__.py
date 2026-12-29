@@ -52,27 +52,32 @@ def _req(args: list[str], name: str) -> str:
 def _bound_repair(message: str | None, plugin_data: Path) -> str:
     doctor = doctor_command(plugin_data)
     text = message or ""
-    if " must be owner-only mode 0600" in text:
-        path = text.split(" must be owner-only mode 0600", 1)[0]
+    if text.endswith(" must be owner-only mode 0600"):
+        path = text.removesuffix(" must be owner-only mode 0600")
         return f"chmod 600 {cli_quote(path)} && {doctor}"
-    if " must be owner-only mode 0700" in text:
-        path = text.split(" must be owner-only mode 0700", 1)[0]
+    if text.endswith(" must be owner-only mode 0700"):
+        path = text.removesuffix(" must be owner-only mode 0700")
         return f"chmod 700 {cli_quote(path)} && {doctor}"
-    if " must not be a symlink" in text:
-        path = Path(text.split(" must not be a symlink", 1)[0])
+    if text.endswith(" must not be a symlink"):
+        path = Path(text.removesuffix(" must not be a symlink"))
+        link = cli_quote(path)
         try:
-            target = path.resolve()
+            target = path.resolve(strict=True)
         except (OSError, RuntimeError):
-            return f"rm {cli_quote(path)} && {restore_backup_remediation(path, plugin_data)}"
-        if not target.exists():
-            return f"rm {cli_quote(path)} && {restore_backup_remediation(path, plugin_data)}"
-        mode = "700" if path.is_dir() else "600"
+            target = None
+        if target is not None and target.is_file():
+            source = cli_quote(target)
+            return (
+                f"test -L {link} && test -f {source} && rm {link} && cp {source} {link} "
+                f"&& chmod 600 {link} && {doctor}"
+            )
+        backup = cli_quote(str(path) + ".bak")
         return (
-            f"rm {cli_quote(path)} && mv {cli_quote(target)} {cli_quote(path)} "
-            f"&& chmod {mode} {cli_quote(path)} && {doctor}"
+            f"test -L {link} && test -f {backup} && test ! -L {backup} && rm {link} "
+            f"&& {restore_backup_remediation(path, plugin_data)}"
         )
     if text.endswith(" is missing"):
-        return restore_backup_remediation(text[: -len(" is missing")], plugin_data)
+        return restore_backup_remediation(text.removesuffix(" is missing"), plugin_data, directory=True)
     if text.startswith("ledger unreachable at "):
         return restore_backup_remediation(text.split("ledger unreachable at ", 1)[1], plugin_data)
     return f"repair the ledger files named in the error, then {doctor}"
@@ -120,6 +125,16 @@ def _filesystem_unavailable(plugin_data: Path) -> LedgerError:
 
 def dispatch(plugin_data: Path, command: str, args: list[str]) -> int:
     try:
+        return _dispatch_checked(plugin_data, command, args)
+    except _FS_ERRORS:
+        if command in {"serve", "serve-http"}:
+            sys.stderr.write('{"ok":false,"error":{"code":"UNAVAILABLE","retryable":false}}\n')
+            return 2
+        return _print(fail_dict(_filesystem_unavailable(plugin_data)))
+
+
+def _dispatch_checked(plugin_data: Path, command: str, args: list[str]) -> int:
+    try:
         return _dispatch(plugin_data, command, args)
     except LedgerError as exc:
         if command == "serve":
@@ -128,11 +143,6 @@ def dispatch(plugin_data: Path, command: str, args: list[str]) -> int:
         if command in {"init", "doctor"}:
             exc = _doctor_unavailable(exc, plugin_data)
         return _print(fail_dict(exc))
-    except _FS_ERRORS:
-        if command in {"serve", "serve-http"}:
-            sys.stderr.write('{"ok":false,"error":{"code":"UNAVAILABLE","retryable":false}}\n')
-            return 2
-        return _print(fail_dict(_filesystem_unavailable(plugin_data)))
 
 
 def _dispatch(plugin_data: Path, command: str, args: list[str]) -> int:

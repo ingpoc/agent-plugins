@@ -35,7 +35,7 @@ def _pyver(exe: str | Path | None = None) -> str | None:
     cmd = [str(exe or sys.executable), "-c", "import sys; print('%d.%d.%d'%sys.version_info[:3])"]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
         return None
     return proc.stdout.strip() or None if proc.returncode == 0 else None
 
@@ -67,8 +67,9 @@ def _runtime_unavailable(data: Path) -> int:
     sha = _lock_sha()
     runtime = _runtime_dir(data, sha)
     ready, py = _ready_path(runtime), _runtime_python(runtime)
-    if not ready.is_file() or not py.is_file():
-        return _unavailable("runtime_not_ready", "runtime.ready", setup, data)
+    if ready.is_symlink() or not ready.is_file() or not py.is_file():
+        repair = f"{setup} --repair" if runtime.exists() else setup
+        return _unavailable("runtime_not_ready", "runtime.ready", repair, data)
     try:
         got = ready.read_text(encoding="utf-8").strip()
     except (OSError, UnicodeDecodeError):
@@ -94,7 +95,10 @@ def _lock_unreadable(data: Path) -> int:
 
 
 def _runtime_dir(data: Path, sha: str) -> Path:
-    return data / "runtime" / sha
+    runtime = data / "runtime" / sha
+    if runtime.parent.is_symlink() or runtime.is_symlink():
+        raise OSError("runtime directories must not be symlinks")
+    return runtime
 
 
 def _runtime_python(runtime: Path) -> Path:
@@ -161,6 +165,8 @@ def _data_path(data: Path | None) -> Path:
 
 def _resolve_data(data: Path | None) -> Path:
     resolved = _require_absolute(_data_path(data))
+    if resolved.is_symlink():
+        raise SystemExit(_unavailable("data_symlink", "data.directory", "use the real data directory"))
     if resolved.exists() and not resolved.is_dir():
         raise SystemExit(_unavailable(
             "data_not_directory", "data.directory",
@@ -369,7 +375,7 @@ def _cmd_setup(data: Path, args: list[str]) -> int:
     runtime = _runtime_dir(data, sha)
     ready = _ready_path(runtime)
     py = _runtime_python(runtime)
-    if ready.is_file():
+    if ready.is_file() and not ready.is_symlink():
         try:
             if ready.read_text(encoding="utf-8").strip() == sha and py.is_file() and _pyver(py) is not None:
                 sys.stderr.write('{"ok":true,"data":{"reused":true}}\n')
@@ -425,9 +431,10 @@ def _cmd_setup(data: Path, args: list[str]) -> int:
     )
     if smoke.returncode != 0:
         return _err("UNAVAILABLE")
-    tmp = runtime / ".ready.tmp"
-    tmp.write_text(sha + "\n", encoding="utf-8")
-    tmp.replace(ready)
+    sys.path.insert(0, str(PLUGIN_ROOT))
+    from context_ledger.files import write_private
+
+    write_private(ready, sha + "\n")
     sys.stderr.write('{"ok":true,"data":{"reused":false}}\n')
     return 0
 
@@ -439,7 +446,7 @@ def _runtime_ready(data: Path) -> Path | None:
     runtime = _runtime_dir(data, sha)
     ready = _ready_path(runtime)
     py = _runtime_python(runtime)
-    if not ready.is_file() or not py.is_file():
+    if ready.is_symlink() or not ready.is_file() or not py.is_file():
         return None
     try:
         if ready.read_text(encoding="utf-8").strip() != sha:

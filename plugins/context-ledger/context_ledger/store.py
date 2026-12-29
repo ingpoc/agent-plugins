@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from context_ledger import __version__
+from context_ledger.files import read_regular, write_private
 from context_ledger.attempts import AttemptLog
 from context_ledger.budget import CallBudget
 from context_ledger.route import claimed_reason, escalate_for, helper_doc_tokens, known_reason
@@ -218,28 +219,35 @@ def _location_unreadable(plugin_data: Path) -> LedgerError:
 def read_location(plugin_data: Path) -> dict[str, str] | None:
     path = location_path(plugin_data)
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw = read_regular(path)
     except FileNotFoundError:
         return None
     except (OSError, UnicodeDecodeError) as exc:
         raise _location_unreadable(plugin_data) from exc
     try:
-        data = parse_json(raw)
+        return _binding_identity(parse_json(raw))
     except LedgerError as exc:
         raise _location_unreadable(plugin_data) from exc
-    keys = ("ledger_dir", "ledger_id", "scope_id", "actor_id")
-    if not isinstance(data, dict) or not all(isinstance(data.get(key), str) and data.get(key) for key in keys):
-        raise _location_unreadable(plugin_data)
-    return {key: data[key] for key in keys}
+
+
+def _binding_identity(data: dict[str, Any]) -> dict[str, str]:
+    if not isinstance(data, dict):
+        raise LedgerError("INVALID_ARGUMENT")
+    ledger_dir = Path(require_str(data.get("ledger_dir"), 4096))
+    if not ledger_dir.is_absolute():
+        raise LedgerError("INVALID_ARGUMENT")
+    return {
+        "ledger_dir": str(ledger_dir),
+        "ledger_id": require_uuid(data.get("ledger_id")),
+        "scope_id": require_scope(data.get("scope_id")),
+        "actor_id": require_scope(data.get("actor_id")),
+    }
 
 
 def write_location(plugin_data: Path, binding: dict[str, Any]) -> None:
     path = location_path(plugin_data)
     payload = {key: binding[key] for key in ("ledger_dir", "ledger_id", "scope_id", "actor_id")}
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(canonical_json(payload) + "\n", encoding="utf-8")
-    os.chmod(tmp, 0o600)
-    tmp.replace(path)
+    write_private(path, canonical_json(payload) + "\n")
     _posix_secure_file(path)
 
 
@@ -259,21 +267,47 @@ def doctor_command(plugin_data: Path) -> str:
     return f"python3 bin/context_ledger.py --data {cli_quote(plugin_data)} doctor"
 
 
-def restore_backup_remediation(path: Path | str, plugin_data: Path) -> str:
+def restore_backup_remediation(path: Path | str, plugin_data: Path, *, directory: bool = False) -> str:
     """Shell command that copies a sibling .bak, restores owner-only mode, then doctors."""
-    target = Path(path)
-    bak = Path(str(target) + ".bak")
+    target = cli_quote(path)
+    bak = cli_quote(str(path) + ".bak")
     doctor = doctor_command(plugin_data)
-    if target.suffix:
-        return f"cp {cli_quote(bak)} {cli_quote(target)} && chmod 600 {cli_quote(target)} && {doctor}"
-    return f"cp -a {cli_quote(bak)} {cli_quote(target)} && chmod 700 {cli_quote(target)} && {doctor}"
+    if directory:
+        return (
+            f"test -d {bak} && test ! -L {bak} && test ! -e {target} && test ! -L {target} "
+            f"&& cp -a {bak} {target} && chmod 700 {target} && {doctor}"
+        )
+    return (
+        f"test -f {bak} && test ! -L {bak} && test ! -L {target} "
+        f"&& (test ! -e {target} || test -f {target}) "
+        f"&& cp {bak} {target} && chmod 600 {target} && {doctor}"
+    )
+
+
+def _missing_binding_repair(plugin_data: Path, recorded: dict[str, str] | None) -> str:
+    if recorded:
+        command = bind_recorded_remediation(plugin_data, recorded)
+        if (Path(recorded["ledger_dir"]) / "ledger.sqlite3").is_file():
+            return command
+        return (
+            f"the ledger at {cli_quote(recorded['ledger_dir'])} is missing; restore that directory, "
+            f"then {command}. Do not run init."
+        )
+    ledger = plugin_data / "ledger"
+    db = ledger / "ledger.sqlite3"
+    if ledger.is_symlink() or db.is_symlink() or db.exists():
+        return restore_backup_remediation(binding_path(plugin_data), plugin_data)
+    return (
+        f"python3 bin/context_ledger.py --data {cli_quote(plugin_data)} "
+        "init --scope example-project --actor example-agent"
+    )
 
 
 def load_binding(plugin_data: Path) -> dict[str, Any]:
     path = binding_path(plugin_data)
     _refuse_symlink(path)
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw = read_regular(path)
     except UnicodeDecodeError as exc:
         raise LedgerError(
             "UNAVAILABLE",
@@ -289,24 +323,8 @@ def load_binding(plugin_data: Path) -> dict[str, Any]:
     except OSError as exc:
         missing = isinstance(exc, FileNotFoundError)
         if missing:
-            recorded = read_location(plugin_data)
-            ledger_db = plugin_data / "ledger" / "ledger.sqlite3"
-            recorded_db = Path(recorded["ledger_dir"]) / "ledger.sqlite3" if recorded else None
-            if recorded and recorded_db is not None and recorded_db.is_file():
-                remediation = bind_recorded_remediation(plugin_data, recorded)
-            elif ledger_db.is_file():
-                remediation = restore_backup_remediation(path, plugin_data)
-            elif recorded:
-                remediation = (
-                    f"the ledger at {recorded['ledger_dir']} is missing; restore that directory, "
-                    f"then {bind_recorded_remediation(plugin_data, recorded)}. Do not run init."
-                )
-            else:
-                remediation = (
-                    f"python3 bin/context_ledger.py --data {cli_quote(plugin_data)} "
-                    "init --scope example-project --actor example-agent"
-                )
-        elif path.exists():
+            remediation = _missing_binding_repair(plugin_data, read_location(plugin_data))
+        elif path.is_file():
             remediation = f"chmod 600 {cli_quote(path)} && {doctor_command(plugin_data)}"
         else:
             remediation = restore_backup_remediation(path, plugin_data)
@@ -330,16 +348,7 @@ def load_binding(plugin_data: Path) -> dict[str, Any]:
         )
         if data["schema_version"] != 1:
             raise LedgerError("UPGRADE_REQUIRED")
-        ledger_dir = Path(require_str(data["ledger_dir"], 4096))
-        if not ledger_dir.is_absolute():
-            raise LedgerError("INVALID_ARGUMENT")
-        loaded = {
-            "schema_version": 1,
-            "ledger_dir": str(ledger_dir),
-            "ledger_id": require_uuid(data["ledger_id"]),
-            "scope_id": require_scope(data["scope_id"]),
-            "actor_id": require_scope(data["actor_id"]),
-        }
+        loaded = {"schema_version": 1, **_binding_identity(data)}
         if data.get("project"):
             loaded["project"] = require_scope(data["project"])
         if data.get("tools") is not None:
@@ -372,13 +381,10 @@ def load_binding(plugin_data: Path) -> dict[str, Any]:
 def write_binding(plugin_data: Path, binding: dict[str, Any], *, replace: bool) -> None:
     path = binding_path(plugin_data)
     plugin_data.mkdir(parents=True, exist_ok=True)
-    if path.exists() and not replace:
+    if not replace and (path.is_symlink() or path.exists()):
         raise LedgerError("INVALID_TRANSITION")
     _posix_secure_dir(plugin_data)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(canonical_json(binding) + "\n", encoding="utf-8")
-    os.chmod(tmp, 0o600)
-    tmp.replace(path)
+    write_private(path, canonical_json(binding) + "\n")
     _posix_secure_file(path)
     write_location(plugin_data, binding)
 
@@ -679,14 +685,21 @@ class Store:
             raise self._sqlite_open_error(exc) from exc
         conn.row_factory = sqlite3.Row
         try:
+            # Never migrate an empty, foreign or mismatched database.
+            if not conn.execute("select 1 from sqlite_master where type='table' and name='ledger_meta'").fetchone():
+                raise LedgerError("CORRUPT_LEDGER")
+            self._guard(conn, allow_maintenance=True)
             self._apply_pragmas(conn)
             chk = conn.execute("pragma quick_check").fetchone()
             if chk is None or str(chk[0]) != "ok":
                 raise LedgerError("CORRUPT_LEDGER")
+            self._ensure_v2(conn)
         except sqlite3.Error as exc:
             conn.close()
             raise self._sqlite_open_error(exc) from exc
-        self._ensure_v2(conn)
+        except Exception:
+            conn.close()
+            raise
         self.conn = conn
         return conn
 
@@ -764,7 +777,7 @@ class Store:
             raise LedgerError("BUSY", retryable=True) from exc
         self._guard(conn)
 
-    def _guard(self, conn: sqlite3.Connection) -> None:
+    def _guard(self, conn: sqlite3.Connection, *, allow_maintenance: bool = False) -> None:
         try:
             user_version = conn.execute("pragma user_version").fetchone()[0]
         except sqlite3.Error as exc:
@@ -780,7 +793,7 @@ class Store:
             raise LedgerError("UPGRADE_REQUIRED")
         if row["ledger_id"] != self.binding["ledger_id"]:
             raise LedgerError("UNAVAILABLE")
-        if row["maintenance"] is not None:
+        if not allow_maintenance and row["maintenance"] is not None:
             raise LedgerError("MAINTENANCE", retryable=True)
 
     def _tx(self):
@@ -1987,12 +2000,7 @@ class Store:
                     )
                 )
             text = "\n".join(lines) + "\n"
-            tmp = output.with_suffix(output.suffix + ".tmp")
-            tmp.write_text(text, encoding="utf-8")
-            os.chmod(tmp, 0o600)
-            tmp.replace(output)
-            if os.name != "nt":
-                os.chmod(output, 0o600)
+            write_private(output, text)
         return {
             "exported_records": exported,
             "excluded_records": len(excluded),
@@ -3239,30 +3247,27 @@ def init_ledger(
     scope_id = require_scope(scope_id)
     actor_id = require_scope(actor_id)
     plugin_data = _refuse_network(plugin_data)
+    _refuse_symlink(binding_path(plugin_data))
     if binding_path(plugin_data).exists():
         raise LedgerError("INVALID_TRANSITION")
     recorded = read_location(plugin_data)
-    if recorded and (Path(recorded["ledger_dir"]) / "ledger.sqlite3").is_file():
+    if recorded:
         raise LedgerError(
-            "UNAVAILABLE",
-            retryable=False,
-            message=(
-                f"binding.json is missing and the ledger already exists at {recorded['ledger_dir']}. "
-                "Do not run init; bind that ledger."
-            ),
+            "UNAVAILABLE", retryable=False, message="binding.json is missing",
             details={
                 "reason": "binding_missing",
                 "check": "binding.present",
-                "runtime": {"python": sys.executable, "python_version": ".".join(map(str, sys.version_info[:3]))},
-                "remediation": bind_recorded_remediation(plugin_data, recorded),
+                "remediation": _missing_binding_repair(plugin_data, recorded),
             },
         )
     if ledger_dir is None:
         ledger_dir = plugin_data / "ledger"
+    _refuse_symlink(ledger_dir)
     ledger_dir = _refuse_network(ledger_dir)
     if not ledger_dir.is_absolute():
         raise LedgerError("INVALID_ARGUMENT")
     db_path = ledger_dir / "ledger.sqlite3"
+    _refuse_symlink(db_path)
     if db_path.exists():
         raise LedgerError("INVALID_TRANSITION")
     _posix_secure_dir(ledger_dir)
