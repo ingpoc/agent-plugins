@@ -1003,6 +1003,18 @@
       samples.push(_sampleRect(el));
     }
     if (lastThreeMatch()) return samples[samples.length - 1].rect;
+    // Live: the viewport height animates 919 -> 878 px over ~150 ms during the first
+    // click after start, moving the target. Wait that resize out, bounded; a target
+    // still moving after the viewport settles fails as before.
+    const vpChanged = () => samples.some((item, index) => index > 0 && (
+      item.viewport.width !== samples[0].viewport.width
+      || item.viewport.height !== samples[0].viewport.height));
+    const resizeMaxMs = opts.resizeMaxMs || 1000;
+    while (vpChanged() && !lastThreeMatch() && (performance.now() - started) < resizeMaxMs) {
+      await _nextFrame();
+      samples.push(_sampleRect(el));
+    }
+    if (lastThreeMatch()) return samples[samples.length - 1].rect;
     // Background/occluded lease windows throttle rAF and timers to ~1 s, so the time budget
     // can end after 2 samples. An identical rect across a throttled frame (>= maxMs apart)
     // is stable; without CDP attached (Chrome 155 debugger policy) nothing unthrottles it.

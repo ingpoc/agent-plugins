@@ -1751,6 +1751,66 @@ function element(seq) {
         self.assertEqual(completed.returncode, 0, completed.stderr or completed.stdout)
         self.assertIn("ok", completed.stdout)
 
+    def test_first_click_waits_out_viewport_resize_0129(self) -> None:
+        """0.1.29: viewport animating during the first click (live 919 -> 878 px) must not fail the click."""
+        cursor = CURSOR_AGENT.read_text()
+        helpers = cursor.split("function _sameRect(left, right) {", 1)[1].split(
+            "function _semanticCacheKey", 1
+        )[0]
+        harness = r'''
+const assert = require('node:assert/strict');
+const window = { scrollX: 0, scrollY: 0, innerWidth: 1910, innerHeight: 919 };
+let now = 0;
+const performance = { now: () => now };
+const requestAnimationFrame = (cb) => { now += 16; queueMicrotask(() => cb()); };
+const setTimeout = (cb) => { queueMicrotask(() => cb()); };
+function _actionabilityError(code, message, details = {}) {
+  return Object.assign(new Error(message), { code, details });
+}
+function _sameRect(left, right) {HELPER
+// Live failure samples: viewport height and link top per animation frame.
+const heights = [919, 916, 910, 905, 899, 893, 888, 882, 878, 878];
+const tops = [769.8, 769.0, 767.5, 766.3, 764.8, 763.3, 762.0, 760.5, 759.5, 759.5];
+function resizeThenSettle() {
+  let i = 0;
+  return { getBoundingClientRect: () => {
+    const k = Math.min(i++, heights.length - 1);
+    window.innerHeight = heights[k];
+    return { top: tops[k], left: 914, width: 82, height: 18 };
+  } };
+}
+function resizeForever() {
+  let i = 0;
+  return { getBoundingClientRect: () => {
+    i += 1;
+    window.innerHeight = 919 - i;
+    return { top: 770 - i, left: 914, width: 82, height: 18 };
+  } };
+}
+(async () => {
+  const settled = await _stableRect(resizeThenSettle());
+  assert.equal(settled.top, 759.5);
+  assert.equal(window.innerHeight, 878);
+  window.innerHeight = 919;
+  const t0 = now;
+  await assert.rejects(
+    () => _stableRect(resizeForever()),
+    (err) => err.code === 'ACTIONABILITY_UNSTABLE' && err.details.viewport_changed === true
+  );
+  assert.ok(now - t0 <= 1100, 'resize wait is bounded: ' + (now - t0));
+  console.log('ok');
+})().catch((e) => { console.error(e); process.exit(1); });
+'''
+        script = harness.replace("HELPER", helpers)
+        completed = subprocess.run(
+            ["node", "--input-type=commonjs", "-e", script],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr or completed.stdout)
+        self.assertIn("ok", completed.stdout)
+
     def test_review_cta_locator_hardening_0113(self) -> None:
         """0.1.13: ambiguous selector count>1 must not become count=0 via iframe walk;
         click_selector honors optional text; name-center click before sticky remap."""
