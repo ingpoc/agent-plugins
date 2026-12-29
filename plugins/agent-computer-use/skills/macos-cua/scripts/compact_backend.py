@@ -345,6 +345,35 @@ class CUABackend:
                 check = VisualCheck(visual, keep_files=arguments.get("screenshot") is True)
                 check.take_before(shot)
 
+            raw_call = getattr(client, "call", None)
+            if not (native_steps and use_execute_plan) and callable(raw_call):
+                # Sequential plans never reach execute_plan: check the same
+                # arguments at the Swift boundary without dispatching.
+                check_steps = []
+                for step in steps:
+                    if not isinstance(step, dict):
+                        check_steps.append(step)
+                        continue
+                    try:
+                        native = compile_native_step(step)
+                    except (KeyError, TypeError, ValueError):
+                        native = None
+                    usable = isinstance(native, dict) and not native.get("compile_error")
+                    check_steps.append(native if usable else {"method": "get_app_state", "params": {}})
+                probe_params = {"app": app, "steps": check_steps, "validate_only": True}
+                if arguments.get("resume_from") is not None:
+                    probe_params["resume_from"] = arguments.get("resume_from")
+                try:
+                    verdict = raw_call("execute_plan", probe_params, retry=False)
+                except Exception as exc:
+                    verdict = None
+                    if getattr(exc, "code", None) == -32602 and "invalid" in str(exc):
+                        verdict = {"error_type": "invalid_argument", "error": str(exc)}
+                if isinstance(verdict, dict) and verdict.get("error_type") == "invalid_argument":
+                    return {
+                        "ok": False, "verified": False, "dispatched": False,
+                        "error": verdict.get("error"), "error_type": "invalid_argument",
+                    }
             if native_steps and use_execute_plan:
                 # Pin keyboard plans to the observed window so press_key /
                 # type_text children cannot land in a sibling window after a
@@ -373,6 +402,11 @@ class CUABackend:
                     plan = client.execute_plan(app, native_steps)
                 else:
                     plan = client.execute_plan(app, native_steps, window_id=plan_window)
+                if isinstance(plan, dict) and plan.get("error_type") == "invalid_argument":
+                    return {
+                        "ok": False, "verified": False, "dispatched": False,
+                        "error": plan.get("error"), "error_type": "invalid_argument",
+                    }
                 takeover = plan if isinstance(plan, dict) and plan.get("error_type") == "user_takeover" else None
                 before = plan.get("before") if isinstance(plan, dict) else {}
                 after = plan.get("after") if isinstance(plan, dict) else {}

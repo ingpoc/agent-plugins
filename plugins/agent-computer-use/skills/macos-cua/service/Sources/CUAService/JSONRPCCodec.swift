@@ -6,6 +6,11 @@ struct JSONRPCRequest: Codable {
     let method: String
     let params: [String: AnyCodable]?
     let id: AnyCodable?
+    /// Params as JSONSerialization parsed them: keeps 1.0 (float) distinct from 1,
+    /// which JSONDecoder turns into Int. Not part of Codable.
+    var rawParams: [String: Any]? = nil
+
+    enum CodingKeys: String, CodingKey { case jsonrpc, method, params, id }
 
     func param<T>(_ key: String) -> T? {
         params?[key]?.value as? T
@@ -117,7 +122,11 @@ enum FrameCodec {
         guard buffer.count >= 4 + frameLen else { return nil }
         let body = buffer.subdata(in: 4..<(4 + frameLen))
         buffer.removeSubrange(0..<(4 + frameLen))
-        return try JSONDecoder().decode(JSONRPCRequest.self, from: body)
+        var request = try JSONDecoder().decode(JSONRPCRequest.self, from: body)
+        if let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
+            request.rawParams = object["params"] as? [String: Any]
+        }
+        return request
     }
 }
 

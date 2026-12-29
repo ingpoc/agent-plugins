@@ -335,20 +335,17 @@ class CUAClient:
         return self.call("open_item", {"app": app, **kwargs}, retry=False)
 
     def execute_plan(
-        self, app: str, steps: list[dict], window_id: int | None = None,
-        resume_from: int | None = None,
+        self, app: str, steps: list[dict], window_id: Any = None,
+        resume_from: Any = None,
     ) -> dict:
-        if window_id is not None or resume_from:
-            params: dict[str, Any] = {"app": app, "steps": steps}
-            if window_id is not None:
-                params["windowId"] = int(window_id)
-            if resume_from is not None:
-                if isinstance(resume_from, bool) or not isinstance(resume_from, int) or resume_from < 0:
-                    raise ValueError(f"invalid resume_from {resume_from!r}: must be an integer >= 0")
-                if resume_from:
-                    params["resume_from"] = resume_from
-            return self.call("execute_plan", params, retry=False)
-        return self.call("execute_plan", {"app": app, "steps": steps}, retry=False)
+        # Pass every value through unchanged: Swift execute_plan is the single
+        # validation boundary and refuses bad types with invalid_argument.
+        params: dict[str, Any] = {"app": app, "steps": steps}
+        if window_id is not None:
+            params["windowId"] = window_id
+        if resume_from is not None:
+            params["resume_from"] = resume_from
+        return self.call("execute_plan", params, retry=False)
 
     def hide_agent_cursor(self) -> dict:
         return self.call("hide_agent_cursor") or {"ok": True}

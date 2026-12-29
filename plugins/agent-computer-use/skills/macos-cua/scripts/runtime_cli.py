@@ -559,6 +559,18 @@ def _main():
             with open(js[1:]) as f:
                 js = f.read()
         plan = json.loads(js)
+        if isinstance(plan, dict) and "steps" in plan and "actions" not in plan:
+            # execute_plan request: forward every value unchanged; Swift validates.
+            _cuaservice_client()
+            import cua_client
+            params = dict(plan)
+            params.setdefault("app", name or args.app)
+            try:
+                _emit_json(cua_client.CUAClient().call("execute_plan", params, retry=False))
+            except cua_client.RPCError as exc:
+                _emit_json({"ok": False, "dispatched": False, "error": str(exc),
+                            "error_type": getattr(exc, "error_type", None) or "rpc_error"})
+            return
         _emit_json(
             run_actions(
                 pid,

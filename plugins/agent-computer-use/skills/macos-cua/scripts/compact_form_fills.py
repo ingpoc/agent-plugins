@@ -139,7 +139,8 @@ def compile_set_value_step(
             "params": {"value": str(fill_value)},
             "compile_error": err,
         }
-    params: dict[str, Any] = {"element_index": int(idx), "value": str(fill_value)}
+    # A caller-supplied element passes through unchanged; only a label-resolved index is ours.
+    params: dict[str, Any] = {"element_index": element if element is not None else idx, "value": fill_value}
     wid = observed_window_id(elements_state)
     if wid is not None:
         params["windowId"] = wid
@@ -335,7 +336,7 @@ def plan_newline_refusal(steps: list) -> dict[str, Any] | None:
     for index, step in enumerate(steps):
         if not isinstance(step, dict) or step.get("text") is None:
             continue
-        refused = newline_refusal(str(step["text"]), bool(step.get("allow_newline", False)))
+        refused = newline_refusal(step["text"] if isinstance(step["text"], str) else "", step.get("allow_newline") is True)
         if refused is None:
             continue
         probes = [step]
@@ -432,24 +433,24 @@ def compile_native_step(step: dict[str, Any], *, after_new_document: bool = Fals
         return {"method": "get_app_state", "params": {"raiseForInput": True}}
     if op == "scroll":
         params = {
-            "direction": str(step.get("direction") or "down"),
-            "pages": int(step.get("pages") or 1),
+            "direction": "down" if step.get("direction") is None else step["direction"],
+            "pages": 1 if step.get("pages") is None else step["pages"],
         }
         if step.get("element") is not None:
-            params["element_index"] = int(step["element"])
+            params["element_index"] = step["element"]
         return {"method": "scroll", "params": params}
     if op == "drag":
         return {
             "method": "drag",
             "params": {
-                key: float(step[key])
+                key: step.get(key)
                 for key in ("from_x", "from_y", "to_x", "to_y")
             },
         }
     if op == "select_text":
         params = {
-            "element_index": int(step["element"]),
-            "text": str(step.get("text") or ""),
+            "element_index": step.get("element"),
+            "text": "" if step.get("text") is None else step["text"],
         }
         params.update({
             key: step[key]
@@ -458,7 +459,7 @@ def compile_native_step(step: dict[str, Any], *, after_new_document: bool = Fals
         })
         return {"method": "select_text", "params": params}
     if step.get("key"):
-        return {"method": "press_key", "params": {"key": str(step["key"])}}
+        return {"method": "press_key", "params": {"key": step["key"]}}
     element = step.get("element")
     action_l = str(action or "").lower()
     fill_value = fill_value_from_step(step)
@@ -467,28 +468,28 @@ def compile_native_step(step: dict[str, Any], *, after_new_document: bool = Fals
     if step.get("text") is not None and element is not None and not step.get("label"):
         return {
             "method": "set_value",
-            "params": {"element_index": int(element), "value": str(step["text"])},
+            "params": {"element_index": element, "value": step["text"]},
         }
     if step.get("text") is not None and not step.get("label"):
         return {
             "method": "type_text",
             "params": {
-                "text": str(step["text"]),
+                "text": step["text"],
                 "after_new_document": after_new_document,
             },
         }
     if action and element is not None and action_l not in {"click", "set_value", "type"}:
         return {
             "method": "perform_secondary_action",
-            "params": {"element_index": int(element), "action": action},
+            "params": {"element_index": element, "action": step.get("action")},
         }
     params: dict[str, Any] = {}
     if step.get("label"):
-        params["label"] = str(step["label"])
+        params["label"] = step["label"]
     if element is not None:
-        params["element_index"] = int(element)
+        params["element_index"] = element
     # Fail closed: never attach coordinate fallback alongside a label target.
     if not step.get("label") and step.get("x") is not None and step.get("y") is not None:
-        params.update({"x": float(step["x"]), "y": float(step["y"])})
+        params.update({"x": step["x"], "y": step["y"]})
     return {"method": "click", "params": params}
 

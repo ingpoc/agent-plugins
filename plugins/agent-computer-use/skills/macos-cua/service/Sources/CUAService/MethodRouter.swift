@@ -283,49 +283,25 @@ final class MethodRouter: @unchecked Sendable {
         // A plan is a whole task: the cursor stays visible across its steps
         // and hides when the plan ends, success or failure.
         defer { cursorOverlay.hide(reason: "plan_end") }
-        guard let app: String = req.param("app"),
-              let steps: [Any] = req.param("steps"),
-              !steps.isEmpty, steps.count <= 50
-        else {
-            throw RPCMethodError(code: -32602, message: "Missing app or 1...50 plan steps")
+        // Single validation boundary: every execute_plan argument is type- and
+        // range-checked on the raw JSON before anything is observed or dispatched.
+        let rawParams: [String: Any]? = req.rawParams ?? req.params?.mapValues(\.value)
+        if let failure = PlanArgumentValidation.validate(rawParams) {
+            return [
+                "ok": false, "dispatched": false, "error_type": "invalid_argument",
+                "error": failure.message, "results": [[String: Any]](),
+            ] as [String: Any]
         }
-        let allowed = Set([
-            "click", "press_key", "type_text", "scroll", "set_value",
-            "select_text", "perform_secondary_action", "drag", "open_item",
-            "get_app_state", "wait",
-        ])
+        if (req.param("validate_only") as Bool?) == true {
+            // Callers that run a plan step by step (sequential MCP plans) check
+            // the same arguments here without dispatching.
+            return ["ok": true, "validated": true, "dispatched": false] as [String: Any]
+        }
+        let app: String = req.param("app")!
+        let steps: [Any] = req.param("steps")!
         let pin = try req.paramCGWindowID("windowId", "window_id")
         let before = await planState(app: app, windowID: pin)
-        // Only an omitted or null resume_from defaults to 0. Booleans, strings,
-        // fractional numbers, negatives and indexes past the plan are refused
-        // instead of being coerced (false became 0 and replayed from the start).
-        let resumeFrom: Int
-        if let rawResume = req.params?["resume_from"]?.value, !(rawResume is NSNull) {
-            guard let value = rawResume as? Int, !(rawResume is Bool) else {
-                throw RPCMethodError(
-                    code: -32602,
-                    message: "invalid resume_from: must be an integer step index in 0..<\(steps.count)"
-                )
-            }
-            resumeFrom = value
-        } else {
-            resumeFrom = 0
-        }
-        guard resumeFrom >= 0, resumeFrom < steps.count else {
-            throw RPCMethodError(
-                code: -32602,
-                message: "invalid resume_from \(resumeFrom): must be an integer step index in 0..<\(steps.count)"
-            )
-        }
-        // Validate every step before dispatching any (unchanged plan contract).
-        for raw in steps {
-            guard let step = raw as? [String: Any],
-                  let method = step["method"] as? String,
-                  allowed.contains(method)
-            else {
-                throw RPCMethodError(code: -32602, message: "Invalid plan step")
-            }
-        }
+        let resumeFrom: Int = req.paramInt("resume_from") ?? 0
         var results: [[String: Any]] = []
         let stoppedStep = try await PlanTakeover.run(
             stepCount: steps.count, resumeFrom: resumeFrom, monitor: takeoverGuard,
@@ -333,7 +309,7 @@ final class MethodRouter: @unchecked Sendable {
         ) { index in
             guard let step = steps[index] as? [String: Any],
                   let method = step["method"] as? String,
-                  allowed.contains(method)
+                  PlanArgumentValidation.methods.contains(method)
             else {
                 return false
             }
