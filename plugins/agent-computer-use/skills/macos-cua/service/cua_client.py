@@ -335,11 +335,15 @@ class CUAClient:
         return self.call("open_item", {"app": app, **kwargs}, retry=False)
 
     def execute_plan(
-        self, app: str, steps: list[dict], window_id: int | None = None
+        self, app: str, steps: list[dict], window_id: int | None = None,
+        resume_from: int | None = None,
     ) -> dict:
-        params: dict[str, Any] = {"app": app, "steps": steps}
-        if window_id is not None:
-            params["windowId"] = int(window_id)
+        if window_id is not None or resume_from:
+            params: dict[str, Any] = {"app": app, "steps": steps}
+            if window_id is not None:
+                params["windowId"] = int(window_id)
+            if resume_from:
+                params["resume_from"] = int(resume_from)
             return self.call("execute_plan", params, retry=False)
         return self.call("execute_plan", {"app": app, "steps": steps}, retry=False)
 

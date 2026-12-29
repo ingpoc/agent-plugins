@@ -20,6 +20,8 @@ final class MethodRouter: @unchecked Sendable {
     private let inputActions: InputActions
     private let logger: Logger
     private var requestRunning = false
+    /// Shared across execute_plan and sequential MCP plans (takeover_probe).
+    let takeoverGuard = UserTakeoverGuard()
     var voiceControl: (@MainActor (String) async -> [String: Any])?
 
     init(
@@ -45,7 +47,7 @@ final class MethodRouter: @unchecked Sendable {
     static let cursorControlMethods: Set<String> = ["cursor_status", "configure_cursor"]
     /// Methods that never move the tip: no action bracket, so observers
     /// polling them neither show the tip nor extend its idle countdown.
-    static let nonActionMethods: Set<String> = ["runtime_contract", "list_apps", "hide_agent_cursor", "wait", "credential_request", "credential_status", "credential_cancel", "system_volume", "local_sessions", "voice_control"]
+    static let nonActionMethods: Set<String> = ["runtime_contract", "list_apps", "hide_agent_cursor", "wait", "credential_request", "credential_status", "credential_cancel", "system_volume", "local_sessions", "voice_control", "takeover_probe"]
     private static let appWindowMethods: Set<String> = ["get_app_state", "click", "press_key", "hold_key", "type_text", "scroll", "set_value", "select_text", "perform_secondary_action", "drag", "open_item", "execute_plan"]
 
     static func movesTip(_ req: JSONRPCRequest) -> Bool {
@@ -211,6 +213,18 @@ final class MethodRouter: @unchecked Sendable {
         case "execute_plan":
             return try await handleExecutePlan(req)
 
+        case "takeover_probe":
+            // Sequential MCP plans: mark after a step, check before the next.
+            switch req.param("op") as String? {
+            case "mark":
+                takeoverGuard.noteStepFinished()
+                return ["ok": true] as [String: Any]
+            case "check":
+                return ["ok": true, "user_takeover": takeoverGuard.userInputSincePreviousStep()] as [String: Any]
+            default:
+                throw RPCMethodError(code: -32602, message: "takeover_probe op must be mark or check")
+            }
+
         case "wait":
             return try await handleWait(req)
 
@@ -282,13 +296,28 @@ final class MethodRouter: @unchecked Sendable {
         ])
         let pin = try req.paramCGWindowID("windowId", "window_id")
         let before = await planState(app: app, windowID: pin)
-        var results: [[String: Any]] = []
+        let resumeFrom = req.paramInt("resume_from") ?? 0
+        guard resumeFrom >= 0, resumeFrom < steps.count else {
+            throw RPCMethodError(code: -32602, message: "resume_from must be 0..<steps.count")
+        }
+        // Validate every step before dispatching any (unchanged plan contract).
         for raw in steps {
             guard let step = raw as? [String: Any],
                   let method = step["method"] as? String,
                   allowed.contains(method)
             else {
                 throw RPCMethodError(code: -32602, message: "Invalid plan step")
+            }
+        }
+        var results: [[String: Any]] = []
+        let stoppedStep = try await PlanTakeover.run(
+            stepCount: steps.count, resumeFrom: resumeFrom, monitor: takeoverGuard
+        ) { index in
+            guard let step = steps[index] as? [String: Any],
+                  let method = step["method"] as? String,
+                  allowed.contains(method)
+            else {
+                return false
             }
             var params = step["params"] as? [String: Any] ?? [:]
             params["app"] = params["app"] ?? app
@@ -311,7 +340,7 @@ final class MethodRouter: @unchecked Sendable {
                 // which steps already ran and do not replay them.
                 var failure: [String: Any] = [
                     "ok": false, "error": e.message, "method": method,
-                    "dispatched": false, "step": results.count + 1,
+                    "dispatched": false, "step": index + 1,
                 ]
                 if e.code == Self.cursorNotLandedCode {
                     failure["error_code"] = "CURSOR_NOT_LANDED"
@@ -320,7 +349,7 @@ final class MethodRouter: @unchecked Sendable {
                     failure["error_type"] = errorType
                 }
                 results.append(failure)
-                break
+                return false
             }
             var result = value as? [String: Any] ?? ["ok": false, "error": "invalid step result"]
             if result["dispatched"] == nil {
@@ -331,22 +360,31 @@ final class MethodRouter: @unchecked Sendable {
                 result["method"] = "focus"
             }
             results.append(result)
-            if result["ok"] as? Bool == false || result["error"] != nil {
-                break
-            }
+            return !(result["ok"] as? Bool == false || result["error"] != nil)
         }
         let after = await planState(app: app, windowID: pin)
-        var plan: [String: Any] = [
-            "ok": results.count == steps.count && results.allSatisfy { $0["ok"] as? Bool == true },
+        var response: [String: Any] = [
+            "ok": stoppedStep == nil && resumeFrom + results.count == steps.count
+                && results.allSatisfy { $0["ok"] as? Bool == true },
             "before": before,
             "after": after,
             "results": results,
         ]
-        if let failed = results.firstIndex(where: { $0["ok"] as? Bool != true || $0["error"] != nil }) {
-            plan["failed_step"] = failed + 1
-            plan["dispatched"] = results[..<failed].contains { $0["dispatched"] as? Bool == true }
+        if resumeFrom > 0 { response["resumed_from"] = resumeFrom }
+        if let stoppedStep {
+            response["ok"] = false
+            response["error_type"] = PlanTakeover.errorType
+            response["error"] = "user_takeover: paused before step \(stoppedStep)"
+            response["completed_steps"] = stoppedStep
+            response["stopped_step"] = stoppedStep
+            response["resume_from"] = stoppedStep
+            response["hint"] = PlanTakeover.hint(stoppedStep: stoppedStep)
+            response["dispatched"] = stoppedStep > 0
+        } else if let failed = results.firstIndex(where: { $0["ok"] as? Bool != true || $0["error"] != nil }) {
+            response["failed_step"] = resumeFrom + failed + 1
+            response["dispatched"] = results[..<failed].contains { $0["dispatched"] as? Bool == true }
         }
-        return plan
+        return response
     }
 
     @MainActor

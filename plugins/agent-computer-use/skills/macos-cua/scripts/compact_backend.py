@@ -253,6 +253,17 @@ class CUABackend:
             steps = arguments.get("steps")
             if not isinstance(steps, list) or not steps:
                 steps = [arguments]
+            resume_from = arguments.get("resume_from") or 0
+            if (
+                not isinstance(resume_from, int) or isinstance(resume_from, bool)
+                or resume_from < 0 or resume_from >= len(steps)
+            ):
+                return {
+                    "ok": False, "verified": False, "dispatched": False,
+                    "error": "resume_from must be an integer 0..<len(steps)",
+                    "error_type": "invalid_resume_from",
+                }
+            takeover: dict[str, Any] | None = None
             # Label fills after nav/click/type must not compile against a stale
             # pre-plan snapshot — sequential _one re-resolves each fill (r9 #3).
             use_execute_plan = hasattr(client, "execute_plan") and not plan_must_be_sequential(steps)
@@ -310,7 +321,13 @@ class CUABackend:
                         client, app, includeElements=True, disableDiff=True
                     )
                     plan_window = observed_window_id(elements_state)
-                plan = client.execute_plan(app, native_steps) if plan_window is None else client.execute_plan(app, native_steps, window_id=plan_window)
+                if resume_from:
+                    plan = client.execute_plan(app, native_steps, window_id=plan_window, resume_from=resume_from)
+                elif plan_window is None:
+                    plan = client.execute_plan(app, native_steps)
+                else:
+                    plan = client.execute_plan(app, native_steps, window_id=plan_window)
+                takeover = plan if isinstance(plan, dict) and plan.get("error_type") == "user_takeover" else None
                 before = plan.get("before") if isinstance(plan, dict) else {}
                 after = plan.get("after") if isinstance(plan, dict) else {}
                 raw_results = plan.get("results") if isinstance(plan, dict) else []
@@ -349,7 +366,15 @@ class CUABackend:
                 )
                 results = []
                 after_new = arguments.get("_after_new_document") is True
-                for step in steps:
+                probe = len(steps) > 1 and hasattr(client, "call")
+                for index, step in enumerate(steps):
+                    if index < resume_from:
+                        continue
+                    if probe and index > resume_from:
+                        checked = client.call("takeover_probe", {"op": "check"}, retry=False)
+                        if isinstance(checked, dict) and checked.get("user_takeover") is True:
+                            takeover = {"completed_steps": index}
+                            break
                     if not isinstance(step, dict):
                         results.append({"ok": False, "error": "step must be an object"})
                         break
@@ -357,6 +382,8 @@ class CUABackend:
                         self._one(client, app, step, after_new_document=after_new)
                     )
                     results.append(item)
+                    if probe:
+                        client.call("takeover_probe", {"op": "mark"}, retry=False)
                     if item.get("ok") is not True:
                         break
                     key = str(step.get("key") or "").lower().replace(" ", "")
@@ -368,6 +395,25 @@ class CUABackend:
                     client, app, disableDiff=True, includeScreenshot=False, includeElements=True
                 )
 
+            if takeover is not None:
+                stopped = int(takeover.get("completed_steps") or 0)
+                return {
+                    "ok": False,
+                    "verified": False,
+                    "dispatched": stopped > 0,
+                    "completion": "unverified",
+                    "error_type": "user_takeover",
+                    "error": f"user_takeover: paused before step {stopped}",
+                    "completed_steps": stopped,
+                    "stopped_step": stopped,
+                    "resume_from": stopped,
+                    "hint": (
+                        f"User mouse or keyboard input since the previous step; paused before step {stopped} "
+                        "(0-based). Do not continue automatically. When the user is done, re-send the same "
+                        f"steps with resume_from={stopped}."
+                    ),
+                    "results": results,
+                }
             before_text = str(before.get("text") or "") if isinstance(before, dict) else ""
             dispatched = all(item.get("ok") is True for item in results) and bool(results)
             # A later step refused before dispatch must not hide earlier steps that ran.

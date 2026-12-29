@@ -315,6 +315,11 @@ def tool_schemas() -> list[dict[str, Any]]:
                         "type": "boolean",
                         "description": "Force a window JPEG when the claim is visual. Default off.",
                     },
+                    "resume_from": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "After a user_takeover pause, re-send the same steps with resume_from = stopped_step.",
+                    },
                 },
                 ["app"],
             ),
