@@ -4385,6 +4385,7 @@ def run(args, parser):
                         "prior_check": copy.deepcopy(check) if check is not None else None,
                     }
                     record_finding_outcome(store["document"], item, operation)
+                    pending_record_undo["token"] = uuid.uuid4().hex
                     continue
                 if action == "merge":
                     merge_findings(store["document"], operation, datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"))
@@ -4443,6 +4444,7 @@ def run(args, parser):
                     validate_detail_limits(updated)
                     trim_verification_evidence(updated)
                     findings[index] = updated
+                    _drop_record_undo_token(path, updated.get("id"))
                 elif action == "delete":
                     run = store["document"].get("tracking", {}).get("verification_run", {})
                     if run.get("status") == "active":
@@ -4524,6 +4526,7 @@ def run(args, parser):
             if pending_record_undo is not None:
                 applied = findings[find_index(findings, pending_record_undo["id"])]
                 pending_record_undo["applied"] = copy.deepcopy(applied)
+                _store_record_undo_token(path, pending_record_undo["id"], pending_record_undo["token"])
                 tracking = store["document"].get("tracking") if isinstance(store["document"].get("tracking"), dict) else {}
                 run = tracking.get("verification_run") if isinstance(tracking.get("verification_run"), dict) else {}
                 checks = run.get("checks") if isinstance(run.get("checks"), dict) else {}
@@ -4646,6 +4649,42 @@ def run(args, parser):
         return 0
     except (OSError, ValueError, json.JSONDecodeError) as error:
         parser.exit(2, f"manage-findings: {error}\n")
+
+
+def _record_undo_sidecar(path):
+    return Path(str(path) + ".record-undo")
+
+
+def _read_record_undo_tokens(path):
+    sidecar = _record_undo_sidecar(path)
+    if not sidecar.is_file():
+        return {}
+    try:
+        payload = json.loads(sidecar.read_text())
+    except (OSError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _write_record_undo_tokens(path, tokens):
+    sidecar = _record_undo_sidecar(path)
+    if not tokens:
+        sidecar.unlink(missing_ok=True)
+        return
+    sidecar.write_text(json.dumps(tokens, sort_keys=True) + "\n")
+
+
+def _store_record_undo_token(path, identifier, token):
+    tokens = _read_record_undo_tokens(path)
+    tokens[identifier] = token
+    _write_record_undo_tokens(path, tokens)
+
+
+def _drop_record_undo_token(path, identifier):
+    tokens = _read_record_undo_tokens(path)
+    if identifier in tokens:
+        tokens.pop(identifier, None)
+        _write_record_undo_tokens(path, tokens)
 
 
 last_record_undo = None

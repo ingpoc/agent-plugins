@@ -326,6 +326,59 @@ class RecordNoHeadTests(unittest.TestCase):
         self.assertEqual(self.live.read_bytes(), self.data.read_bytes())
         self.assertNotEqual(self.git("rev-parse", "--verify", "HEAD", check=False).returncode, 0)
 
+    def _inject_before_rollback(self, operations):
+        previous_env = {key: os.environ.get(key) for key in self.env}
+        os.environ.update(self.env)
+        self.addCleanup(lambda: [
+            os.environ.pop(key, None) if value is None else os.environ.__setitem__(key, value)
+            for key, value in previous_env.items()
+        ])
+        bcl = self.load_bcl()
+        real_rollback = bcl._rollback_record
+
+        def wrapped(*args, **kwargs):
+            second = subprocess.run(
+                [sys.executable, str(MANAGE), "batch", str(self.live), "-",
+                 "--render", str(self.page)],
+                input=json.dumps(operations),
+                env=self.env, capture_output=True, text=True,
+            )
+            self.assertEqual(second.returncode, 0, second.stderr)
+            return real_rollback(*args, **kwargs)
+
+        self.install_hook("pre-commit", "#!/bin/sh\necho rejecting pre-commit >&2\nexit 1\n")
+        bcl._rollback_record = wrapped
+        argv = [str(BCL), "--data", str(self.data), "record", "ISSUE-01",
+                "--outcome", "blocked", "--note", "first outcome"]
+        previous_argv = sys.argv
+        sys.argv = argv
+        try:
+            try:
+                code = bcl.main()
+            except SystemExit as error:
+                code = error.code if isinstance(error.code, int) else 1
+        finally:
+            sys.argv = previous_argv
+            bcl._rollback_record = real_rollback
+        self.assertNotEqual(code, 0)
+        return self.finding(self.live, "ISSUE-01")
+
+    def test_failed_record_keeps_a_later_identical_outcome(self):
+        row = self._inject_before_rollback(
+            [{"action": "record-outcome", "id": "ISSUE-01",
+              "outcome": "blocked", "note": "first outcome"}])
+        self.assertEqual(row["status"], "blocked")
+        self.assertEqual(row.get("verification"), "first outcome")
+        self.assertEqual(self.live.read_bytes(), self.data.read_bytes())
+
+    def test_failed_record_undoes_status_after_concurrent_verification_edit(self):
+        row = self._inject_before_rollback(
+            [{"action": "update", "id": "ISSUE-01",
+              "patch": {"verification": "concurrent verification edit"}}])
+        self.assertEqual(row["status"], "untested")
+        self.assertEqual(row.get("verification"), "concurrent verification edit")
+        self.assertEqual(self.live.read_bytes(), self.data.read_bytes())
+
     def test_changelog_keeps_prior_history(self):
         text = (PLUGIN / "CHANGELOG.md").read_text()
         self.assertTrue(text.startswith("## 0.2.3\n"))

@@ -814,15 +814,43 @@ def _undo_record_finding(document, undo):
         return False
     for index, row in enumerate(findings):
         if isinstance(row, dict) and row.get("id") == identifier:
-            if (row.get("status") != applied.get("status")
-                    or row.get("verification") != applied.get("verification")):
+            token = undo.get("token")
+            current_token = undo.get("current_token")
+            if token and current_token and current_token != token:
                 return False
-            restored = copy.deepcopy(row)
-            for key in _RECORD_OWNED_FIELDS:
-                if key in prior:
-                    restored[key] = copy.deepcopy(prior[key])
-                else:
-                    restored.pop(key, None)
+            if token and current_token == token:
+                if (row.get("status") != applied.get("status")
+                        or row.get("verification") != applied.get("verification")):
+                    return False
+                restored = copy.deepcopy(row)
+                for key in _RECORD_OWNED_FIELDS:
+                    if key in prior:
+                        restored[key] = copy.deepcopy(prior[key])
+                    else:
+                        restored.pop(key, None)
+            elif token and not current_token:
+                restored = copy.deepcopy(row)
+                changed = False
+                for key in _RECORD_OWNED_FIELDS:
+                    if row.get(key) != applied.get(key):
+                        continue
+                    changed = True
+                    if key in prior:
+                        restored[key] = copy.deepcopy(prior[key])
+                    else:
+                        restored.pop(key, None)
+                if not changed:
+                    return False
+            else:
+                if (row.get("status") != applied.get("status")
+                        or row.get("verification") != applied.get("verification")):
+                    return False
+                restored = copy.deepcopy(row)
+                for key in _RECORD_OWNED_FIELDS:
+                    if key in prior:
+                        restored[key] = copy.deepcopy(prior[key])
+                    else:
+                        restored.pop(key, None)
             findings[index] = restored
             prior_check = undo.get("prior_check")
             applied_check = undo.get("applied_check")
@@ -874,14 +902,19 @@ def _rollback_record(record, live, report, undo, start_head):
             return
         current = live.read_bytes()
         current_sha = hashlib.sha256(current).hexdigest()
-        quiet = (isinstance(undo, dict) and undo.get("post_sha") == current_sha
-                 and isinstance(undo.get("prior_live"), (bytes, bytearray)))
+        tokens = manage_findings._read_record_undo_tokens(live)
+        receipt = dict(undo) if isinstance(undo, dict) else undo
+        if isinstance(receipt, dict):
+            receipt["current_token"] = tokens.get(receipt.get("id"))
+        quiet = (isinstance(receipt, dict) and receipt.get("post_sha") == current_sha
+                 and receipt.get("token") and receipt.get("current_token") == receipt.get("token")
+                 and isinstance(receipt.get("prior_live"), (bytes, bytearray)))
         if quiet:
-            _restore_bytes(live, undo["prior_live"])
-            document = json.loads(undo["prior_live"])
+            _restore_bytes(live, receipt["prior_live"])
+            document = json.loads(receipt["prior_live"])
         else:
             document = json.loads(current)
-            if not _undo_record_finding(document, undo):
+            if not _undo_record_finding(document, receipt):
                 if home and home.exists():
                     _restore_index(home, record["snapshot"], prior_git.get("index_snapshot"))
                     _restore_index(home, record["html"], prior_git.get("index_html"))
@@ -896,14 +929,18 @@ def _rollback_record(record, live, report, undo, start_head):
             _restore_index(home, record["html"], prior_git.get("index_html"))
         restored = live.read_bytes()
         if (home and home.exists() and prior_git.get("snapshot") == restored
-                and isinstance(undo, dict) and "prior_report" in undo):
+                and isinstance(receipt, dict) and "prior_report" in receipt):
             _restore_bytes(home / record["snapshot"], restored)
-            _restore_bytes(home / record["html"], undo.get("prior_report"))
+            _restore_bytes(home / record["html"], receipt.get("prior_report"))
             if Path(report).resolve() != (home / record["html"]).resolve():
-                _restore_bytes(report, undo.get("prior_report"))
+                _restore_bytes(report, receipt.get("prior_report"))
             live.with_suffix(".unsnapshotted").unlink(missing_ok=True)
+            if isinstance(receipt, dict):
+                manage_findings._drop_record_undo_token(live, receipt.get("id"))
             return
         _sync_record_snapshot(record, live, report, document)
+        if isinstance(receipt, dict):
+            manage_findings._drop_record_undo_token(live, receipt.get("id"))
 
     if len(lock_paths) == 2:
         with tracker_lock.exclusive_lock(lock_paths[0]):
@@ -2420,6 +2457,7 @@ def _main():
             _rollback_record(record, live, report, undo, start_head)
             print(f"bcl: record snapshot failed; {error}", file=sys.stderr)
             raise SystemExit(1)
+        manage_findings._drop_record_undo_token(live, identifier)
         saved = next(row for row in json.loads(live.read_text())["findings"] if row.get("id") == identifier)
         print(json.dumps({"id": saved["id"], "status": saved["status"], "verification": saved.get("verification")},
                          ensure_ascii=False))
