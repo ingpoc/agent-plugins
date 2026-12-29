@@ -4524,6 +4524,11 @@ def run(args, parser):
             if pending_record_undo is not None:
                 applied = findings[find_index(findings, pending_record_undo["id"])]
                 pending_record_undo["applied"] = copy.deepcopy(applied)
+                tracking = store["document"].get("tracking") if isinstance(store["document"].get("tracking"), dict) else {}
+                run = tracking.get("verification_run") if isinstance(tracking.get("verification_run"), dict) else {}
+                checks = run.get("checks") if isinstance(run.get("checks"), dict) else {}
+                check = checks.get(pending_record_undo["id"]) if isinstance(checks.get(pending_record_undo["id"]), dict) else None
+                pending_record_undo["applied_check"] = copy.deepcopy(check) if check is not None else None
                 pending_record_undo["prior_live"] = original
                 pending_record_undo["post_sha"] = hashlib.sha256(path.read_bytes()).hexdigest()
             last_record_undo = pending_record_undo

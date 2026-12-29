@@ -308,6 +308,24 @@ class RecordNoHeadTests(unittest.TestCase):
                     self.setUp()
                 self._record_with_issue02_at(boundary)
 
+    def test_failed_record_undoes_outcome_after_concurrent_issue01_edit(self):
+        self.install_hook(
+            "pre-commit",
+            "#!/bin/sh\n"
+            f"{sys.executable} {MANAGE} batch {self.live} - --render {self.page} <<'JSON'\n"
+            '[{"action":"update","id":"ISSUE-01","patch":{"summary":"hook concurrent summary"}}]\n'
+            "JSON\n"
+            "exit 1\n",
+        )
+        failed = self.bcl("record", "ISSUE-01", "--outcome", "blocked", "--note", "ISSUE-01")
+        self.assertNotEqual(failed.returncode, 0, failed.stdout)
+        row = self.finding(self.live, "ISSUE-01")
+        self.assertEqual(row["status"], "untested")
+        self.assertEqual(row.get("summary"), "hook concurrent summary")
+        self.assertNotEqual(row.get("verification"), "ISSUE-01")
+        self.assertEqual(self.live.read_bytes(), self.data.read_bytes())
+        self.assertNotEqual(self.git("rev-parse", "--verify", "HEAD", check=False).returncode, 0)
+
     def test_changelog_keeps_prior_history(self):
         text = (PLUGIN / "CHANGELOG.md").read_text()
         self.assertTrue(text.startswith("## 0.2.3\n"))

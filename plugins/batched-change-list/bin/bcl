@@ -799,8 +799,11 @@ def _restore_index(home, rel, prior_line):
                    check=True)
 
 
+_RECORD_OWNED_FIELDS = ("status", "verification", "verification_refs", "needs", "agent")
+
+
 def _undo_record_finding(document, undo):
-    """Reverse only this record when the finding still holds the applied row."""
+    """Reverse this record's owned fields when that outcome is still present."""
     findings = document.get("findings")
     if not isinstance(findings, list) or not isinstance(undo, dict):
         return False
@@ -811,14 +814,22 @@ def _undo_record_finding(document, undo):
         return False
     for index, row in enumerate(findings):
         if isinstance(row, dict) and row.get("id") == identifier:
-            if row != applied:
+            if (row.get("status") != applied.get("status")
+                    or row.get("verification") != applied.get("verification")):
                 return False
-            findings[index] = copy.deepcopy(prior)
+            restored = copy.deepcopy(row)
+            for key in _RECORD_OWNED_FIELDS:
+                if key in prior:
+                    restored[key] = copy.deepcopy(prior[key])
+                else:
+                    restored.pop(key, None)
+            findings[index] = restored
             prior_check = undo.get("prior_check")
+            applied_check = undo.get("applied_check")
             tracking = document.get("tracking") if isinstance(document.get("tracking"), dict) else None
             run = tracking.get("verification_run") if isinstance(tracking, dict) else None
             checks = run.get("checks") if isinstance(run, dict) else None
-            if isinstance(checks, dict) and identifier in checks:
+            if isinstance(checks, dict) and checks.get(identifier) == applied_check:
                 if prior_check is None:
                     checks.pop(identifier, None)
                 else:
