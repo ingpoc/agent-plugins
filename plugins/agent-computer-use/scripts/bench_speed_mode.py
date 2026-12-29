@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""Interleaved balanced vs fast timings on a disposable TextEdit document.
+"""Interleaved balanced vs fast timings on one bench-owned TextEdit file.
 
-Creates a TextEdit doc, types, scrolls, and closes without saving.
+Creates a plain-text file under ~/Library/Caches/agent-plugins-rollout/,
+opens only that document in the background, types, scrolls, closes only
+the windows this bench opened, and deletes the file. Never closes other
+TextEdit windows and never writes iCloud or /tmp documents.
 N>=20, reports p50/p95 for total and phase timings. Requires macOS CUAService.
 """
 from __future__ import annotations
@@ -12,6 +15,7 @@ import statistics
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parents[1]
@@ -24,6 +28,66 @@ from compact_backend import CUABackend  # noqa: E402
 
 APP = "TextEdit"
 PHASES = ("resolve", "dispatch", "settle", "verify", "delta", "total")
+CACHE_ROOT = Path.home() / "Library" / "Caches" / "agent-plugins-rollout"
+
+
+def bench_cache_dir() -> Path:
+    """Bench files live only under the rollout cache, never iCloud or /tmp."""
+    root = CACHE_ROOT
+    text = str(root)
+    if "/tmp" in text or "Mobile Documents" in text or "iCloud" in text:
+        raise RuntimeError(f"bench cache path is not allowed: {root}")
+    return root
+
+
+def create_bench_document() -> Path:
+    folder = bench_cache_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"acu-speed-probe-{uuid.uuid4().hex}.txt"
+    path.write_text("speed-probe-\n" + ("Speed Probe Line\n" * 40), encoding="utf-8")
+    return path
+
+
+def open_bench_document(path: Path) -> None:
+    """Open only this file, in the background."""
+    subprocess.run(
+        ["/usr/bin/open", "-g", "-a", APP, str(path)],
+        check=False, stdin=subprocess.DEVNULL,
+    )
+    time.sleep(0.4)
+
+
+def close_bench_windows(path: Path) -> None:
+    """Close only windows whose document is this bench file."""
+    target = str(path)
+    script = (
+        'tell application "TextEdit"\n'
+        "  set targetPath to POSIX file " + json_quote(target) + "\n"
+        "  repeat with doc in (documents as list)\n"
+        "    try\n"
+        "      if (path of doc as string) is (POSIX path of targetPath) then\n"
+        "        close doc saving no\n"
+        "      end if\n"
+        "    end try\n"
+        "  end repeat\n"
+        "end tell"
+    )
+    subprocess.run(
+        ["osascript", "-e", script],
+        check=False, stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+
+def json_quote(value: str) -> str:
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def delete_bench_document(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _percentile(samples: list[float], pct: float) -> float:
@@ -55,16 +119,24 @@ def _summarize(label: str, rows: list[dict]) -> None:
         )
 
 
-def _open_doc() -> None:
-    subprocess.run(["/usr/bin/open", "-a", APP], check=False, stdin=subprocess.DEVNULL)
-    time.sleep(0.4)
+def _read_timings(payload: dict | None) -> dict | None:
+    if isinstance(payload, dict) and isinstance(payload.get("timings_ms"), dict):
+        return payload["timings_ms"]
+    log = Path(os.environ.get("MACOS_CUA_CACHE_DIR") or Path.home() / ".cache" / "macos-cua") / "acu-act.jsonl"
+    if not log.is_file():
+        return None
+    try:
+        row = json_loads_last(log)
+    except (OSError, ValueError):
+        return None
+    timings = row.get("timings_ms") if isinstance(row, dict) else None
+    return timings if isinstance(timings, dict) else None
 
 
-def _close_without_saving() -> None:
-    subprocess.run(
-        ["osascript", "-e", 'tell application "TextEdit" to close every window saving no'],
-        check=False, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
+def json_loads_last(path: Path) -> dict:
+    import json
+    line = path.read_text(encoding="utf-8").splitlines()[-1]
+    return json.loads(line)
 
 
 def main() -> int:
@@ -79,29 +151,28 @@ def main() -> int:
 
     backend = CUABackend()
     samples = {"balanced": [], "fast": []}
+    owned: Path | None = None
     try:
+        owned = create_bench_document()
         for index in range(args.n):
             for speed in ("balanced", "fast"):
-                _close_without_saving()
-                _open_doc()
-                backend.act(APP, {"key": "cmd+n", "expect": "", "allow_unverified": True, "speed": speed})
-                typed = "speed-probe-" + ("line\n" * 40) + f"{speed}-{index}"
+                close_bench_windows(owned)
+                open_bench_document(owned)
                 typed_payload = backend.act(APP, {
-                    "steps": [
-                        {"text": typed.replace("\n", " ")},
-                    ],
+                    "text": f"speed-probe-{speed}-{index}",
                     "expect": "speed-probe-",
                     "speed": speed,
-                    "allow_newline": True,
+                    "timings": True,
                 })
                 scrolled = backend.act(APP, {
                     "op": "scroll",
                     "direction": "down",
                     "expect": {"visual_change": True},
                     "speed": speed,
+                    "timings": True,
                 })
                 payload = scrolled if isinstance(scrolled, dict) else typed_payload
-                timings = payload.get("timings_ms") if isinstance(payload, dict) else None
+                timings = _read_timings(payload if isinstance(payload, dict) else None)
                 if not isinstance(timings, dict):
                     print(f"missing timings_ms on sample {index} {speed}: {payload}", file=sys.stderr)
                     return 1
@@ -112,7 +183,9 @@ def main() -> int:
                     + " ".join(f"{phase}={timings.get(phase)}" for phase in PHASES)
                 )
     finally:
-        _close_without_saving()
+        if owned is not None:
+            close_bench_windows(owned)
+            delete_bench_document(owned)
     _summarize("balanced", samples["balanced"])
     _summarize("fast", samples["fast"])
     return 0

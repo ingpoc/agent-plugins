@@ -41,6 +41,7 @@ enum PlanArgumentValidation {
         Field("allow_unlanded", .boolean),
         Field("speed", .string(nonEmpty: true)),
         Field("skip_settle", .boolean),
+        Field("skip_cursor", .boolean),
     ]
 
     static let speeds: Set<String> = ["deliberate", "balanced", "fast"]
@@ -67,18 +68,24 @@ enum PlanArgumentValidation {
                 Field("x", .number(min: nil, max: nil)),
                 Field("y", .number(min: nil, max: nil)),
                 Field("click_count", .integer(min: 1, max: 3)),
+                Field("raiseForInput", .boolean),
             ],
-            "press_key": [Field("key", .string(nonEmpty: true), required: true)],
+            "press_key": [
+                Field("key", .string(nonEmpty: true), required: true),
+                Field("raiseForInput", .boolean),
+            ],
             "type_text": [
                 Field("text", .string(nonEmpty: false), required: true),
                 Field("element_index", .integer(min: 0, max: Int.max - 1)),
                 Field("after_new_document", .boolean),
                 Field("allow_newline", .boolean),
+                Field("raiseForInput", .boolean),
             ],
             "scroll": [
                 Field("direction", .direction, required: true),
                 Field("pages", .integer(min: 1, max: 20)),
                 Field("element_index", .integer(min: 0, max: Int.max - 1)),
+                Field("raiseForInput", .boolean),
             ],
             "set_value": [
                 Field("element_index", .integer(min: 0, max: Int.max - 1), required: true),

@@ -114,7 +114,8 @@ class TokenBudgetTests(unittest.TestCase):
         success = compact_backend.slim_mcp_payload(LIVE_SUCCESS)
         failure = compact_backend.slim_mcp_payload(LIVE_FAILURE)
         delta = state_delta.action_state_text(MULTILINE_BEFORE, MULTILINE_AFTER)
-        self.assertLessEqual(token_count(compact(success)), 80, compact(success))
+        self.assertLessEqual(token_count(compact(success)), 70, compact(success))
+        self.assertNotIn("timings_ms", success)
         self.assertLessEqual(token_count(compact(failure)), 180, compact(failure))
         self.assertTrue(delta.startswith("Δ"), delta)
         self.assertNotIn("IDs shown are current", compact(success))
@@ -124,6 +125,9 @@ class TokenBudgetTests(unittest.TestCase):
         self.assertNotIn("expected_target", compact(failure))
         self.assertLessEqual(token_count(delta), 150, delta)
         self.assertLess(len(delta), 400)
+        scroll = state_delta.scroll_delta_text("down", ("range", 1, 40), ("range", 41, 80))
+        self.assertLessEqual(token_count(scroll), 80, scroll)
+        self.assertIn("visible rows 41-80", scroll)
 
 
 class EfficiencyFixTests(unittest.TestCase):

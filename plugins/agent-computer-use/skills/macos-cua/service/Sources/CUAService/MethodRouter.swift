@@ -340,6 +340,10 @@ final class MethodRouter: @unchecked Sendable {
             // Plans verify once at the end. Skip per-step click settle so a
             // batched click/type/Enter stays cheaper than three separate acts.
             params["skip_settle"] = true
+            // One activation and one cursor land for the whole plan. Later
+            // steps must not re-raise or wait for another landing.
+            params["skip_cursor"] = index > resumeFrom
+            params["raiseForInput"] = index == resumeFrom
             let child = JSONRPCRequest(
                 jsonrpc: "2.0",
                 method: method,
@@ -948,7 +952,8 @@ final class MethodRouter: @unchecked Sendable {
         guard let app: String = req.param("app") else {
             throw RPCMethodError(code: -32602, message: "Missing 'app' parameter")
         }
-        let resolved = try appResolver.resolve(app, raiseForInput: true, windowID: pinnedWindowID(req))
+        let raiseForInput: Bool = req.param("raiseForInput") ?? true
+        let resolved = try appResolver.resolve(app, raiseForInput: raiseForInput, windowID: pinnedWindowID(req))
         try requirePinnedAXWindow(resolved)
         screenshotCapture.invalidate()
         let elementIndex: Int? = req.paramInt("element_index")
@@ -994,12 +999,17 @@ final class MethodRouter: @unchecked Sendable {
 
         // Tip lands first, then press — concurrent fire-and-forget left the
         // badge mid-glide while AX/HID already fired.
-        let aimPoint = try await syncCursorToPoint(
-            clickPoint,
-            windowID: resolved.windowID,
-            axBounds: snapshot.windowFrame,
-            targetSize: target?.frame.size
-        )
+        let aimPoint: CGPoint
+        if (req.param("skip_cursor") as Bool?) == true || currentSpeed == .fast {
+            aimPoint = clickPoint
+        } else {
+            aimPoint = try await syncCursorToPoint(
+                clickPoint,
+                windowID: resolved.windowID,
+                axBounds: snapshot.windowFrame,
+                targetSize: target?.frame.size
+            )
+        }
 
         let clickCount = max(1, min(req.paramInt("click_count") ?? 1, 3))
         let pressResult: [String: Any]
@@ -1072,7 +1082,8 @@ final class MethodRouter: @unchecked Sendable {
         else {
             throw RPCMethodError(code: -32602, message: "Missing app or key")
         }
-        let resolved = try appResolver.resolve(app, raiseForInput: true, windowID: pinnedWindowID(req))
+        let raiseForInput: Bool = req.param("raiseForInput") ?? true
+        let resolved = try appResolver.resolve(app, raiseForInput: raiseForInput, windowID: pinnedWindowID(req))
         screenshotCapture.invalidate()
         let snapshot = axTree.walk(
             axApp: resolved.axApp,
@@ -1080,7 +1091,9 @@ final class MethodRouter: @unchecked Sendable {
             pid: resolved.pid,
             bundleID: resolved.bundleID
         )
-        try await syncCursorToWindow(resolved: resolved, snapshot: snapshot)
+        if (req.param("skip_cursor") as Bool?) != true && currentSpeed != .fast {
+            try await syncCursorToWindow(resolved: resolved, snapshot: snapshot)
+        }
         try recheckPinnedFocus(resolved)
         let pressed = inputActions.pressKey(resolved: resolved, key: key)
         let keyNorm = key.lowercased().replacingOccurrences(of: " ", with: "")
@@ -1113,7 +1126,8 @@ final class MethodRouter: @unchecked Sendable {
             throw RPCMethodError(code: -32602, message: "Missing app or key")
         }
         let seconds = min(max(req.paramDouble("seconds") ?? 0, 0.05), 10)
-        let resolved = try appResolver.resolve(app, raiseForInput: true, windowID: pinnedWindowID(req))
+        let raiseForInput: Bool = req.param("raiseForInput") ?? true
+        let resolved = try appResolver.resolve(app, raiseForInput: raiseForInput, windowID: pinnedWindowID(req))
         try requirePinnedAXWindow(resolved)
         screenshotCapture.invalidate()
         let snapshot = axTree.walk(
@@ -1122,7 +1136,9 @@ final class MethodRouter: @unchecked Sendable {
             pid: resolved.pid,
             bundleID: resolved.bundleID
         )
-        try await syncCursorToWindow(resolved: resolved, snapshot: snapshot)
+        if (req.param("skip_cursor") as Bool?) != true && currentSpeed != .fast {
+            try await syncCursorToWindow(resolved: resolved, snapshot: snapshot)
+        }
         try recheckPinnedFocus(resolved)
         return inputActions.holdKey(resolved: resolved, key: key, seconds: seconds)
     }
@@ -1135,8 +1151,9 @@ final class MethodRouter: @unchecked Sendable {
             throw RPCMethodError(code: -32602, message: "Missing app or text")
         }
         let afterNew: Bool = req.param("after_new_document") ?? false
+        let raiseForInput: Bool = req.param("raiseForInput") ?? true
         let resolved = try appResolver.resolve(
-            app, raiseForInput: true, preferFocusedWindow: afterNew,
+            app, raiseForInput: raiseForInput, preferFocusedWindow: afterNew,
             windowID: pinnedWindowID(req)
         )
         try requirePinnedAXWindow(resolved)
@@ -1155,7 +1172,9 @@ final class MethodRouter: @unchecked Sendable {
                 message: "Element not found at index \(elementIndex ?? -1)"
             )
         }
-        try await syncCursorToFocusedInput(resolved: resolved, snapshot: snapshot)
+        if (req.param("skip_cursor") as Bool?) != true && currentSpeed != .fast {
+            try await syncCursorToFocusedInput(resolved: resolved, snapshot: snapshot)
+        }
         return inputActions.typeText(
             resolved: resolved, text: text, afterNewDocument: afterNew, target: target
         )
@@ -1184,10 +1203,12 @@ final class MethodRouter: @unchecked Sendable {
         } else {
             element = nil
         }
-        if let element {
-            try await syncCursorToElement(element, resolved: resolved, snapshot: snapshot)
-        } else {
-            try await syncCursorToWindow(resolved: resolved, snapshot: snapshot)
+        if (req.param("skip_cursor") as Bool?) != true && currentSpeed != .fast {
+            if let element {
+                try await syncCursorToElement(element, resolved: resolved, snapshot: snapshot)
+            } else {
+                try await syncCursorToWindow(resolved: resolved, snapshot: snapshot)
+            }
         }
         let pages: Int = req.paramInt("pages") ?? 1
         return inputActions.scroll(

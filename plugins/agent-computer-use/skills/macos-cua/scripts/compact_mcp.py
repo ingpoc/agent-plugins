@@ -337,6 +337,8 @@ def tool_schemas() -> list[dict[str, Any]]:
                     "geometry": {"type": "boolean", "default": False},
                     "resume_from": {"type": "integer", "minimum": 0},
                     "speed": {"enum": ["deliberate", "balanced", "fast"]},
+                    "timings": {"type": "boolean"},
+                    "debug": {"type": "boolean"},
                 },
                 ["app"],
             ),

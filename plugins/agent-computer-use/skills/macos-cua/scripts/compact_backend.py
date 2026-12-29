@@ -23,7 +23,7 @@ _TAKEOVER_ACTION_METHODS = (
     "perform_secondary_action", "drag", "open_item", "execute_plan",
 )
 
-from state_delta import action_state_text, compact_ax_text
+from state_delta import action_state_text, compact_ax_text, scroll_delta_text
 from compact_verification import (
     apply_screenshot_policy,
     expect_is_new,
@@ -97,6 +97,7 @@ def slim_mcp_payload(payload: Any, *, geometry: bool = False) -> Any:
         out["results"] = [_slim_step(item) for item in out["results"]]
     if isinstance(out.get("text"), str):
         out["text"] = compact_ax_text(out["text"], geometry=geometry)
+    out.pop("timings_ms", None)
     if out.get("ok") is True:
         for key in ("error", "error_type", "expect", "completion", "method", "dispatched"):
             out.pop(key, None)
@@ -332,6 +333,7 @@ class CUABackend:
         self._phases = {
             "resolve": 0, "dispatch": 0, "settle": 0, "verify": 0, "delta": 0,
         }
+        self._act_started = started
         self._act_speed = "balanced"
         raw = self._act_raw(app, arguments)
         delta_started = time.perf_counter()
@@ -339,20 +341,27 @@ class CUABackend:
             raw,
             geometry=isinstance(arguments, dict) and arguments.get("geometry") is True,
         )
-        self._phases["delta"] = max(0, int(round((time.perf_counter() - delta_started) * 1000)))
+        self._phases["delta"] = max(1, int(round((time.perf_counter() - delta_started) * 1000)))
         if self._verify_ran and self._verify_ms <= 0:
             self._verify_ms = 1
         self._phases["verify"] = int(self._verify_ms)
+        timings = {
+            "resolve": max(0, int(self._phases.get("resolve") or 0)),
+            "dispatch": max(0, int(self._phases.get("dispatch") or 0)),
+            "settle": max(0, int(self._phases.get("settle") or 0)),
+            "verify": int(self._phases.get("verify") or 0),
+            "delta": int(self._phases.get("delta") or 0),
+            "total": max(1, int(round((time.perf_counter() - started) * 1000))),
+        }
         if isinstance(slim, dict):
-            slim["timings_ms"] = {
-                "resolve": int(self._phases.get("resolve") or 0),
-                "dispatch": int(self._phases.get("dispatch") or 0),
-                "settle": int(self._phases.get("settle") or 0),
-                "verify": int(self._phases.get("verify") or 0),
-                "delta": int(self._phases.get("delta") or 0),
-                "total": max(1, int(round((time.perf_counter() - started) * 1000))),
-            }
-            log_act_timings(app, getattr(self, "_act_speed", "balanced"), slim)
+            log_act_timings(app, getattr(self, "_act_speed", "balanced"), {"timings_ms": timings, **slim})
+            want = isinstance(arguments, dict) and (
+                arguments.get("timings") is True or arguments.get("debug") is True
+            )
+            if want:
+                slim["timings_ms"] = timings
+            else:
+                slim.pop("timings_ms", None)
         return slim
 
     def _act_raw(self, app: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -493,6 +502,8 @@ class CUABackend:
                 if refused:
                     return refused
             dispatch_started = time.perf_counter()
+            resolve_started = getattr(self, "_act_started", dispatch_started)
+            self._phases["resolve"] = max(1, int(round((dispatch_started - resolve_started) * 1000)))
             if native_steps and use_execute_plan:
                 # Pin keyboard plans to the observed window so press_key /
                 # type_text children cannot land in a sibling window after a
@@ -694,9 +705,8 @@ class CUABackend:
                 settled = item.get("settled") if isinstance(item, dict) else None
                 if isinstance(settled, dict):
                     settle_ms += int(settled.get("elapsed_ms") or 0)
-            self._phases["dispatch"] = dispatch_ms
+            self._phases["dispatch"] = max(1, dispatch_ms)
             self._phases["settle"] = settle_ms
-            self._phases["resolve"] = max(0, int(round((time.perf_counter() - dispatch_started) * 1000)) - dispatch_ms) if "dispatch_started" in locals() else 0
             if takeover is not None:
                 if check is not None:
                     check.cleanup()
@@ -791,7 +801,7 @@ class CUABackend:
                 "dispatched": dispatched,
                 "completion": "verified" if verified else "unverified",
                 "method": last.get("method"),
-                "text": action_state_text(before_text, text) if ok and effectful else text,
+                "text": self._success_text(steps, results, before_text, text, ok, effectful),
                 "results": results,
                 "expect": expect,
                 "error": (
@@ -815,7 +825,10 @@ class CUABackend:
                                retryable=False)
             if check is not None:
                 if dispatched and not partial and payload.get("app_running") is not False:
+                    visual_started = time.perf_counter()
                     payload = apply_visual_result(payload, check.compare_after(shot), ax_ok=bool(verified))
+                    self._verify_ran = True
+                    self._verify_ms = max(1, int(round((time.perf_counter() - visual_started) * 1000)))
                     ok = bool(payload.get("ok"))
                 else:
                     check.cleanup()
@@ -1056,6 +1069,26 @@ class CUABackend:
             return {"ok": False, "error": "act needs label, element, text, key, or x/y"}
         return client.click(app, **kwargs)
 
+    def _success_text(self, steps, results, before_text, text, ok, effectful):
+        scroll_result = next(
+            (item for item in reversed(results or [])
+             if isinstance(item, dict) and (
+                 item.get("scroll_direction") or item.get("path") in {
+                     "native_ax_scroll", "service_scroll", "page-key", "ax-scroll-bar",
+                 }
+             )),
+            None,
+        )
+        if scroll_result is not None:
+            return scroll_delta_text(
+                scroll_result.get("scroll_direction") or "down",
+                scroll_result.get("scroll_before"),
+                scroll_result.get("scroll_after"),
+            )
+        if ok and effectful:
+            return action_state_text(before_text, text)
+        return text
+
     def _focus_app(self, client: Any, app: str) -> dict[str, Any]:
         result = self._get_app_state(
             client, app, disableDiff=True, raiseForInput=True
@@ -1087,11 +1120,30 @@ class CUABackend:
                 return {"ok": False, "error": "scroll found no element to measure",
                         "error_code": "scroll_no_effect"}
             index = int(pick["element_index"])
-        result = _cli_facade().scroll(
+        facade = _cli_facade()
+        before_marker = None
+        try:
+            before_marker = facade._visible_marker(
+                int(pid), int(wid), index, state, str(step.get("direction") or "down"), True
+            )
+        except Exception:
+            before_marker = None
+        result = facade.scroll(
             int(pid), int(wid), str(step.get("direction") or "down"),
             int(step.get("pages") or 1), by="page", element_index=index,
             visible_set=True,
         )
+        after_marker = None
+        try:
+            after_marker = facade._visible_marker(
+                int(pid), int(wid), index, state, str(step.get("direction") or "down"), True
+            )
+        except Exception:
+            after_marker = None
+        if isinstance(result, dict):
+            result["scroll_before"] = before_marker
+            result["scroll_after"] = after_marker
+            result["scroll_direction"] = str(step.get("direction") or "down")
         if result.get("ok") is True and result.get("moved") is not True:
             # The ladder accepts an unmeasurable scroll; MCP must not report ok unmeasured.
             result = {**result, "ok": False, "moved": result.get("moved"),

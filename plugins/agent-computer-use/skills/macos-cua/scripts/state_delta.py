@@ -6,6 +6,7 @@ from __future__ import annotations
 from difflib import SequenceMatcher
 import json
 import re
+from typing import Any
 
 
 _NODE = re.compile(r"^(?P<indent>\s*)\[(?P<index>\d+)\]\s+(?P<body>\S.*?)(?:\s+\{[-\d.]+,[-\d.]+\s+[-\d.]+x[-\d.]+\})?$", re.DOTALL)
@@ -94,6 +95,42 @@ def compact_ax_text(text: str, *, geometry: bool = False) -> str:
     if geometry or not text:
         return text
     return "\n".join(_GEOMETRY.sub("", line) for line in text.splitlines())
+
+
+def scroll_delta_text(
+    direction: str,
+    before_marker: Any = None,
+    after_marker: Any = None,
+) -> str:
+    """Compact scroll reply. Never a full AX tree."""
+    way = str(direction or "down").lower()
+    parts = [f"scrolled {way}"]
+    rows = _visible_rows(after_marker) or _visible_rows(before_marker)
+    if rows:
+        parts.append(f"visible rows {rows[0]}-{rows[1]}")
+    before_value = _scroll_value(before_marker)
+    after_value = _scroll_value(after_marker)
+    if before_value is not None and after_value is not None:
+        parts.append(f"scroll value {before_value} to {after_value}")
+    elif after_value is not None:
+        parts.append(f"scroll value {after_value}")
+    return "; ".join(parts)
+
+
+def _visible_rows(marker: Any) -> tuple[int, int] | None:
+    if isinstance(marker, (list, tuple)) and marker and marker[0] == "range":
+        start = int(marker[1])
+        end = int(marker[2]) if len(marker) > 2 else start
+        return start, end
+    return None
+
+
+def _scroll_value(marker: Any) -> str | None:
+    if isinstance(marker, (list, tuple)) and marker and marker[0] == "bar":
+        return f"{float(marker[1]):.2f}"
+    if isinstance(marker, (list, tuple)) and marker and marker[0] == "range":
+        return str(int(marker[1]))
+    return None
 
 
 def action_state_text(before: str, after: str) -> str:

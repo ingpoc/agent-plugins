@@ -128,6 +128,8 @@ class McpScrollVerifyTests(unittest.TestCase):
         self.assertEqual(client.scroll_calls, [])
         self.assertTrue(payload["ok"], payload)
         self.assertNotIn("results", payload)
+        self.assertTrue(str(payload.get("text") or "").startswith("scrolled "), payload)
+        self.assertNotIn("AXWindow", payload.get("text") or "")
         facade.cua_scroll.assert_not_called()
 
     def test_nothing_moved_is_scroll_no_effect(self):

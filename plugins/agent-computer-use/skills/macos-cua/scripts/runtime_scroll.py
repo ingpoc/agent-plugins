@@ -258,7 +258,9 @@ def _visible_marker(pid, window_id, element_index, snap, direction="down", visib
             if raw is not None:
                 ok, value = services.AXValueGetValue(raw, services.kAXValueCFRangeType, None)
                 if ok:
-                    return ("range", int(value[0] if isinstance(value, tuple) else value.location))
+                    location = int(value[0] if isinstance(value, tuple) else value.location)
+                    length = int(value[1] if isinstance(value, tuple) else value.length)
+                    return ("range", location, location + max(length, 0))
         current = element
         for _ in range(8):
             bar = _ax_value(current, "AXHorizontalScrollBar" if horizontal else "AXVerticalScrollBar", services)

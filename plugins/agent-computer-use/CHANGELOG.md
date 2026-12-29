@@ -5,7 +5,9 @@
 - Agents are told to batch common sequences (click a field, type, Enter) in one `act` so the plan returns one compact delta.
 - `act` structured results include compact `timings_ms` (`total`, `verify`), also appended to `~/.cache/macos-cua/acu-act.jsonl`.
 - Verified scroll prefers AX scroll-bar value or an AX scroll action, then wheel, and caches a wheel miss per window. Background scroll never raises the app and does not send Page keys unless the app is already frontmost. A no-effect decision stays within 150 ms.
-- `act` timings report resolve, dispatch, settle, verify, delta, and total. Success payloads drop the delta preamble, old ranges, single-step `results`, and `dispatched` when `ok`. `no_visual_change` failures keep `error_type`, a one-line hint, and `completed_steps`.
+- `act` timings report resolve, dispatch, settle, verify, delta, and total in `acu-act.jsonl`. The MCP reply omits `timings_ms` unless `timings:true` or `debug:true`. Success payloads drop the delta preamble, old ranges, single-step `results`, and `dispatched` when `ok`. `no_visual_change` failures keep `error_type`, a one-line hint, and `completed_steps`.
+- Verified scroll returns a compact scroll delta (`scrolled down; visible rows …; scroll value …`) and never the full AX tree. Plans activate and land the cursor once; later steps skip re-raise and cursor wait. Fast skips the landing wait.
+- `bench_speed_mode.py` owns one plain-text file under `~/Library/Caches/agent-plugins-rollout/`, opens only that document, closes only windows it opened, and deletes the file.
 
 ## 0.2.176
 

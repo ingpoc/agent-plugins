@@ -191,21 +191,27 @@ class SpeedActTests(unittest.TestCase):
             "label": "Save",
             "expect": "Ada",
         })
-        self.assertIn("timings_ms", payload)
-        self.assertEqual(
-            set(payload["timings_ms"]),
-            {"resolve", "dispatch", "settle", "verify", "delta", "total"},
-        )
-        self.assertGreater(payload["timings_ms"]["verify"], 0)
-        source = (SCRIPTS / "compact_backend.py").read_text()
-        self.assertIn("max(1, int(round(elapsed_verify)))", source)
-        self.assertIsInstance(payload["timings_ms"]["total"], int)
-        self.assertIsInstance(payload["timings_ms"]["verify"], int)
+        self.assertNotIn("timings_ms", payload)
         log = Path(self.tmp.name) / "acu-act.jsonl"
         self.assertTrue(log.is_file(), log)
         row = json.loads(log.read_text().splitlines()[-1])
         self.assertEqual(row["event"], "act_timings")
-        self.assertEqual(row["timings_ms"]["total"], payload["timings_ms"]["total"])
+        self.assertEqual(
+            set(row["timings_ms"]),
+            {"resolve", "dispatch", "settle", "verify", "delta", "total"},
+        )
+        self.assertGreater(row["timings_ms"]["verify"], 0)
+        self.assertGreater(row["timings_ms"]["resolve"], 0)
+        self.assertGreater(row["timings_ms"]["dispatch"], 0)
+        self.assertGreater(row["timings_ms"]["delta"], 0)
+        asked = self._backend(_PlanClient()).act("Form", {
+            "label": "Save",
+            "expect": "Ada",
+            "timings": True,
+        })
+        self.assertIn("timings_ms", asked)
+        source = (SCRIPTS / "compact_backend.py").read_text()
+        self.assertIn("max(1, int(round(elapsed_verify)))", source)
 
     def test_batched_click_type_enter_is_one_plan(self):
         client = _PlanClient()
@@ -227,6 +233,10 @@ class SpeedActTests(unittest.TestCase):
     def test_batch_plan_skips_per_step_settle(self):
         router = (SERVICE / "Sources" / "CUAService" / "MethodRouter.swift").read_text()
         self.assertIn('params["skip_settle"] = true', router)
+        self.assertIn('params["skip_cursor"] = index > resumeFrom', router)
+        self.assertIn('params["raiseForInput"] = index == resumeFrom', router)
+        self.assertIn("currentSpeed == .fast", router)
+        self.assertIn("currentSpeed != .fast", router)
         self.assertIn('reason": "plan-step"', router)
 
     def test_schema_accepts_speed_and_instructions_prefer_batching(self):
@@ -321,16 +331,17 @@ class ReverseAssertionTests(unittest.TestCase):
         act = next(tool for tool in compact_mcp.tool_schemas() if tool["name"] == "act")
         self.assertEqual(act["inputSchema"]["properties"]["steps"]["maxItems"], 50)
 
-    def test_success_payload_keeps_timings(self):
+    def test_success_payload_omits_timings_unless_asked(self):
         slim = compact_backend.slim_mcp_payload({
             "ok": True, "verified": True, "dispatched": True,
             "text": "Changes during action.",
             "timings_ms": {"total": 12, "verify": 3},
             "results": [{"ok": True}],
         })
-        self.assertEqual(slim["timings_ms"], {"total": 12, "verify": 3})
+        self.assertNotIn("timings_ms", slim)
         self.assertNotIn("dispatched", slim)
         self.assertNotIn("results", slim)
+        self.assertNotIn("timings_ms", slim)
 
 
 if __name__ == "__main__":
