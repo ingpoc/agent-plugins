@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -60,7 +61,7 @@ def _unavailable(reason: str, check: str, remediation: str, data: Path | None = 
 
 
 def _runtime_unavailable(data: Path) -> int:
-    setup = f"python3 bin/context_ledger.py --data {data} setup"
+    setup = f"python3 bin/context_ledger.py --data {shlex.quote(str(data))} setup"
     if not LOCK_PATH.is_file():
         return _unavailable("lock_missing", "runtime.lock", "reinstall the context-ledger plugin package", data)
     sha = _lock_sha()
@@ -364,7 +365,7 @@ def _cmd_setup(data: Path, args: list[str]) -> int:
             if not repair:
                 return _unavailable(
                     "runtime_unreadable", "runtime.ready",
-                    f"python3 bin/context_ledger.py --data {data} setup --repair", data,
+                    f"python3 bin/context_ledger.py --data {shlex.quote(str(data))} setup --repair", data,
                 )
     if runtime.exists():
         if not repair:

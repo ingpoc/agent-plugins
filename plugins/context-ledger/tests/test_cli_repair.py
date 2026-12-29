@@ -221,6 +221,62 @@ class RepairCliTests(unittest.TestCase):
         self.assertEqual(repair.returncode, 0, repair.stderr)
         self._doctor_ok()
 
+    def test_missing_binding_after_init_printed_restore_makes_doctor_ok(self) -> None:
+        self._setup_init()
+        binding = self.data / "binding.json"
+        shutil.copy2(binding, Path(str(binding) + ".bak"))
+        binding.unlink()
+        doctor = _boot(self.data, "doctor", env=self.env)
+        self.assertEqual(doctor.returncode, 2, doctor.stderr)
+        err = _payload(doctor)["error"]
+        self.assertEqual(err["reason"], "binding_missing")
+        self.assertIn("cp ", err["remediation"])
+        self.assertNotIn(" init ", f" {err['remediation']} ")
+        repair = _run_printed(err["remediation"], env=self.env)
+        self.assertEqual(repair.returncode, 0, repair.stderr)
+        self._doctor_ok()
+
+    def test_space_in_data_path_printed_chmod_makes_doctor_ok(self) -> None:
+        self.data = Path(self.tmp.name) / "space dir"
+        self.data.mkdir()
+        os.chmod(self.data, 0o700)
+        self._setup_init()
+        binding = self.data / "binding.json"
+        os.chmod(binding, 0o644)
+        doctor = _boot(self.data, "doctor", env=self.env)
+        self.assertEqual(doctor.returncode, 2, doctor.stderr)
+        err = _payload(doctor)["error"]
+        repair = _run_printed(err["remediation"], env=self.env)
+        self.assertEqual(repair.returncode, 0, repair.stderr)
+        self._doctor_ok()
+
+    def test_dangling_symlink_printed_restore_makes_doctor_ok(self) -> None:
+        self._setup_init()
+        binding = self.data / "binding.json"
+        shutil.copy2(binding, Path(str(binding) + ".bak"))
+        binding.unlink()
+        binding.symlink_to("missing-target")
+        doctor = _boot(self.data, "doctor", env=self.env)
+        self.assertEqual(doctor.returncode, 2, doctor.stderr)
+        err = _payload(doctor)["error"]
+        self.assertIn("symlink", err.get("message", ""))
+        repair = _run_printed(err["remediation"], env=self.env)
+        self.assertEqual(repair.returncode, 0, repair.stderr)
+        self._doctor_ok()
+
+    def test_unreadable_binding_printed_chmod_makes_doctor_ok(self) -> None:
+        self._setup_init()
+        binding = self.data / "binding.json"
+        os.chmod(binding, 0)
+        doctor = _boot(self.data, "doctor", env=self.env)
+        self.assertEqual(doctor.returncode, 2, doctor.stderr)
+        err = _payload(doctor)["error"]
+        self.assertEqual(err["reason"], "binding_unreadable")
+        self.assertIn("chmod 600", err["remediation"])
+        repair = _run_printed(err["remediation"], env=self.env)
+        self.assertEqual(repair.returncode, 0, repair.stderr)
+        self._doctor_ok()
+
 
 if __name__ == "__main__":
     unittest.main()

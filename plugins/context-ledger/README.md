@@ -36,7 +36,7 @@ This pass exercised macOS arm64 only. Other architecture targets stay release-bl
 
 ## 0.1.53
 
-- Printed `init` and `doctor` remediations rebuild a bad runtime, restore owner-only modes, or copy a sibling `.bak` backup.
+- Printed `init` and `doctor` remediations rebuild a bad runtime, restore owner-only modes, or copy a sibling `.bak` backup. Paths in those commands are shell-quoted.
 
 ## 0.1.52
 

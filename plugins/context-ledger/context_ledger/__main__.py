@@ -7,7 +7,14 @@ from pathlib import Path
 from typing import Any
 
 from context_ledger.contracts import LedgerError, canonical_json, fail_dict, ok
-from context_ledger.store import Store, bind_ledger, init_ledger, restore_backup_remediation
+from context_ledger.store import (
+    Store,
+    bind_ledger,
+    cli_quote,
+    doctor_command,
+    init_ledger,
+    restore_backup_remediation,
+)
 
 
 def _print(payload: dict[str, Any], *, stream=None) -> int:
@@ -40,20 +47,27 @@ def _req(args: list[str], name: str) -> str:
 
 
 def _bound_repair(message: str | None, plugin_data: Path) -> str:
-    doctor = f"python3 bin/context_ledger.py --data {plugin_data} doctor"
+    doctor = doctor_command(plugin_data)
     text = message or ""
     if " must be owner-only mode 0600" in text:
-        return f"chmod 600 {text.split(' must be owner-only mode 0600', 1)[0]} && {doctor}"
+        path = text.split(" must be owner-only mode 0600", 1)[0]
+        return f"chmod 600 {cli_quote(path)} && {doctor}"
     if " must be owner-only mode 0700" in text:
-        return f"chmod 700 {text.split(' must be owner-only mode 0700', 1)[0]} && {doctor}"
+        path = text.split(" must be owner-only mode 0700", 1)[0]
+        return f"chmod 700 {cli_quote(path)} && {doctor}"
     if " must not be a symlink" in text:
         path = Path(text.split(" must not be a symlink", 1)[0])
         try:
             target = path.resolve()
         except OSError:
-            return f"replace the symlink at {path} with a regular owner-only file, then {doctor}"
+            return restore_backup_remediation(path, plugin_data)
+        if not target.exists():
+            return f"rm {cli_quote(path)} && {restore_backup_remediation(path, plugin_data)}"
         mode = "700" if path.is_dir() else "600"
-        return f"rm {path} && mv {target} {path} && chmod {mode} {path} && {doctor}"
+        return (
+            f"rm {cli_quote(path)} && mv {cli_quote(target)} {cli_quote(path)} "
+            f"&& chmod {mode} {cli_quote(path)} && {doctor}"
+        )
     if text.endswith(" is missing"):
         return restore_backup_remediation(text[: -len(" is missing")], plugin_data)
     if text.startswith("ledger unreachable at "):

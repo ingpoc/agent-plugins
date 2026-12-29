@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import sqlite3
 import stat
 import subprocess
@@ -195,14 +196,22 @@ def binding_path(plugin_data: Path) -> Path:
     return plugin_data / "binding.json"
 
 
+def cli_quote(value: Path | str) -> str:
+    return shlex.quote(str(value))
+
+
+def doctor_command(plugin_data: Path) -> str:
+    return f"python3 bin/context_ledger.py --data {cli_quote(plugin_data)} doctor"
+
+
 def restore_backup_remediation(path: Path | str, plugin_data: Path) -> str:
     """Shell command that copies a sibling .bak, restores owner-only mode, then doctors."""
     target = Path(path)
     bak = Path(str(target) + ".bak")
-    doctor = f"python3 bin/context_ledger.py --data {plugin_data} doctor"
+    doctor = doctor_command(plugin_data)
     if target.suffix:
-        return f"cp {bak} {target} && chmod 600 {target} && {doctor}"
-    return f"cp -a {bak} {target} && chmod 700 {target} && {doctor}"
+        return f"cp {cli_quote(bak)} {cli_quote(target)} && chmod 600 {cli_quote(target)} && {doctor}"
+    return f"cp -a {cli_quote(bak)} {cli_quote(target)} && chmod 700 {cli_quote(target)} && {doctor}"
 
 
 def load_binding(plugin_data: Path) -> dict[str, Any]:
@@ -212,6 +221,20 @@ def load_binding(plugin_data: Path) -> dict[str, Any]:
         raw = path.read_text(encoding="utf-8")
     except OSError as exc:
         missing = isinstance(exc, FileNotFoundError)
+        if missing:
+            ledger_db = plugin_data / "ledger" / "ledger.sqlite3"
+            remediation = (
+                restore_backup_remediation(path, plugin_data)
+                if ledger_db.is_file()
+                else (
+                    f"python3 bin/context_ledger.py --data {cli_quote(plugin_data)} "
+                    "init --scope example-project --actor example-agent"
+                )
+            )
+        elif path.exists():
+            remediation = f"chmod 600 {cli_quote(path)} && {doctor_command(plugin_data)}"
+        else:
+            remediation = restore_backup_remediation(path, plugin_data)
         raise LedgerError(
             "UNAVAILABLE",
             retryable=False,
@@ -220,11 +243,7 @@ def load_binding(plugin_data: Path) -> dict[str, Any]:
                 "reason": "binding_missing" if missing else "binding_unreadable",
                 "check": "binding.present",
                 "runtime": {"python": sys.executable, "python_version": ".".join(map(str, sys.version_info[:3]))},
-                "remediation": (
-                    f"python3 bin/context_ledger.py --data {plugin_data} init --scope example-project --actor example-agent"
-                    if missing
-                    else restore_backup_remediation(path, plugin_data)
-                ),
+                "remediation": remediation,
             },
         ) from exc
     try:
