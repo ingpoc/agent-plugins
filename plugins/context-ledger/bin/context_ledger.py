@@ -73,9 +73,9 @@ def _runtime_unavailable(data: Path) -> int:
     except OSError:
         return _unavailable("runtime_unreadable", "runtime.ready", f"{setup} --repair", data)
     if got != sha:
-        return _unavailable("runtime_lock_mismatch", "runtime.lock_sha", setup, data)
+        return _unavailable("runtime_lock_mismatch", "runtime.lock_sha", f"{setup} --repair", data)
     if _pyver(py) is None:
-        return _unavailable("runtime_unusable", "runtime.python", setup, data)
+        return _unavailable("runtime_unusable", "runtime.python", f"{setup} --repair", data)
     return _unavailable("runtime_not_ready", "runtime.ready", setup, data)
 
 
@@ -354,9 +354,10 @@ def _cmd_setup(data: Path, args: list[str]) -> int:
     sha = _lock_sha()
     runtime = _runtime_dir(data, sha)
     ready = _ready_path(runtime)
+    py = _runtime_python(runtime)
     if ready.is_file():
         try:
-            if ready.read_text(encoding="utf-8").strip() == sha and _runtime_python(runtime).is_file():
+            if ready.read_text(encoding="utf-8").strip() == sha and py.is_file() and _pyver(py) is not None:
                 sys.stderr.write('{"ok":true,"data":{"reused":true}}\n')
                 return 0
         except OSError:
@@ -365,14 +366,9 @@ def _cmd_setup(data: Path, args: list[str]) -> int:
                     "runtime_unreadable", "runtime.ready",
                     f"python3 bin/context_ledger.py --data {data} setup --repair", data,
                 )
-            import shutil
-
-            shutil.rmtree(runtime)
     if runtime.exists():
         if not repair:
-            return _err("UNAVAILABLE")
-        if ready.is_file():
-            return _err("INVALID_TRANSITION")
+            return _runtime_unavailable(data)
         import shutil
 
         shutil.rmtree(runtime)

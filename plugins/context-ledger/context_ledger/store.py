@@ -211,43 +211,58 @@ def load_binding(plugin_data: Path) -> dict[str, Any]:
                 "check": "binding.present",
                 "runtime": {"python": sys.executable, "python_version": ".".join(map(str, sys.version_info[:3]))},
                 "remediation": (
-                    f"python3 bin/context_ledger.py --data {plugin_data} init --scope SCOPE --actor ACTOR"
+                    f"python3 bin/context_ledger.py --data {plugin_data} init --scope example-project --actor example-agent"
                     if missing
-                    else "restore owner-only binding.json, then rerun doctor"
+                    else f"restore {path} from backup, then python3 bin/context_ledger.py --data {plugin_data} doctor"
                 ),
             },
         ) from exc
-    obj = parse_json(raw)
-    data = require_keys(
-        obj,
-        {"schema_version", "ledger_dir", "ledger_id", "scope_id", "actor_id"},
-        {"project", "tools", "projects"},
-    )
-    if data["schema_version"] != 1:
-        raise LedgerError("UPGRADE_REQUIRED")
-    ledger_dir = Path(require_str(data["ledger_dir"], 4096))
-    if not ledger_dir.is_absolute():
-        raise LedgerError("INVALID_ARGUMENT")
-    loaded = {
-        "schema_version": 1,
-        "ledger_dir": str(ledger_dir),
-        "ledger_id": require_uuid(data["ledger_id"]),
-        "scope_id": require_scope(data["scope_id"]),
-        "actor_id": require_scope(data["actor_id"]),
-    }
-    if data.get("project"):
-        loaded["project"] = require_scope(data["project"])
-    if data.get("tools") is not None:
-        tools = data["tools"]
-        if not isinstance(tools, list):
+    try:
+        obj = parse_json(raw)
+        data = require_keys(
+            obj,
+            {"schema_version", "ledger_dir", "ledger_id", "scope_id", "actor_id"},
+            {"project", "tools", "projects"},
+        )
+        if data["schema_version"] != 1:
+            raise LedgerError("UPGRADE_REQUIRED")
+        ledger_dir = Path(require_str(data["ledger_dir"], 4096))
+        if not ledger_dir.is_absolute():
             raise LedgerError("INVALID_ARGUMENT")
-        loaded["tools"] = [require_scope(item) for item in tools]
-    if data.get("projects") is not None:
-        projects = data["projects"]
-        if not isinstance(projects, list):
-            raise LedgerError("INVALID_ARGUMENT")
-        loaded["projects"] = [require_scope(item) for item in projects]
-    return loaded
+        loaded = {
+            "schema_version": 1,
+            "ledger_dir": str(ledger_dir),
+            "ledger_id": require_uuid(data["ledger_id"]),
+            "scope_id": require_scope(data["scope_id"]),
+            "actor_id": require_scope(data["actor_id"]),
+        }
+        if data.get("project"):
+            loaded["project"] = require_scope(data["project"])
+        if data.get("tools") is not None:
+            tools = data["tools"]
+            if not isinstance(tools, list):
+                raise LedgerError("INVALID_ARGUMENT")
+            loaded["tools"] = [require_scope(item) for item in tools]
+        if data.get("projects") is not None:
+            projects = data["projects"]
+            if not isinstance(projects, list):
+                raise LedgerError("INVALID_ARGUMENT")
+            loaded["projects"] = [require_scope(item) for item in projects]
+        return loaded
+    except LedgerError as exc:
+        if exc.code != "INVALID_ARGUMENT":
+            raise
+        raise LedgerError(
+            "UNAVAILABLE",
+            retryable=False,
+            message="binding.json is corrupt",
+            details={
+                "reason": "binding_corrupt",
+                "check": "binding.parse",
+                "runtime": {"python": sys.executable, "python_version": ".".join(map(str, sys.version_info[:3]))},
+                "remediation": f"restore {path} from backup, then python3 bin/context_ledger.py --data {plugin_data} doctor",
+            },
+        ) from exc
 
 
 def write_binding(plugin_data: Path, binding: dict[str, Any], *, replace: bool) -> None:
@@ -288,7 +303,10 @@ def _posix_check_dir(path: Path) -> None:
         _windows_acl_or_raise(path)
         return
     _refuse_symlink(path)
-    st = os.lstat(path)
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError as exc:
+        raise LedgerError("UNAVAILABLE", message=f"{path} is missing") from exc
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or (st.st_mode & 0o077):
         raise _posix_owner_only_error(path, 0o700)
 
@@ -298,7 +316,10 @@ def _posix_check_file(path: Path) -> None:
         _windows_acl_or_raise(path)
         return
     _refuse_symlink(path)
-    st = os.lstat(path)
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError as exc:
+        raise LedgerError("UNAVAILABLE", message=f"{path} is missing") from exc
     if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or (st.st_mode & 0o077):
         raise _posix_owner_only_error(path, 0o600)
 

@@ -1,0 +1,224 @@
+"""Printed remediations must repair the scratch ledger so doctor returns ok.
+
+Scratch tempfile data only. HOME is redirected away from any live ledger.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+BOOT = ROOT / "bin" / "context_ledger.py"
+
+
+def _boot(data: Path, command: str, extra: list[str] | None = None, *, env: dict | None = None):
+    e = os.environ.copy()
+    if env:
+        e.update(env)
+    e["PYTHONPATH"] = str(ROOT)
+    e["PYTHONNOUSERSITE"] = "1"
+    e.pop("CONTEXT_LEDGER_DATA", None)
+    e.pop("PLUGIN_DATA", None)
+    return subprocess.run(
+        [sys.executable, str(BOOT), "--data", str(data), command, *(extra or [])],
+        cwd=str(ROOT),
+        env=e,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _payload(proc: subprocess.CompletedProcess) -> dict:
+    line = proc.stderr.strip().splitlines()[-1]
+    return json.loads(line)
+
+
+def _run_printed(command: str, *, env: dict) -> subprocess.CompletedProcess:
+    e = os.environ.copy()
+    e.update(env)
+    e["PYTHONPATH"] = str(ROOT)
+    e["PYTHONNOUSERSITE"] = "1"
+    e.pop("CONTEXT_LEDGER_DATA", None)
+    e.pop("PLUGIN_DATA", None)
+    return subprocess.run(
+        command,
+        shell=True,
+        cwd=str(ROOT),
+        env=e,
+        capture_output=True,
+        text=True,
+    )
+
+
+class RepairCliTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name) / "home"
+        self.home.mkdir()
+        self.data = Path(self.tmp.name) / "data"
+        self.data.mkdir()
+        os.chmod(self.data, 0o700)
+        self.env = {"HOME": str(self.home)}
+        self.sha = hashlib.sha256((ROOT / "requirements.lock").read_bytes()).hexdigest()
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _setup_init(self) -> None:
+        setup = _boot(self.data, "setup", env=self.env)
+        self.assertEqual(setup.returncode, 0, setup.stderr)
+        init = _boot(self.data, "init", ["--scope", "example-project", "--actor", "example-agent"], env=self.env)
+        self.assertEqual(init.returncode, 0, init.stderr)
+
+    def _doctor_ok(self) -> None:
+        doctor = _boot(self.data, "doctor", env=self.env)
+        self.assertEqual(doctor.returncode, 0, doctor.stderr)
+        self.assertTrue(_payload(doctor)["ok"])
+
+    def test_unusable_runtime_setup_repair_rebuilds_and_doctor_ok(self) -> None:
+        self._setup_init()
+        py = self.data / "runtime" / self.sha / "bin" / "python"
+        py.unlink()
+        py.write_bytes(b"")
+        os.chmod(py, 0o755)
+        doctor = _boot(self.data, "doctor", env=self.env)
+        self.assertEqual(doctor.returncode, 2, doctor.stderr)
+        err = _payload(doctor)["error"]
+        self.assertEqual(err["reason"], "runtime_unusable")
+        self.assertIn("setup --repair", err["remediation"])
+        plain = _boot(self.data, "setup", env=self.env)
+        self.assertNotEqual(_payload(plain).get("data", {}).get("reused"), True, plain.stderr)
+        repair = _run_printed(err["remediation"], env=self.env)
+        self.assertEqual(repair.returncode, 0, repair.stderr)
+        self.assertNotIn("Traceback", repair.stderr)
+        self._doctor_ok()
+
+    def test_lock_mismatch_setup_repair_rebuilds_and_doctor_ok(self) -> None:
+        self._setup_init()
+        ready = self.data / "runtime" / self.sha / ".ready"
+        ready.write_text("0" * 64 + "\n", encoding="utf-8")
+        doctor = _boot(self.data, "doctor", env=self.env)
+        self.assertEqual(doctor.returncode, 2, doctor.stderr)
+        err = _payload(doctor)["error"]
+        self.assertEqual(err["reason"], "runtime_lock_mismatch")
+        self.assertIn("setup --repair", err["remediation"])
+        plain = _boot(self.data, "setup", env=self.env)
+        self.assertEqual(plain.returncode, 2, plain.stderr)
+        self.assertNotIn("Traceback", plain.stderr)
+        plain_err = _payload(plain)["error"]
+        self.assertEqual(plain_err["code"], "UNAVAILABLE")
+        self.assertIn("reason", plain_err)
+        self.assertIn("setup --repair", plain_err["remediation"])
+        repair = _run_printed(err["remediation"], env=self.env)
+        self.assertEqual(repair.returncode, 0, repair.stderr)
+        self.assertNotEqual(_payload(repair)["error"]["code"] if _payload(repair).get("ok") is False else "", "INVALID_TRANSITION")
+        self._doctor_ok()
+
+    def test_binding_mode_printed_chmod_makes_doctor_ok(self) -> None:
+        self._setup_init()
+        binding = self.data / "binding.json"
+        os.chmod(binding, 0o644)
+        doctor = _boot(self.data, "doctor", env=self.env)
+        self.assertEqual(doctor.returncode, 2, doctor.stderr)
+        err = _payload(doctor)["error"]
+        self.assertEqual(err["check"], "ledger.open")
+        self.assertIn("chmod 600", err["remediation"])
+        self.assertIn("&&", err["remediation"])
+        repair = _run_printed(err["remediation"], env=self.env)
+        self.assertEqual(repair.returncode, 0, repair.stderr)
+        self._doctor_ok()
+
+    def test_symlink_binding_printed_repair_makes_doctor_ok(self) -> None:
+        self._setup_init()
+        binding = self.data / "binding.json"
+        binding.rename(self.data / "binding.real")
+        binding.symlink_to("binding.real")
+        doctor = _boot(self.data, "doctor", env=self.env)
+        self.assertEqual(doctor.returncode, 2, doctor.stderr)
+        err = _payload(doctor)["error"]
+        self.assertIn("symlink", err.get("message", ""))
+        self.assertIn("rm ", err["remediation"])
+        self.assertIn("chmod 600", err["remediation"])
+        repair = _run_printed(err["remediation"], env=self.env)
+        self.assertEqual(repair.returncode, 0, repair.stderr)
+        self._doctor_ok()
+
+    def test_corrupt_binding_is_structured_and_restore_makes_doctor_ok(self) -> None:
+        self._setup_init()
+        binding = self.data / "binding.json"
+        saved = binding.read_text(encoding="utf-8")
+        binding.write_text("not-json\n", encoding="utf-8")
+        os.chmod(binding, 0o600)
+        doctor = _boot(self.data, "doctor", env=self.env)
+        self.assertEqual(doctor.returncode, 2, doctor.stderr)
+        self.assertNotIn("Traceback", doctor.stderr)
+        err = _payload(doctor)["error"]
+        self.assertEqual(err["code"], "UNAVAILABLE")
+        self.assertEqual(err["reason"], "binding_corrupt")
+        self.assertEqual(err["check"], "binding.parse")
+        self.assertIn("runtime", err)
+        self.assertIn("restore", err["remediation"])
+        binding.write_text(saved, encoding="utf-8")
+        os.chmod(binding, 0o600)
+        self._doctor_ok()
+
+    def test_missing_binding_printed_init_makes_doctor_ok(self) -> None:
+        setup = _boot(self.data, "setup", env=self.env)
+        self.assertEqual(setup.returncode, 0, setup.stderr)
+        doctor = _boot(self.data, "doctor", env=self.env)
+        self.assertEqual(doctor.returncode, 2, doctor.stderr)
+        err = _payload(doctor)["error"]
+        self.assertEqual(err["reason"], "binding_missing")
+        self.assertIn("example-project", err["remediation"])
+        self.assertNotIn(" SCOPE ", f" {err['remediation']} ")
+        init = _run_printed(err["remediation"], env=self.env)
+        self.assertEqual(init.returncode, 0, init.stderr)
+        self._doctor_ok()
+
+    def test_missing_ledger_dir_is_structured_and_restore_makes_doctor_ok(self) -> None:
+        self._setup_init()
+        ledger = self.data / "ledger"
+        backup = Path(self.tmp.name) / "ledger.bak"
+        shutil.copytree(ledger, backup)
+        shutil.rmtree(ledger)
+        doctor = _boot(self.data, "doctor", env=self.env)
+        self.assertEqual(doctor.returncode, 2, doctor.stderr)
+        self.assertNotIn("Traceback", doctor.stderr)
+        err = _payload(doctor)["error"]
+        self.assertEqual(err["code"], "UNAVAILABLE")
+        self.assertIn("reason", err)
+        self.assertIn("check", err)
+        self.assertIn("runtime", err)
+        self.assertIn("restore", err["remediation"])
+        shutil.copytree(backup, ledger)
+        os.chmod(ledger, 0o700)
+        os.chmod(ledger / "ledger.sqlite3", 0o600)
+        self._doctor_ok()
+
+    def test_missing_sqlite_printed_repair_is_restore_not_doctor_rerun(self) -> None:
+        self._setup_init()
+        db = self.data / "ledger" / "ledger.sqlite3"
+        saved = Path(self.tmp.name) / "ledger.sqlite3.bak"
+        shutil.copy2(db, saved)
+        db.unlink()
+        doctor = _boot(self.data, "doctor", env=self.env)
+        self.assertEqual(doctor.returncode, 2, doctor.stderr)
+        err = _payload(doctor)["error"]
+        self.assertEqual(err["check"], "ledger.open")
+        self.assertIn("restore", err["remediation"])
+        self.assertFalse(err["remediation"].endswith(" doctor") and "restore" not in err["remediation"])
+        shutil.copy2(saved, db)
+        os.chmod(db, 0o600)
+        self._doctor_ok()
+
+
+if __name__ == "__main__":
+    unittest.main()

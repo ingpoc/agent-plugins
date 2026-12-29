@@ -39,6 +39,28 @@ def _req(args: list[str], name: str) -> str:
     return value
 
 
+def _bound_repair(message: str | None, plugin_data: Path) -> str:
+    doctor = f"python3 bin/context_ledger.py --data {plugin_data} doctor"
+    text = message or ""
+    if " must be owner-only mode 0600" in text:
+        return f"chmod 600 {text.split(' must be owner-only mode 0600', 1)[0]} && {doctor}"
+    if " must be owner-only mode 0700" in text:
+        return f"chmod 700 {text.split(' must be owner-only mode 0700', 1)[0]} && {doctor}"
+    if " must not be a symlink" in text:
+        path = Path(text.split(" must not be a symlink", 1)[0])
+        try:
+            target = path.resolve()
+        except OSError:
+            return f"replace the symlink at {path} with a regular owner-only file, then {doctor}"
+        mode = "700" if path.is_dir() else "600"
+        return f"rm {path} && mv {target} {path} && chmod {mode} {path} && {doctor}"
+    if text.endswith(" is missing"):
+        return f"restore {text[: -len(' is missing')]} from backup, then {doctor}"
+    if text.startswith("ledger unreachable at "):
+        return f"restore {text.split('ledger unreachable at ', 1)[1]} from backup, then {doctor}"
+    return f"repair the ledger files named in the error, then {doctor}"
+
+
 def _doctor_unavailable(exc: LedgerError, plugin_data: Path) -> LedgerError:
     if exc.code != "UNAVAILABLE":
         return exc
@@ -46,7 +68,7 @@ def _doctor_unavailable(exc: LedgerError, plugin_data: Path) -> LedgerError:
     details.setdefault("reason", "ledger_unopenable")
     details.setdefault("check", "ledger.open")
     details.setdefault("runtime", {"python": sys.executable, "python_version": ".".join(map(str, sys.version_info[:3]))})
-    details.setdefault("remediation", f"python3 bin/context_ledger.py --data {plugin_data} doctor")
+    details.setdefault("remediation", _bound_repair(exc.message, plugin_data))
     return LedgerError(exc.code, retryable=False, message=exc.message, details=details)
 
 

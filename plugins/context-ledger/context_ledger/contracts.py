@@ -367,7 +367,7 @@ def require_uuid(value: Any) -> str:
 def require_scope(value: Any) -> str:
     text = require_str(value, 64)
     if not SCOPE_RE.fullmatch(text):
-        raise LedgerError("INVALID_ARGUMENT")
+        raise LedgerError("INVALID_ARGUMENT", message="scope must match [a-z0-9][a-z0-9._-]{0,63}")
     return text
 
 
