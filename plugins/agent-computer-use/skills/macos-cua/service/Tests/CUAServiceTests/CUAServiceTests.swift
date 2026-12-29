@@ -527,6 +527,35 @@ final class ClickTargetResolutionTests: XCTestCase {
     }
 }
 
+final class ActionSpeedTests: XCTestCase {
+    func testBalancedKeepsLegacySettleBudget() {
+        XCTAssertEqual(ActionSpeed.balanced.settleTimeout, 0.6, accuracy: 1e-9)
+        XCTAssertEqual(ActionSpeed.balanced.settleMinQuiet, 0.08, accuracy: 1e-9)
+        XCTAssertEqual(ActionSpeed.parse(nil), .balanced)
+        XCTAssertEqual(ActionSpeed.parse("fast"), .fast)
+    }
+
+    func testFastShortensSettleWithoutDisablingIt() {
+        XCTAssertLessThan(ActionSpeed.fast.settleTimeout, ActionSpeed.balanced.settleTimeout)
+        XCTAssertLessThan(ActionSpeed.fast.settleMinQuiet, ActionSpeed.balanced.settleMinQuiet)
+        XCTAssertGreaterThan(ActionSpeed.fast.settleTimeout, 0)
+        XCTAssertGreaterThan(ActionSpeed.deliberate.settleTimeout, ActionSpeed.balanced.settleTimeout)
+    }
+
+    func testSpeedIsDeclaredOnExecutePlan() {
+        XCTAssertNil(PlanArgumentValidation.validate([
+            "app": "Finder",
+            "steps": [["method": "wait", "params": ["seconds": 0]]],
+            "speed": "fast",
+        ]))
+        XCTAssertNotNil(PlanArgumentValidation.validate([
+            "app": "Finder",
+            "steps": [["method": "wait", "params": ["seconds": 0]]],
+            "speed": "turbo",
+        ]))
+    }
+}
+
 final class RuntimeContractTests: XCTestCase {
     func testRejectsStaleMissingAndChangedClientIdentity() {
         let expected: [String: Any] = ["version": "1.2.3", "sha256": "candidate"]

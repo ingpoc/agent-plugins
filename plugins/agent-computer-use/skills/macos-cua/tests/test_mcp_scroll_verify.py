@@ -100,6 +100,7 @@ class McpScrollVerifyTests(unittest.TestCase):
                 wheel or {"ok": True, "cursor_landing": {"landed": True}},
             )[2]),
             patch.object(facade, "_visible_marker", side_effect=screen.marker),
+            patch.object(facade, "_wait_for_scroll_change", return_value=None),
             patch.object(facade, "_page_scroll_ax", side_effect=lambda *a, **k: (
                 setattr(screen, "stage", "ax"), {"ok": True})[1]),
             patch.object(facade, "press_key", side_effect=lambda *a, **k: (

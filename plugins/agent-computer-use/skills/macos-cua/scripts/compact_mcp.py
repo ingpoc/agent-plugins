@@ -288,6 +288,7 @@ def tool_schemas() -> list[dict[str, Any]]:
         "error_code": {"type": "string"},
         "failure": {"type": "object"},
         "results": {"type": "array", "items": {"type": "object"}},
+        "timings_ms": {"type": "object"},
     }, ["ok"])
     return [
         {
@@ -319,7 +320,7 @@ def tool_schemas() -> list[dict[str, Any]]:
         },
         {
             "name": "act",
-            "description": "One native plan for one Mac app. Put every known same-app step in steps (max 50). Exact paths: op=open with path. Success returns a compact AX delta; failures return error_type and failure. ok/verified only when expect matches.",
+            "description": "One native plan for one Mac app. Put every known same-app step in steps (max 50), e.g. click field, type, Enter. speed: deliberate|balanced|fast. Exact paths: op=open with path. Success returns a compact AX delta; failures return error_type and failure. ok/verified only when expect matches.",
             "inputSchema": _schema(
                 {
                     "app": {"type": "string"},
@@ -335,6 +336,7 @@ def tool_schemas() -> list[dict[str, Any]]:
                     "screenshot": {"type": "boolean"},
                     "geometry": {"type": "boolean", "default": False},
                     "resume_from": {"type": "integer", "minimum": 0},
+                    "speed": {"type": "string", "enum": ["deliberate", "balanced", "fast"]},
                 },
                 ["app"],
             ),

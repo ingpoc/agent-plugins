@@ -352,6 +352,9 @@ class CUAClient:
             params["resume_from"] = resume_from
         return self.call("execute_plan", params, retry=False)
 
+    def wait_for_ui_change(self, app: str, **kwargs) -> dict:
+        return self.call("wait_for_ui_change", {"app": app, **kwargs}, retry=False)
+
     def hide_agent_cursor(self) -> dict:
         return self.call("hide_agent_cursor") or {"ok": True}
 

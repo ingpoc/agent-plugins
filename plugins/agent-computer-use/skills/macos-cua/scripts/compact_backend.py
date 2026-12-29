@@ -48,6 +48,13 @@ from compact_form_fills import (
     plan_must_be_sequential,
     plan_newline_refusal,
 )
+from acu_speed import (
+    inject_speed,
+    log_act_timings,
+    profile as speed_profile,
+    resolve_speed,
+    wait_for_ui_change,
+)
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PLUGIN_ROOT = next(parent for parent in (SCRIPT_DIR, *SCRIPT_DIR.parents) if (parent / "plugin.json").is_file())
@@ -304,12 +311,28 @@ class CUABackend:
         return preflight_plan(client, probe_params)
 
     def act(self, app: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        started = time.monotonic()
+        self._verify_ms = 0
+        self._act_speed = "balanced"
+        raw = self._act_raw(app, arguments)
+        if isinstance(raw, dict):
+            raw["timings_ms"] = {
+                "total": int(round((time.monotonic() - started) * 1000)),
+                "verify": int(getattr(self, "_verify_ms", 0) or 0),
+            }
+            log_act_timings(app, getattr(self, "_act_speed", "balanced"), raw)
         return slim_mcp_payload(
-            self._act_raw(app, arguments),
+            raw,
             geometry=isinstance(arguments, dict) and arguments.get("geometry") is True,
         )
 
     def _act_raw(self, app: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        speed, speed_error = resolve_speed(arguments)
+        if speed_error:
+            return {"ok": False, "verified": False, "dispatched": False,
+                    "error_type": "invalid_argument", "error": speed_error}
+        self._act_speed = speed or "balanced"
+        pace = speed_profile(self._act_speed)
         steps = arguments.get("steps", [arguments])
         if not isinstance(steps, list) or not 1 <= len(steps) <= 50 or not all(isinstance(s, dict) for s in steps):
             return {"ok": False, "verified": False, "dispatched": False,
@@ -370,6 +393,7 @@ class CUABackend:
 
         def _run(client):
             nonlocal check
+            inject_speed(client, self._act_speed, restore)
             # Keep one slot per caller step, including local opens. A leading
             # launch is already complete when the native suffix starts.
             start = resume_from
@@ -626,7 +650,7 @@ class CUABackend:
                             # Let the new window settle. No takeover mark here:
                             # input during the settle stays "since cmd+n" and the
                             # next step's check pauses before dispatching it.
-                            time.sleep(NEW_DOCUMENT_SETTLE_S)
+                            time.sleep(pace["new_document_settle_s"])
                     elif step.get("wait") is None:
                         after_new = False
                 after = self._get_app_state(
@@ -666,9 +690,12 @@ class CUABackend:
             )
             if partial:
                 dispatched = True
+            verify_started = time.monotonic()
             if dispatched and not partial and effectful and ax_supported:
-                # AX trees can lag shell and TextEdit updates by a few hundred milliseconds.
-                deadline = time.monotonic() + 2.0
+                # AX trees can lag shell and TextEdit updates. Wait on the
+                # service AX observer / changed-signal, with a <=50 ms fallback
+                # poll, and return as soon as the expected change is observed.
+                deadline = time.monotonic() + pace["verify_timeout_s"]
                 while True:
                     text = str(after.get("text") or "") if isinstance(after, dict) else ""
                     if expectation_is_new(ax_expect, before_text, text, results, after if isinstance(after, dict) else {}):
@@ -676,7 +703,22 @@ class CUABackend:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         break
-                    time.sleep(min(0.2, remaining))
+                    waited = wait_for_ui_change(
+                        client, app,
+                        timeout_s=remaining,
+                        baseline=text,
+                        speed=self._act_speed,
+                        poll_s=pace["poll_s"],
+                    )
+                    if isinstance(waited, dict) and waited.get("running") is False:
+                        after = waited
+                        break
+                    if isinstance(waited, dict) and waited.get("text") is not None:
+                        after = waited
+                        # Service already waited the remaining timeout with no change.
+                        if waited.get("changed") is False:
+                            break
+                        continue
                     try:
                         after = self._get_app_state(
                             client, app, disableDiff=True, includeScreenshot=False, includeElements=True,
@@ -686,6 +728,7 @@ class CUABackend:
                         if getattr(exc, "code", None) == -32001:
                             after = {"running": False}
                         break
+            self._verify_ms = int(round((time.monotonic() - verify_started) * 1000))
             text = str(after.get("text") or "") if isinstance(after, dict) else ""
             if partial:
                 verified = False

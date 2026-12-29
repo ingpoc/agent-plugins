@@ -66,6 +66,71 @@ final class SettleEngine: @unchecked Sendable {
             try? await Task.sleep(nanoseconds: 50_000_000) // 50ms
         }
     }
+
+    /// Wait until `isChanged` is true, an AX notification arrives, or timeout.
+    /// Fallback poll interval is capped at 50 ms. Returns as soon as the
+    /// expected change is observed.
+    func waitForChange(
+        app: AXUIElement,
+        pid: pid_t,
+        timeout: TimeInterval,
+        pollInterval: TimeInterval = 0.05,
+        isChanged: () -> Bool
+    ) async -> (changed: Bool, notifications: Int, elapsed: TimeInterval) {
+        let startTime = ProcessInfo.processInfo.systemUptime
+        let interval = min(max(pollInterval, 0.01), 0.05)
+        let notifications: [String] = [
+            kAXValueChangedNotification,
+            kAXLayoutChangedNotification,
+            kAXUIElementDestroyedNotification,
+            kAXFocusedUIElementChangedNotification,
+            kAXWindowCreatedNotification,
+        ]
+        let stream = AXNotificationStream(
+            element: app,
+            pid: pid,
+            notifications: notifications
+        )
+        var notificationCount = 0
+        while true {
+            let now = ProcessInfo.processInfo.systemUptime
+            while stream.poll() != nil {
+                notificationCount += 1
+            }
+            if isChanged() {
+                return (true, notificationCount, now - startTime)
+            }
+            if now - startTime >= timeout {
+                return (false, notificationCount, now - startTime)
+            }
+            try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+        }
+    }
+}
+
+enum ActionSpeed: String {
+    case deliberate, balanced, fast
+
+    static func parse(_ raw: String?) -> ActionSpeed {
+        ActionSpeed(rawValue: (raw ?? "balanced").lowercased()) ?? .balanced
+    }
+
+    /// Balanced keeps the previous 0.6 s / 0.08 s click settle.
+    var settleTimeout: TimeInterval {
+        switch self {
+        case .deliberate: return 0.8
+        case .balanced: return 0.6
+        case .fast: return 0.25
+        }
+    }
+
+    var settleMinQuiet: TimeInterval {
+        switch self {
+        case .deliberate: return 0.12
+        case .balanced: return 0.08
+        case .fast: return 0.04
+        }
+    }
 }
 
 struct SettleResult: Sendable {

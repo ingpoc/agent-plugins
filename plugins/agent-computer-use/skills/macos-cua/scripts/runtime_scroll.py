@@ -4,8 +4,14 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
+from pathlib import Path
+
+# Wheel-first: decide "no effect" from AX scroll position / visible rows
+# within this budget, then fall back. Not the old 0.6 s poll.
+SCROLL_EFFECT_BUDGET_S = 0.15
 
 
 def _page_scroll_ax(pid, window_id, element_index, direction, amount, observation=None):
@@ -101,14 +107,14 @@ def scroll(
     def moved():
         if not measurable:
             return None
-        deadline = time.monotonic() + 0.6
-        while True:
-            now = _visible_marker(pid, window_id, element_index, snap, direction, visible_set)
-            if now is not None and now != before:
-                return True
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(0.05)
+        now = _visible_marker(pid, window_id, element_index, snap, direction, visible_set)
+        if now is not None and now != before:
+            return True
+        # Event-driven wait (AX observer / changed-signal), capped at 150 ms.
+        # Return as soon as the marker changes; do not poll for 0.6 s.
+        _wait_for_scroll_change(pid, window_id, SCROLL_EFFECT_BUDGET_S)
+        now = _visible_marker(pid, window_id, element_index, snap, direction, visible_set)
+        return bool(now is not None and now != before)
 
     def done(result, path):
         out = {**result, "ok": True, "path": path, "attempts": attempts,
@@ -116,8 +122,9 @@ def scroll(
         _log_scroll_path(out)
         return out
 
-    # The wheel RPC is accepted even when a text view ignores it, so each path
-    # is judged by the visible range actually moving.
+    # Wheel first. The RPC is accepted even when a text view ignores it, so
+    # judge by AX scroll position or visible rows. Fall back only when the
+    # wheel has no effect, and decide that within SCROLL_EFFECT_BUDGET_S.
     attempts.append({"path": "service_scroll", "ok": wheel_ok, "error": gestured.get("error"),
                      "moved": moved() if wheel_ok else False})
     if attempts[-1]["moved"]:
@@ -142,6 +149,25 @@ def scroll(
            "moved": False, "cursor_landing": landing, "engine": "CUAService"}
     _log_scroll_path(out)
     return out
+
+
+def _wait_for_scroll_change(pid, window_id=None, timeout_s=SCROLL_EFFECT_BUDGET_S):
+    """Ask CUAService to return when the AX tree changes, within timeout_s."""
+    timeout_s = min(max(float(timeout_s), 0.0), SCROLL_EFFECT_BUDGET_S)
+    sock = Path(
+        os.environ.get("MACOS_CUA_TEST_SOCKET")
+        or os.path.expanduser("~/.cache/macos-cua/cua-service.sock")
+    )
+    if not sock.exists():
+        return
+    try:
+        _cuaservice_rpc(
+            pid,
+            "wait_for_ui_change",
+            _pin_window({"timeout": timeout_s, "poll_ms": 50}, window_id),
+        )
+    except Exception:
+        return
 
 
 def _visible_marker(pid, window_id, element_index, snap, direction="down", visible_set=False):

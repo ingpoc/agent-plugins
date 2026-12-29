@@ -1,3 +1,11 @@
+## 0.2.178
+
+- MCP `act` accepts `speed` (`deliberate` | `balanced` | `fast`) and env `ACU_SPEED` (default `balanced`). The value is passed through to CUAService request params as `speed`. Fast shortens settle and verify timeouts and still verifies.
+- Post-act verification waits on an AX notification / changed-signal in the service, with a fallback poll of at most 50 ms, and returns as soon as the expected change is observed. The previous 200 ms poll is gone.
+- Agents are told to batch common sequences (click a field, type, Enter) in one `act` so the plan returns one compact delta.
+- `act` structured results include compact `timings_ms` (`total`, `verify`), also appended to `~/.cache/macos-cua/acu-act.jsonl`.
+- Verified scroll stays wheel-first and judges effect by AX scroll position or visible rows. The service event-driven wait decides a no-effect fallback within 150 ms; key scroll runs only after the wheel (and AX page action) have no effect.
+
 ## 0.2.176
 
 - MCP `state`/`act` payloads are smaller: multiline AX values parse into compact deltas, default trees omit coordinates unless `geometry:true`, success results drop nulls and bulky per-step native fields, and failure `text` is reason plus hint while `failure` keeps target and candidates.

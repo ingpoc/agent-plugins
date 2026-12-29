@@ -39,7 +39,10 @@ enum PlanArgumentValidation {
     static let common: [Field] = [
         Field("runtimeContract", .any),
         Field("allow_unlanded", .boolean),
+        Field("speed", .string(nonEmpty: true)),
     ]
+
+    static let speeds: Set<String> = ["deliberate", "balanced", "fast"]
 
     static let stepCommon: [Field] = [
         Field("app", .string(nonEmpty: true)),
@@ -230,6 +233,9 @@ enum PlanArgumentValidation {
             if !check(v, f.kind) {
                 return fail("invalid \(at).\(f.name) \(describe(v)): \(rule(f.kind))")
             }
+        }
+        if let speed = params["speed"] as? String, !speeds.contains(speed) {
+            return fail("invalid \(at).speed \"\(speed)\": must be deliberate, balanced, or fast")
         }
         // Check target shape here too, before an earlier step can activate
         // anything. Target availability still depends on the live window.
