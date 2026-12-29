@@ -2,7 +2,7 @@
 
 ## 0.1.53
 
-- `setup` reuses a runtime only when the locked interpreter runs. `setup --repair` rebuilds a mismatched or unusable runtime. Bound `doctor` failures name a chmod, symlink replace, or restore step. Corrupt `binding.json` and a missing ledger directory return structured `UNAVAILABLE`. Missing-binding `init` uses lowercase example scope and actor values.
+- `setup` reuses a runtime only when the locked interpreter runs. `setup --repair` rebuilds a mismatched or unusable runtime. Bound `doctor` failures name a chmod, symlink replace, or `cp` from a sibling `.bak`. Corrupt `binding.json` and a missing ledger directory return structured `UNAVAILABLE`. Missing-binding `init` uses lowercase example scope and actor values.
 
 ## 0.1.52
 

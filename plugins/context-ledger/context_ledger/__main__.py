@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from context_ledger.contracts import LedgerError, canonical_json, fail_dict, ok
-from context_ledger.store import Store, bind_ledger, init_ledger
+from context_ledger.store import Store, bind_ledger, init_ledger, restore_backup_remediation
 
 
 def _print(payload: dict[str, Any], *, stream=None) -> int:
@@ -55,9 +55,9 @@ def _bound_repair(message: str | None, plugin_data: Path) -> str:
         mode = "700" if path.is_dir() else "600"
         return f"rm {path} && mv {target} {path} && chmod {mode} {path} && {doctor}"
     if text.endswith(" is missing"):
-        return f"restore {text[: -len(' is missing')]} from backup, then {doctor}"
+        return restore_backup_remediation(text[: -len(" is missing")], plugin_data)
     if text.startswith("ledger unreachable at "):
-        return f"restore {text.split('ledger unreachable at ', 1)[1]} from backup, then {doctor}"
+        return restore_backup_remediation(text.split("ledger unreachable at ", 1)[1], plugin_data)
     return f"repair the ledger files named in the error, then {doctor}"
 
 

@@ -195,6 +195,16 @@ def binding_path(plugin_data: Path) -> Path:
     return plugin_data / "binding.json"
 
 
+def restore_backup_remediation(path: Path | str, plugin_data: Path) -> str:
+    """Shell command that copies a sibling .bak, restores owner-only mode, then doctors."""
+    target = Path(path)
+    bak = Path(str(target) + ".bak")
+    doctor = f"python3 bin/context_ledger.py --data {plugin_data} doctor"
+    if target.suffix:
+        return f"cp {bak} {target} && chmod 600 {target} && {doctor}"
+    return f"cp -a {bak} {target} && chmod 700 {target} && {doctor}"
+
+
 def load_binding(plugin_data: Path) -> dict[str, Any]:
     path = binding_path(plugin_data)
     _refuse_symlink(path)
@@ -213,7 +223,7 @@ def load_binding(plugin_data: Path) -> dict[str, Any]:
                 "remediation": (
                     f"python3 bin/context_ledger.py --data {plugin_data} init --scope example-project --actor example-agent"
                     if missing
-                    else f"restore {path} from backup, then python3 bin/context_ledger.py --data {plugin_data} doctor"
+                    else restore_backup_remediation(path, plugin_data)
                 ),
             },
         ) from exc
@@ -260,7 +270,7 @@ def load_binding(plugin_data: Path) -> dict[str, Any]:
                 "reason": "binding_corrupt",
                 "check": "binding.parse",
                 "runtime": {"python": sys.executable, "python_version": ".".join(map(str, sys.version_info[:3]))},
-                "remediation": f"restore {path} from backup, then python3 bin/context_ledger.py --data {plugin_data} doctor",
+                "remediation": restore_backup_remediation(path, plugin_data),
             },
         ) from exc
 

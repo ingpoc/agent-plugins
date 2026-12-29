@@ -165,9 +165,12 @@ class RepairCliTests(unittest.TestCase):
         self.assertEqual(err["reason"], "binding_corrupt")
         self.assertEqual(err["check"], "binding.parse")
         self.assertIn("runtime", err)
-        self.assertIn("restore", err["remediation"])
-        binding.write_text(saved, encoding="utf-8")
-        os.chmod(binding, 0o600)
+        self.assertIn("cp ", err["remediation"])
+        self.assertIn(str(binding) + ".bak", err["remediation"])
+        Path(str(binding) + ".bak").write_text(saved, encoding="utf-8")
+        os.chmod(str(binding) + ".bak", 0o600)
+        repair = _run_printed(err["remediation"], env=self.env)
+        self.assertEqual(repair.returncode, 0, repair.stderr)
         self._doctor_ok()
 
     def test_missing_binding_printed_init_makes_doctor_ok(self) -> None:
@@ -186,8 +189,7 @@ class RepairCliTests(unittest.TestCase):
     def test_missing_ledger_dir_is_structured_and_restore_makes_doctor_ok(self) -> None:
         self._setup_init()
         ledger = self.data / "ledger"
-        backup = Path(self.tmp.name) / "ledger.bak"
-        shutil.copytree(ledger, backup)
+        shutil.copytree(ledger, Path(str(ledger) + ".bak"))
         shutil.rmtree(ledger)
         doctor = _boot(self.data, "doctor", env=self.env)
         self.assertEqual(doctor.returncode, 2, doctor.stderr)
@@ -197,26 +199,26 @@ class RepairCliTests(unittest.TestCase):
         self.assertIn("reason", err)
         self.assertIn("check", err)
         self.assertIn("runtime", err)
-        self.assertIn("restore", err["remediation"])
-        shutil.copytree(backup, ledger)
-        os.chmod(ledger, 0o700)
-        os.chmod(ledger / "ledger.sqlite3", 0o600)
+        self.assertIn("cp -a ", err["remediation"])
+        self.assertIn(str(ledger) + ".bak", err["remediation"])
+        repair = _run_printed(err["remediation"], env=self.env)
+        self.assertEqual(repair.returncode, 0, repair.stderr)
         self._doctor_ok()
 
     def test_missing_sqlite_printed_repair_is_restore_not_doctor_rerun(self) -> None:
         self._setup_init()
         db = self.data / "ledger" / "ledger.sqlite3"
-        saved = Path(self.tmp.name) / "ledger.sqlite3.bak"
-        shutil.copy2(db, saved)
+        shutil.copy2(db, Path(str(db) + ".bak"))
         db.unlink()
         doctor = _boot(self.data, "doctor", env=self.env)
         self.assertEqual(doctor.returncode, 2, doctor.stderr)
         err = _payload(doctor)["error"]
         self.assertEqual(err["check"], "ledger.open")
-        self.assertIn("restore", err["remediation"])
-        self.assertFalse(err["remediation"].endswith(" doctor") and "restore" not in err["remediation"])
-        shutil.copy2(saved, db)
-        os.chmod(db, 0o600)
+        self.assertIn("cp ", err["remediation"])
+        self.assertIn(str(db) + ".bak", err["remediation"])
+        self.assertFalse(err["remediation"].endswith(" doctor") and "cp " not in err["remediation"])
+        repair = _run_printed(err["remediation"], env=self.env)
+        self.assertEqual(repair.returncode, 0, repair.stderr)
         self._doctor_ok()
 
 
