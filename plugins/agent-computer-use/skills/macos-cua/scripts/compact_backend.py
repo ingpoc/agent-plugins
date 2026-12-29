@@ -23,7 +23,7 @@ _TAKEOVER_ACTION_METHODS = (
     "perform_secondary_action", "drag", "open_item", "execute_plan",
 )
 
-from state_delta import action_state_text
+from state_delta import action_state_text, compact_ax_text
 from compact_verification import (
     apply_screenshot_policy,
     expect_is_new,
@@ -62,6 +62,38 @@ META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"
 INSTRUCTIONS = (SCRIPT_DIR / "compact_instructions.txt").read_text()
 NEW_DOCUMENT_SETTLE_S = 0.6
 _CLI_FACADE: Any = None
+_STEP_DROP = frozenset({
+    "cursor_landing", "pid", "engine", "app", "render", "wait_ms", "timings_ms",
+})
+
+
+def _drop_nulls(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _drop_nulls(item) for key, item in value.items() if item is not None}
+    if isinstance(value, list):
+        return [_drop_nulls(item) for item in value]
+    return value
+
+
+def _slim_step(item: Any) -> Any:
+    if not isinstance(item, dict):
+        return item
+    return {key: value for key, value in item.items() if key not in _STEP_DROP and value is not None}
+
+
+def slim_mcp_payload(payload: Any, *, geometry: bool = False) -> Any:
+    """Drop nulls, bulky per-step native detail, and default AX frames."""
+    if not isinstance(payload, dict):
+        return payload
+    out = dict(payload)
+    if isinstance(out.get("results"), list):
+        out["results"] = [_slim_step(item) for item in out["results"]]
+    if isinstance(out.get("text"), str):
+        out["text"] = compact_ax_text(out["text"], geometry=geometry)
+    if out.get("ok") is True:
+        for key in ("error", "error_type", "expect", "completion", "method"):
+            out.pop(key, None)
+    return _drop_nulls(out)
 
 
 def _cli_facade() -> Any:
@@ -180,18 +212,20 @@ class CUABackend:
         if query:
             lines = [ln for ln in text.splitlines() if str(query) in ln]
             text = "\n".join(lines) if lines else text
+        want_geometry = kwargs.get("geometry") is True
         out = {
             "ok": True,
             "app": result.get("app") or app,
-            "text": text,
+            "text": compact_ax_text(text, geometry=want_geometry),
             "elementCount": result.get("elementCount"),
-            "screenshot": result.get("screenshot") if want_shot else None,
             "pid": result.get("pid"),
         }
+        if want_shot:
+            out["screenshot"] = result.get("screenshot")
         if result.get("elementCount") == 0:
             # Running but windowless (closed/hidden): acting blind here only burns retries.
             out["hint"] = NO_WINDOW_HINT
-        return out
+        return _drop_nulls(out)
 
     def _show_app_window(self, app: str) -> dict[str, Any]:
         """Launch the app, or send a running windowless app the reopen event, then observe it.
@@ -270,6 +304,12 @@ class CUABackend:
         return preflight_plan(client, probe_params)
 
     def act(self, app: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        return slim_mcp_payload(
+            self._act_raw(app, arguments),
+            geometry=isinstance(arguments, dict) and arguments.get("geometry") is True,
+        )
+
+    def _act_raw(self, app: str, arguments: dict[str, Any]) -> dict[str, Any]:
         steps = arguments.get("steps", [arguments])
         if not isinstance(steps, list) or not 1 <= len(steps) <= 50 or not all(isinstance(s, dict) for s in steps):
             return {"ok": False, "verified": False, "dispatched": False,

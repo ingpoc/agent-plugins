@@ -51,7 +51,7 @@ class StateDeltaTests(unittest.TestCase):
     def test_window_switch_and_malformed_input_return_full_current_state(self):
         before = tree('  [1] AXButton "Send"')
         switched = 'Window: "Notes"\n  [2] AXButton "Send"'
-        malformed = 'Window: "Mail"\n  [2] AXTextArea value="line one\nline two"'
+        malformed = 'Window: "Mail"\n  [2] AXTextArea value="unterminated'
         self.assertEqual(state_delta.action_state_text(before, switched), switched)
         self.assertEqual(state_delta.action_state_text(before, malformed), malformed)
 
@@ -93,8 +93,9 @@ class StateDeltaTests(unittest.TestCase):
         after = before.replace("start", "changed")
         self.assertEqual(state_delta.action_state_text(before, after), after)
         quoted = tree(CONTEXT, '  [1] AXTextArea value="start"\n  [2] AXTextArea value="fake\nend"')
-        self.assertEqual(state_delta.action_state_text(quoted, quoted.replace("start", "changed")),
-                         quoted.replace("start", "changed"))
+        quoted_delta = state_delta.action_state_text(quoted, quoted.replace("start", "changed"))
+        self.assertTrue(quoted_delta.startswith("Changes during action"), quoted_delta)
+        self.assertLess(len(quoted_delta), 400)
         malformed = tree(CONTEXT, '  [1] AXTextArea value="unterminated')
         self.assertEqual(state_delta.action_state_text(before, malformed), malformed)
 
@@ -114,6 +115,22 @@ class StateDeltaTests(unittest.TestCase):
         self.assertEqual(state_delta.action_state_text("", after), after)
         before = tree('  [1] AXButton "Old"')
         self.assertEqual(state_delta.action_state_text(before, after), after)
+
+    def test_multiline_value_after_valued_node_returns_delta(self):
+        before = tree(
+            CONTEXT,
+            '  [0] AXTextField "Title" value="Doc"',
+            '  [1] AXTextArea value="one\ntwo"',
+        )
+        after = tree(
+            CONTEXT,
+            '  [0] AXTextField "Title" value="Doc"',
+            '  [7] AXTextArea value="one\nthree"',
+        )
+        result = state_delta.action_state_text(before, after)
+        self.assertTrue(result.startswith("Changes during action"), result)
+        self.assertLess(len(result), 400)
+        self.assertNotEqual(result, after)
 
 
 if __name__ == "__main__":

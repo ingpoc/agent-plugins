@@ -25,7 +25,7 @@ _REASON_HINTS = {
     STALE_ID: "Element index/id is stale; discard ids and resolve by label via state.",
     OBSERVATION_INCOMPLETE: "No current observation; discard old IDs and get state before deciding. Do not replay uncertain actions.",
     ACTION_FAILED: "Native step failed; change approach (AX → coord) or raise the app.",
-    EXPECT_UNVERIFIED: "Dispatch ran but expect was not new in the settled observation; read the settled state below (no cua_state needed); do not claim done unless it shows the result.",
+    EXPECT_UNVERIFIED: "Dispatch ran but expect was not new; read failure.expectation_check and do not claim done.",
     VERIFICATION_REQUIRED: "Mutating act needs expect (or allow_unverified for dispatch-only).",
     AMBIGUOUS_TARGET: "Label matches several controls; nothing clicked. Retry with element_index of the intended control (see error).",
     WEAK_MATCH: "Label matches only loosely (alias/substring/value); nothing clicked. Retry with the candidate's exact label or element_index (see error).",
@@ -378,26 +378,10 @@ def apply_failure_feedback(
         results=results, error=str(payload.get("error") or "") or None,
         reported_failed_step=payload.get("failed_step"),
     )
-    payload["text"] = format_failure_text(
-        reason=reason,
-        arguments=arguments,
-        before_text=before_text,
-        after_text=after_text,
-        results=results,
-        error=str(payload.get("error") or "") or None,
-    )
-    # Text owns recovery details; retain only nonduplicated step metadata.
+    hint = _REASON_HINTS.get(reason, "Inspect failure and change strategy.")
+    payload["text"] = f"reason: {reason}\nhint: {hint}"
+    # Structured failure owns target, candidates, and nearby facts.
     for key in ("error", "results", "expect"):
         payload.pop(key, None)
-    if reason == EXPECT_UNVERIFIED and after_text.strip():
-        # Keep only target-relevant settled facts; the full AX tree never reaches the task view.
-        observation = payload["failure"]["observation"]
-        payload["text"] += "\nsettled observation: " + "; ".join(
-            f"{key}={value}" for key, value in observation.items()
-            if value not in (None, [], "")
-        )
-        payload["full_text_omitted"] = True
-        return payload
-    # Keep full tree off the model path; callers that need proof can re-state.
     payload["full_text_omitted"] = True
     return payload

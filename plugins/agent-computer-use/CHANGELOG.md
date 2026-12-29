@@ -1,3 +1,9 @@
+## 0.2.176
+
+- MCP `state`/`act` payloads are smaller: multiline AX values parse into compact deltas, default trees omit coordinates unless `geometry:true`, success results drop nulls and bulky per-step native fields, and failure `text` is reason plus hint while `failure` keeps target and candidates.
+- Codex, Grok CLI, and Grok Bot receive a short `content` summary plus full `structuredContent`; Cursor and unknown clients still get the full JSON in `content`. Claude Code reads `structuredContent`.
+- Server instructions and the `act` description tell agents to put every known same-app step in one `act` (up to 50).
+
 ## 0.2.174
 
 - Reject malformed MCP state and action fields before opening an app. Sequential plans require an explicit successful validation reply with no dispatch. Direct and batched clicks accept counts from 1 through 3.
