@@ -859,7 +859,12 @@ def _active_snapshot_jobs(document):
             active.append(str(group.get("id", "unknown")))
     return active
 
+last_snapshot_prior = None
+
+
 def snapshot(record, live, *, pending_only=False, html=None, html_for=None):
+    global last_snapshot_prior
+    last_snapshot_prior = None
     home = Path(record["home"])
     snapshot_path = home / record["snapshot"]; html_path = home / record["html"]
     _guard_output(snapshot_path, (("tracker", live),))
@@ -873,6 +878,17 @@ def snapshot(record, live, *, pending_only=False, html=None, html_for=None):
     tracker_path = tracker_lock.tracker_lock_path(live)
 
     def body():
+        global last_snapshot_prior
+        last_snapshot_prior = {
+            "head": subprocess.run(["git", "-C", str(home), "rev-parse", "--verify", "HEAD"],
+                                   capture_output=True, text=True).stdout.strip() or None,
+            "snapshot": snapshot_path.read_bytes() if snapshot_path.is_file() else None,
+            "html": html_path.read_bytes() if html_path.is_file() else None,
+            "index_snapshot": (subprocess.run(["git", "-C", str(home), "ls-files", "-s", "--", record["snapshot"]],
+                                             capture_output=True, text=True).stdout.strip() or None),
+            "index_html": (subprocess.run(["git", "-C", str(home), "ls-files", "-s", "--", record["html"]],
+                                         capture_output=True, text=True).stdout.strip() or None),
+        }
         if pending_only and not marker.exists():
             return "nothing to save"
         if pending_only:
@@ -884,11 +900,21 @@ def snapshot(record, live, *, pending_only=False, html=None, html_for=None):
         captured = live.read_bytes()
         marker.write_text(hashlib.sha256(captured).hexdigest() + "\n")
         doc = json.loads(captured)
+        snapshot_bytes = captured
+        findings = doc.get("findings") if isinstance(doc, dict) else None
+        stripped_generation = False
+        if isinstance(findings, list):
+            for row in findings:
+                if isinstance(row, dict) and "record_generation" in row:
+                    row.pop("record_generation", None)
+                    stripped_generation = True
+        if stripped_generation:
+            snapshot_bytes = (json.dumps(doc, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         snapshot_path.parent.mkdir(parents=True, exist_ok=True)
         try:
             # The stage batch already rendered this tracker. Reuse that page when
             # the live bytes are still the ones that produced it.
-            if isinstance(html, str) and html_for == captured:
+            if isinstance(html, str) and html_for == captured and not stripped_generation:
                 rendered = html
             else:
                 rendered = render.render(doc, snapshot_path.parent)
@@ -898,7 +924,7 @@ def snapshot(record, live, *, pending_only=False, html=None, html_for=None):
                 raise
             marker.write_text(hashlib.sha256(live.read_bytes()).hexdigest() + "\n")
             raise RuntimeError(f"snapshot capture missing: {missing}; restore it and retry") from error
-        snapshot_path.write_bytes(captured)
+        snapshot_path.write_bytes(snapshot_bytes)
         html_path.write_text(rendered)
         should_stage = pending_only
         if not pending_only:
@@ -914,7 +940,12 @@ def snapshot(record, live, *, pending_only=False, html=None, html_for=None):
         committed = False
         if should_stage:
             subprocess.run(["git", "-C", str(home), "add", record["snapshot"], record["html"]], check=True)
-            changed = subprocess.run(["git", "-C", str(home), "diff", "--cached", "HEAD", "--quiet", "--", record["snapshot"], record["html"]])
+            diff_cmd = ["git", "-C", str(home), "diff", "--cached"]
+            if subprocess.run(["git", "-C", str(home), "rev-parse", "--verify", "HEAD"],
+                              capture_output=True).returncode == 0:
+                diff_cmd.append("HEAD")
+            diff_cmd.extend(["--quiet", "--", record["snapshot"], record["html"]])
+            changed = subprocess.run(diff_cmd)
             if changed.returncode not in (0, 1):
                 raise RuntimeError(f"snapshot diff failed with exit {changed.returncode}")
             if changed.returncode == 1:
@@ -925,6 +956,29 @@ def snapshot(record, live, *, pending_only=False, html=None, html_for=None):
             if current != captured:
                 marker.write_text(hashlib.sha256(current).hexdigest() + "\n")
                 raise RuntimeError("live tracker changed during snapshot; retry")
+            if stripped_generation:
+                live_doc = json.loads(current)
+                live_findings = live_doc.get("findings") if isinstance(live_doc, dict) else None
+                if isinstance(live_findings, list):
+                    for row in live_findings:
+                        if isinstance(row, dict):
+                            row.pop("record_generation", None)
+                stripped_live = (json.dumps(live_doc, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+                if stripped_live != current:
+                    descriptor, temp_name = tempfile.mkstemp(prefix=f".{live.name}.", suffix=".tmp", dir=live.parent)
+                    try:
+                        with os.fdopen(descriptor, "wb") as temp:
+                            temp.write(stripped_live)
+                            temp.flush()
+                            os.fsync(temp.fileno())
+                        os.replace(temp_name, live)
+                    except Exception:
+                        Path(temp_name).unlink(missing_ok=True)
+                        raise
+                current = live.read_bytes()
+                if current != snapshot_path.read_bytes():
+                    marker.write_text(hashlib.sha256(current).hexdigest() + "\n")
+                    raise RuntimeError("live tracker changed during snapshot; retry")
             if pending_only:
                 marker.unlink(missing_ok=True)
                 if committed:

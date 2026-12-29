@@ -749,6 +749,221 @@ def _snapshot_after_write(record, live):
     return live_state.snapshot(record, live, html=html, html_for=captured)
 
 
+def _repo_head(home):
+    home = Path(home) if home else None
+    if home is None or not home.exists():
+        return None
+    result = subprocess.run(["git", "-C", str(home), "rev-parse", "--verify", "HEAD"],
+                            capture_output=True, text=True)
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def _index_line(home, rel):
+    result = subprocess.run(["git", "-C", str(home), "ls-files", "-s", "--", rel],
+                            capture_output=True, text=True)
+    line = result.stdout.strip()
+    return line or None
+
+
+def _head_blob(home, rel):
+    result = subprocess.run(["git", "-C", str(home), "show", f"HEAD:{rel}"], capture_output=True)
+    return result.stdout if result.returncode == 0 else None
+
+
+def _snapshot_commit_landed(home, record, prior):
+    if _repo_head(home) == prior["head"]:
+        return False
+    blob = _head_blob(home, record["snapshot"])
+    return blob is not None and blob != (prior["snapshot"] or b"")
+
+
+def _restore_bytes(path, prior):
+    path = Path(path)
+    if prior is None:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(prior)
+
+
+def _restore_index(home, rel, prior_line):
+    current = _index_line(home, rel)
+    if current == prior_line:
+        return
+    if prior_line is None:
+        subprocess.run(["git", "-C", str(home), "rm", "--cached", "-f", "-q", "--ignore-unmatch", "--", rel],
+                       check=False)
+        return
+    mode, sha, _stage_path = prior_line.split(None, 2)
+    subprocess.run(["git", "-C", str(home), "update-index", "--cacheinfo", f"{mode},{sha},{rel}"],
+                   check=True)
+
+
+_RECORD_OWNED_FIELDS = ("status", "verification", "verification_refs", "needs", "agent", "record_generation")
+
+
+def _undo_record_finding(document, undo):
+    """Reverse this record's owned fields when that outcome is still present."""
+    findings = document.get("findings")
+    if not isinstance(findings, list) or not isinstance(undo, dict):
+        return False
+    applied = undo.get("applied")
+    prior = undo.get("prior")
+    identifier = undo.get("id")
+    if not isinstance(applied, dict) or not isinstance(prior, dict) or not identifier:
+        return False
+    for index, row in enumerate(findings):
+        if isinstance(row, dict) and row.get("id") == identifier:
+            token = undo.get("token")
+            current_token = undo.get("current_token")
+            generation = row.get("record_generation")
+            if token and generation and generation != token:
+                return False
+            if token and not generation and current_token != token:
+                return False
+            restored = copy.deepcopy(row)
+            changed = False
+            for key in _RECORD_OWNED_FIELDS:
+                if row.get(key) != applied.get(key):
+                    continue
+                changed = True
+                if key in prior:
+                    restored[key] = copy.deepcopy(prior[key])
+                else:
+                    restored.pop(key, None)
+            if not changed:
+                return False
+            findings[index] = restored
+            prior_check = undo.get("prior_check")
+            applied_check = undo.get("applied_check")
+            tracking = document.get("tracking") if isinstance(document.get("tracking"), dict) else None
+            run = tracking.get("verification_run") if isinstance(tracking, dict) else None
+            checks = run.get("checks") if isinstance(run, dict) else None
+            if isinstance(checks, dict) and checks.get(identifier) == applied_check:
+                if prior_check is None:
+                    checks.pop(identifier, None)
+                else:
+                    checks[identifier] = copy.deepcopy(prior_check)
+            return True
+    return False
+
+
+def _sync_record_snapshot(record, live, report, document):
+    live = Path(live)
+    report = Path(report)
+    home = Path(record["home"]) if record.get("home") else None
+    encoded = live.read_bytes()
+    digest = hashlib.sha256(encoded).hexdigest()
+    live.with_suffix(".unsnapshotted").write_text(digest + "\n")
+    rendered = lane_render.render(document, live_state.evidence_base(live))
+    report.write_text(rendered)
+    if not (home and home.exists()):
+        return
+    snapshot = home / record["snapshot"]
+    html = home / record["html"]
+    snapshot.write_bytes(encoded)
+    if report.resolve() != html.resolve():
+        html.write_text(rendered)
+
+
+def _finish_record_snapshot(record, live, identifier):
+    """Strip the in-flight record generation while snapshot and tracker locks are held.
+
+    The unsnapshotted marker is removed only when live still matches the snapshot
+    this record wrote. A concurrent tracker write keeps the marker.
+    """
+    live = Path(live)
+    home = Path(record["home"]) if record.get("home") else None
+    snapshot_path = home / record["snapshot"] if home and home.exists() else None
+
+    def finish():
+        manage_findings._drop_record_undo_token(live, identifier)
+        manage_findings._drop_record_generations(live)
+        current = live.read_bytes()
+        marker = live.with_suffix(".unsnapshotted")
+        if snapshot_path is not None and snapshot_path.is_file():
+            if current == snapshot_path.read_bytes():
+                marker.unlink(missing_ok=True)
+            else:
+                marker.write_text(hashlib.sha256(current).hexdigest() + "\n")
+            return
+        marker.unlink(missing_ok=True)
+
+    if snapshot_path is not None:
+        with tracker_lock.exclusive_lock(live_state.snapshot_lock_path(home)):
+            with tracker_lock.exclusive_lock(tracker_lock.tracker_lock_path(live)):
+                finish()
+        return
+    with tracker_lock.exclusive_lock(tracker_lock.tracker_lock_path(live)):
+        finish()
+
+
+def _rollback_record(record, live, report, undo, start_head):
+    """Undo this record's finding. Concurrent tracker writes stay. Never undo a landed snapshot."""
+    live = Path(live)
+    report = Path(report)
+    home = Path(record["home"]) if record.get("home") else None
+    lock_paths = [tracker_lock.tracker_lock_path(live)]
+    if home and home.exists():
+        lock_paths.insert(0, live_state.snapshot_lock_path(home))
+
+    def restore():
+        prior_git = live_state.last_snapshot_prior if isinstance(live_state.last_snapshot_prior, dict) else {
+            "head": start_head, "snapshot": None, "html": None,
+            "index_snapshot": None, "index_html": None,
+        }
+        if home and home.exists() and _snapshot_commit_landed(home, record, prior_git):
+            return
+        current = live.read_bytes()
+        current_sha = hashlib.sha256(current).hexdigest()
+        tokens = manage_findings._read_record_undo_tokens(live)
+        receipt = dict(undo) if isinstance(undo, dict) else undo
+        if isinstance(receipt, dict):
+            receipt["current_token"] = tokens.get(receipt.get("id"))
+        quiet = (isinstance(receipt, dict) and receipt.get("post_sha") == current_sha
+                 and isinstance(receipt.get("prior_live"), (bytes, bytearray)))
+        if quiet:
+            _restore_bytes(live, receipt["prior_live"])
+            document = json.loads(receipt["prior_live"])
+        else:
+            document = json.loads(current)
+            if not _undo_record_finding(document, receipt):
+                if home and home.exists():
+                    _restore_index(home, record["snapshot"], prior_git.get("index_snapshot"))
+                    _restore_index(home, record["html"], prior_git.get("index_html"))
+                    (home / record["snapshot"]).write_bytes(current)
+                live.with_suffix(".unsnapshotted").write_text(current_sha + "\n")
+                return
+            encoded = (json.dumps(document, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            manage_findings.atomic_write(live, current, encoded)
+            document = json.loads(live.read_bytes())
+        if home and home.exists():
+            _restore_index(home, record["snapshot"], prior_git.get("index_snapshot"))
+            _restore_index(home, record["html"], prior_git.get("index_html"))
+        restored = live.read_bytes()
+        if (home and home.exists() and prior_git.get("snapshot") == restored
+                and isinstance(receipt, dict) and "prior_report" in receipt):
+            _restore_bytes(home / record["snapshot"], restored)
+            _restore_bytes(home / record["html"], receipt.get("prior_report"))
+            if Path(report).resolve() != (home / record["html"]).resolve():
+                _restore_bytes(report, receipt.get("prior_report"))
+            live.with_suffix(".unsnapshotted").unlink(missing_ok=True)
+            if isinstance(receipt, dict):
+                manage_findings._drop_record_undo_token(live, receipt.get("id"))
+            return
+        _sync_record_snapshot(record, live, report, document)
+        if isinstance(receipt, dict):
+            manage_findings._drop_record_undo_token(live, receipt.get("id"))
+
+    if len(lock_paths) == 2:
+        with tracker_lock.exclusive_lock(lock_paths[0]):
+            with tracker_lock.exclusive_lock(lock_paths[1]):
+                restore()
+        return
+    with tracker_lock.exclusive_lock(lock_paths[0]):
+        restore()
+
+
 def _snapshot_after_job_write(record, live):
     """Retry only the snapshot. The batch already landed; never re-apply it here."""
     for attempt in range(5):
@@ -1466,7 +1681,9 @@ def _manage_batch(live, report, base, operations, extra=()):
     this process already holds. The batch itself is the small part.
     """
     argv = ["batch", str(live), "-", "--render", str(report), "--base", str(base), *map(str, extra)]
-    return _manage_in_process(argv, json.dumps(operations))
+    result = _manage_in_process(argv, json.dumps(operations))
+    result.undo = copy.deepcopy(manage_findings.last_record_undo) if result.returncode == 0 else None
+    return result
 
 def _git(cwd, *args):
     return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
@@ -2241,11 +2458,19 @@ def _main():
                 "--outcome verified|wont-fix|blocked --note TEXT")
         operation = {"action": "record-outcome", "id": identifier, "outcome": args.outcome, "note": note}
         report, base = live_state.report_paths(record, live)
+        start_head = _repo_head(home) if (home := Path(record["home"]) if record.get("home") else None) else None
         result = _manage_batch(live, report, base, [operation])
         if result.returncode:
             sys.stderr.write(result.stderr or result.stdout)
             raise SystemExit(result.returncode)
-        _snapshot_after_write(record, live)
+        undo = result.undo
+        try:
+            _snapshot_after_write(record, live)
+        except Exception as error:
+            _rollback_record(record, live, report, undo, start_head)
+            print(f"bcl: record snapshot failed; {error}", file=sys.stderr)
+            raise SystemExit(1)
+        _finish_record_snapshot(record, live, identifier)
         saved = next(row for row in json.loads(live.read_text())["findings"] if row.get("id") == identifier)
         print(json.dumps({"id": saved["id"], "status": saved["status"], "verification": saved.get("verification")},
                          ensure_ascii=False))

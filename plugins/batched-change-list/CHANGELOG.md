@@ -1,3 +1,7 @@
+## 0.2.3
+
+- `bcl record` snapshots a repository that has no commits yet. A failed snapshot undoes only that record's finding and check, using a receipt taken under the tracker lock at write time. A concurrent tracker write stays, including a later outcome on the same finding. When live is still exactly that write, the receipt also restores the pre-write tracker bytes captured under the same lock. If the undo sidecar is missing, the generation stamped on the finding at write time still identifies that record. A successful snapshot removes that generation from live state and from the saved copy together. A snapshot commit that already landed is not rolled back.
+
 ## 0.2.2
 
 - `bcl status --summary` prints a compact agent view under 2 KB. The HTML change-list page stays the developer viewer.
