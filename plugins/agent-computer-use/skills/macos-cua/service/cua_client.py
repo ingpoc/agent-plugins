@@ -342,8 +342,11 @@ class CUAClient:
             params: dict[str, Any] = {"app": app, "steps": steps}
             if window_id is not None:
                 params["windowId"] = int(window_id)
-            if resume_from:
-                params["resume_from"] = int(resume_from)
+            if resume_from is not None:
+                if isinstance(resume_from, bool) or not isinstance(resume_from, int) or resume_from < 0:
+                    raise ValueError(f"invalid resume_from {resume_from!r}: must be an integer >= 0")
+                if resume_from:
+                    params["resume_from"] = resume_from
             return self.call("execute_plan", params, retry=False)
         return self.call("execute_plan", {"app": app, "steps": steps}, retry=False)
 

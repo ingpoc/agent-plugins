@@ -296,9 +296,26 @@ final class MethodRouter: @unchecked Sendable {
         ])
         let pin = try req.paramCGWindowID("windowId", "window_id")
         let before = await planState(app: app, windowID: pin)
-        let resumeFrom = req.paramInt("resume_from") ?? 0
+        // Only an omitted or null resume_from defaults to 0. Booleans, strings,
+        // fractional numbers, negatives and indexes past the plan are refused
+        // instead of being coerced (false became 0 and replayed from the start).
+        let resumeFrom: Int
+        if let rawResume = req.params?["resume_from"]?.value, !(rawResume is NSNull) {
+            guard let value = rawResume as? Int, !(rawResume is Bool) else {
+                throw RPCMethodError(
+                    code: -32602,
+                    message: "invalid resume_from: must be an integer step index in 0..<\(steps.count)"
+                )
+            }
+            resumeFrom = value
+        } else {
+            resumeFrom = 0
+        }
         guard resumeFrom >= 0, resumeFrom < steps.count else {
-            throw RPCMethodError(code: -32602, message: "resume_from must be 0..<steps.count")
+            throw RPCMethodError(
+                code: -32602,
+                message: "invalid resume_from \(resumeFrom): must be an integer step index in 0..<\(steps.count)"
+            )
         }
         // Validate every step before dispatching any (unchanged plan contract).
         for raw in steps {

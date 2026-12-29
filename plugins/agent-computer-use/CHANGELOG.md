@@ -7,6 +7,7 @@
 - MCP `act` accepts opt-in `expect: {visual_change: true, region?}` to verify AX-silent changes via before/after window image diff (`changed_ratio`, `bbox`, `no_visual_change`), cleaning up temporary captures by default.
 - Resuming a plan that starts with `cmd+n`/`cmd+t` no longer reopens the document: `resume_from`, `completed_steps`, `stopped_step` and `failed_step` use the caller's original step numbering across the new-document split; the MCP newline refusal reports `failure.failed_step` 1-based like other failures.
 - Plans with `cmd+n`/`cmd+t` followed by more steps run as one sequential plan instead of being split into two `act` calls: one step numbering, one takeover baseline and one result list span the new document. Input during the settle wait after `cmd+n` pauses before the next step, a refusal right after `cmd+n` reports `partial: true` and `dispatched: true` with the `cmd+n` result kept, and `resume_from` never replays `cmd+n`.
+- `resume_from` defaults to 0 only when omitted or null: `false`, `true`, strings, floats, negatives and values at or past the step count are refused before dispatch with `invalid_argument` and `dispatched: false`, naming the valid range; the `execute_plan` RPC and `cua_client` reject the same values instead of coercing them.
 
 ## 0.2.173
 

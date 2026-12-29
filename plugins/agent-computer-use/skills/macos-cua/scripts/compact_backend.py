@@ -277,15 +277,23 @@ class CUABackend:
             steps = arguments.get("steps")
             if not isinstance(steps, list) or not steps:
                 steps = [arguments]
-            resume_from = arguments.get("resume_from") or 0
+            # Only an omitted or null resume_from defaults to 0: "or 0" turned
+            # false into 0 and replayed the plan from the start.
+            resume_from = arguments.get("resume_from")
+            if resume_from is None:
+                resume_from = 0
             if (
                 not isinstance(resume_from, int) or isinstance(resume_from, bool)
                 or resume_from < 0 or resume_from >= len(steps)
             ):
+                valid = f"0..{len(steps) - 1}" if steps else "none (plan has no steps)"
                 return {
                     "ok": False, "verified": False, "dispatched": False,
-                    "error": "resume_from must be an integer 0..<len(steps)",
-                    "error_type": "invalid_resume_from",
+                    "error": (
+                        f"invalid resume_from {json.dumps(resume_from)}: must be an integer "
+                        f"step index in {valid} (0-based, less than the {len(steps)} steps)"
+                    ),
+                    "error_type": "invalid_argument",
                 }
             takeover: dict[str, Any] | None = None
             # Label fills after nav/click/type must not compile against a stale

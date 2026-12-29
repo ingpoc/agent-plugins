@@ -66,7 +66,7 @@ class UserTakeoverMcpTests(unittest.TestCase):
         calls = []
         out = backend(lambda k: {}, calls).act(
             "TextEdit", {"steps": STEPS, "expect": "z", "resume_from": 9})
-        self.assertEqual(out["error_type"], "invalid_resume_from")
+        self.assertEqual(out["error_type"], "invalid_argument")
         self.assertEqual(calls, [])
 
     def test_schema_advertises_resume_from(self):
@@ -418,3 +418,45 @@ class BetweenStepsTakeoverTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ResumeFromValidationTests(unittest.TestCase):
+    """resume_from defaults to 0 only when omitted or null; bad values are refused before dispatch."""
+
+    OK = {"ok": True, "before": {"text": "x"}, "after": {"text": "x z"}, "results": [{"ok": True}]}
+
+    def run_act(self, extra):
+        calls = []
+        out = backend(lambda k: dict(self.OK), calls).act(
+            "TextEdit", {"steps": STEPS, "expect": "z", **extra})
+        return out, calls
+
+    def test_omitted_and_null_resume_from_start_at_step_0(self):
+        for extra in ({}, {"resume_from": None}):
+            with self.subTest(extra=extra):
+                out, calls = self.run_act(extra)
+                self.assertEqual(len(calls), 1, out)
+                self.assertNotIn("resume_from", calls[0])
+
+    def test_zero_resume_from_is_accepted(self):
+        out, calls = self.run_act({"resume_from": 0})
+        self.assertEqual(len(calls), 1, out)
+        self.assertNotEqual(out.get("error_type"), "invalid_argument", out)
+
+    def test_invalid_resume_from_values_are_refused_before_dispatch(self):
+        for bad in (False, True, -1, "1", 1.0, len(STEPS), 99):
+            with self.subTest(resume_from=bad):
+                out, calls = self.run_act({"resume_from": bad})
+                self.assertEqual(calls, [], out)
+                self.assertIs(out.get("dispatched"), False, out)
+                self.assertEqual(out.get("error_type"), "invalid_argument", out)
+                self.assertIn("0..3", out.get("error", ""), out)
+
+    def test_false_resume_from_on_cmd_n_plan_does_not_replay(self):
+        calls = []
+        out = backend(lambda k: dict(self.OK), calls).act(
+            "TextEdit", {"steps": [{"key": "cmd+n"}, {"text": "REPLAY"}], "allow_unverified": True,
+                         "resume_from": False})
+        self.assertEqual(calls, [], out)
+        self.assertIs(out.get("dispatched"), False, out)
+        self.assertEqual(out.get("error_type"), "invalid_argument", out)
