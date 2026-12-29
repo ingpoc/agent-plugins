@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 import sys
 from pathlib import Path
 from typing import Any
@@ -60,8 +61,8 @@ def _bound_repair(message: str | None, plugin_data: Path) -> str:
         path = Path(text.split(" must not be a symlink", 1)[0])
         try:
             target = path.resolve()
-        except OSError:
-            return restore_backup_remediation(path, plugin_data)
+        except (OSError, RuntimeError):
+            return f"rm {cli_quote(path)} && {restore_backup_remediation(path, plugin_data)}"
         if not target.exists():
             return f"rm {cli_quote(path)} && {restore_backup_remediation(path, plugin_data)}"
         mode = "700" if path.is_dir() else "600"
@@ -87,6 +88,23 @@ def _doctor_unavailable(exc: LedgerError, plugin_data: Path) -> LedgerError:
     return LedgerError(exc.code, retryable=False, message=exc.message, details=details)
 
 
+_FS_ERRORS = (OSError, RuntimeError, UnicodeError, ValueError, sqlite3.Error)
+
+
+def _filesystem_unavailable(plugin_data: Path) -> LedgerError:
+    return LedgerError(
+        "UNAVAILABLE",
+        retryable=False,
+        message="ledger filesystem state cannot be read",
+        details={
+            "reason": "filesystem_unreadable",
+            "check": "fs.state",
+            "runtime": {"python": sys.executable, "python_version": ".".join(map(str, sys.version_info[:3]))},
+            "remediation": doctor_command(plugin_data),
+        },
+    )
+
+
 def dispatch(plugin_data: Path, command: str, args: list[str]) -> int:
     try:
         return _dispatch(plugin_data, command, args)
@@ -97,6 +115,11 @@ def dispatch(plugin_data: Path, command: str, args: list[str]) -> int:
         if command in {"init", "doctor"}:
             exc = _doctor_unavailable(exc, plugin_data)
         return _print(fail_dict(exc))
+    except _FS_ERRORS:
+        if command in {"serve", "serve-http"}:
+            sys.stderr.write('{"ok":false,"error":{"code":"UNAVAILABLE","retryable":false}}\n')
+            return 2
+        return _print(fail_dict(_filesystem_unavailable(plugin_data)))
 
 
 def _dispatch(plugin_data: Path, command: str, args: list[str]) -> int:

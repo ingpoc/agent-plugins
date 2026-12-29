@@ -465,6 +465,20 @@ def main(argv: list[str] | None = None) -> int:
         data, command, args = _parse(raw)
     except SystemExit as exc:
         return int(exc.code or 2)
+    try:
+        return _main(data, command, args)
+    except (OSError, RuntimeError, UnicodeError, ValueError, sqlite3.Error):
+        if command == "serve":
+            return _serve_unavailable()
+        return _unavailable(
+            "filesystem_unreadable",
+            "fs.state",
+            "repair the ledger files, then rerun doctor",
+            None,
+        )
+
+
+def _main(data: Path | None, command: str, args: list[str]) -> int:
     if command == "setup":
         path = _resolve_data(data)
         return _cmd_setup(path, args)

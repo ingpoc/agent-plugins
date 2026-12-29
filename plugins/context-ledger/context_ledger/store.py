@@ -532,7 +532,10 @@ def _refuse_network(path: Path) -> Path:
     text = str(path)
     if text.startswith("\\\\") or text.startswith("//"):
         raise LedgerError("UNAVAILABLE")
-    resolved = path.resolve()
+    try:
+        resolved = path.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise LedgerError("UNAVAILABLE", message=f"{path} cannot be resolved") from exc
     return resolved
 
 
@@ -599,7 +602,7 @@ class Store:
         timeout = self._socket_timeout()
         try:
             conn = sqlite3.connect(
-                path.resolve().as_uri() + "?mode=ro",
+                _refuse_network(path).as_uri() + "?mode=ro",
                 uri=True,
                 timeout=timeout,
                 isolation_level=None,
@@ -669,12 +672,13 @@ class Store:
         except sqlite3.Error as exc:
             raise LedgerError("CORRUPT_LEDGER") from exc
         conn.row_factory = sqlite3.Row
-        self._apply_pragmas(conn)
         try:
+            self._apply_pragmas(conn)
             chk = conn.execute("pragma quick_check").fetchone()
             if chk is None or str(chk[0]) != "ok":
                 raise LedgerError("CORRUPT_LEDGER")
         except sqlite3.Error as exc:
+            conn.close()
             raise LedgerError("CORRUPT_LEDGER") from exc
         self._ensure_v2(conn)
         self.conn = conn
