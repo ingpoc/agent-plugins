@@ -1,3 +1,7 @@
+## 0.2.172
+
+- Island Dot badge draws Dot's 8-lobe cloud with two eyes, replacing the ring-and-dot placeholder.
+
 ## 0.2.171
 
 - Restore the 14 Markdown references removed by the 0.2.167 ablation, routed on demand by the slim skill.

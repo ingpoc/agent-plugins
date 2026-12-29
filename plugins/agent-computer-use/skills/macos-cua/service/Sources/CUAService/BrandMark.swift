@@ -60,7 +60,7 @@ struct BrandMarkShape: Shape {
     func path(in rect: CGRect) -> Path { BrandMark.path(d, in: rect) }
 }
 
-/// Distinct Dot source mark: a filled disc with a ring, ink that flips for light and dark.
+/// Distinct Dot source mark: an 8-lobe cloud with two eye cut-outs, ink that flips for light and dark.
 /// Island chrome is always dark, so callers on the pill pass `ink: .white`.
 struct DotMark: View {
     var size: CGFloat = 18
@@ -69,12 +69,44 @@ struct DotMark: View {
 
     var body: some View {
         let color = ink ?? (scheme == .dark ? Color.white : Color.black)
-        ZStack {
-            Circle().stroke(color, lineWidth: max(1.2, size * 0.08))
-            Circle().fill(color).frame(width: size * 0.42, height: size * 0.42)
+        DotCloudShape()
+            .fill(color, style: FillStyle(eoFill: true))
+            .frame(width: size, height: size)
+            .accessibilityLabel("Dot")
+    }
+}
+
+/// Puffy 8-lobe cloud plus two vertical oval eyes, punched with even-odd fill so the eyes stay readable.
+struct DotCloudShape: Shape {
+    static let lobeCount = 8
+
+    func path(in rect: CGRect) -> Path {
+        let cx = rect.midX
+        let cy = rect.midY
+        let maxR = min(rect.width, rect.height) / 2
+        let outer = maxR * 0.96
+        let inner = maxR * 0.74
+        let samples = 192
+        var p = Path()
+        for i in 0...samples {
+            let t = CGFloat(i) / CGFloat(samples) * 2 * .pi - .pi / 2
+            let wave = cos(CGFloat(Self.lobeCount) * t)
+            let u = (wave + 1) / 2
+            let rounded = pow(u, 0.68)
+            var r = inner + (outer - inner) * rounded
+            r *= 1 + 0.028 * sin(3 * t + 0.35)
+            let pt = CGPoint(x: cx + r * cos(t), y: cy + r * sin(t))
+            if i == 0 { p.move(to: pt) } else { p.addLine(to: pt) }
         }
-        .frame(width: size, height: size)
-        .accessibilityLabel("Dot")
+        p.closeSubpath()
+
+        let eyeW = rect.width * 0.085
+        let eyeH = rect.height * 0.155
+        let eyeY = cy - rect.height * 0.055
+        let gap = rect.width * 0.055
+        p.addEllipse(in: CGRect(x: cx - gap - eyeW, y: eyeY - eyeH / 2, width: eyeW, height: eyeH))
+        p.addEllipse(in: CGRect(x: cx + gap, y: eyeY - eyeH / 2, width: eyeW, height: eyeH))
+        return p
     }
 }
 
