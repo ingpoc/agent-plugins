@@ -149,6 +149,8 @@ class RepairCliTests(unittest.TestCase):
         self.assertIn("chmod 600", err["remediation"])
         repair = _run_printed(err["remediation"], env=self.env)
         self.assertEqual(repair.returncode, 0, repair.stderr)
+        self.assertFalse(binding.is_symlink())
+        self.assertEqual(binding.read_bytes(), (self.data / "binding.real").read_bytes())
         self._doctor_ok()
 
     def test_corrupt_binding_is_structured_and_restore_makes_doctor_ok(self) -> None:
@@ -313,4 +315,3 @@ class RepairCliTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
