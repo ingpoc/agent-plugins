@@ -1,3 +1,11 @@
+## 0.2.174
+
+- MCP `act` scroll runs the verified scroll ladder (visible range, scroll bar, or element frames), falls back wheel -> AX page action -> Page key, supports left/right, and fails with `error_code: scroll_no_effect` when nothing moved; CUAService scroll accepts left/right wheel events.
+- Click labels that match multiple controls fail before dispatch with `ambiguous_target`, and alias/substring/value-only matches fail with `weak_match`, listing candidates; stale loose `element_index` pairs are refused; `execute_plan` preserves earlier step results with `failed_step` and partial dispatch on a later refusal.
+- MCP `act` typing refuses newlines with `newline_may_submit` (matching the CLI) unless `allow_newline: true` is set; `set_value` still writes multiline content.
+- Multi-step MCP plans pause with `error_type: user_takeover` (`completed_steps`, `stopped_step`, `resume_from`, `hint`) when user input occurs between steps; `act` `resume_from` continues without replaying completed steps.
+- MCP `act` accepts opt-in `expect: {visual_change: true, region?}` to verify AX-silent changes via before/after window image diff (`changed_ratio`, `bbox`, `no_visual_change`), cleaning up temporary captures by default.
+
 ## 0.2.173
 
 - Fail closed before dispatch when a click specifies an unmatched `label`: never fall back to blind `x`/`y` coordinate clicks (`cgevent-click-pid`), verify `label` when paired with `element_index`, and exclude `AXTextArea` document bodies from loose label-value matching.
