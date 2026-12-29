@@ -613,6 +613,9 @@ final class CursorOverlay: @unchecked Sendable {
         )
         var method = lastGlideMethod
         var finished = true
+        // glideTo cancels a pending hide, so a later hideGeneration change means
+        // an explicit hide (MCP exit, session end) landed while this glide ran.
+        let hideGen = hideGeneration
         if lastGlideMethod == "fade", tip.wait > 0 {
             try? await Task.sleep(nanoseconds: UInt64((tip.wait * 1_000_000_000).rounded()))
         } else if tip.wait > 0 {
@@ -623,6 +626,14 @@ final class CursorOverlay: @unchecked Sendable {
         if finished && error <= landTolerance && panel.isVisible {
             // The model says landed; the ack is the drawn frame, not the model.
             presented = await confirmPresented()
+        }
+        if hideGen != hideGeneration && !panel.isVisible {
+            // Hidden on purpose after this glide began: never re-show it.
+            return Landing(
+                point: tip.point, landed: false, method: "unconfirmed",
+                errorPt: Double(error), waitMs: elapsedMs(since: started),
+                presented: presented
+            )
         }
         if !(presented?.ok ?? false) {
             // Never orderOut on retry: re-present in place and keep visible.

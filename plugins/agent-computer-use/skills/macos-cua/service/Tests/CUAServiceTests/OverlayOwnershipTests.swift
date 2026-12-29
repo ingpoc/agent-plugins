@@ -45,14 +45,16 @@ final class OverlayOwnershipTests: XCTestCase {
         }
         XCTAssertTrue(held, "holder process must own the overlay lock")
 
-        let overlay = CursorOverlay(socketPath: "/tmp/staged-cua.sock", overlayLockPath: secondLock)
+        // Default socket: a staged socket is suppressed whenever the installed
+        // service runs, which would hide whether the lock itself decides.
+        let overlay = CursorOverlay(socketPath: OverlayOwner.defaultSocket, overlayLockPath: secondLock)
         overlay.glideTo(screenPoint: CGPoint(x: 40, y: 40), windowID: nil)
         XCTAssertFalse(overlay.status(includeEvents: false)["visible"] as? Bool ?? true,
                        "a second live owner must not draw an overlay")
         overlay.releaseOverlayOwnership()
         kill(holder, SIGTERM)
         Thread.sleep(forTimeInterval: 0.2)
-        let owner = CursorOverlay(socketPath: "/tmp/staged-cua.sock", overlayLockPath: lockPath)
+        let owner = CursorOverlay(socketPath: OverlayOwner.defaultSocket, overlayLockPath: lockPath)
         owner.glideTo(screenPoint: CGPoint(x: 40, y: 40), windowID: nil)
         XCTAssertTrue(owner.status(includeEvents: false)["visible"] as? Bool ?? false,
                       "the overlay owner must still be able to draw")
