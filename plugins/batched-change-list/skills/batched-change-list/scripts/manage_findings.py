@@ -3731,6 +3731,7 @@ def run(args, parser):
             started_checks = set()
             sidecars = {}
             pause_result = None
+            pending_record_undo = None
 
             def sidecar(name):
                 if name not in sidecars:
@@ -4374,7 +4375,18 @@ def run(args, parser):
                             "manage_findings.py add DATA ENTRY.json, then bcl record "
                             f"{identifier} --outcome verified|wont-fix|blocked --note TEXT"
                         ) from None
+                    tracking = store["document"].get("tracking") if isinstance(store["document"].get("tracking"), dict) else {}
+                    run = tracking.get("verification_run") if isinstance(tracking.get("verification_run"), dict) else {}
+                    checks = run.get("checks") if isinstance(run.get("checks"), dict) else {}
+                    check = checks.get(identifier) if isinstance(checks.get(identifier), dict) else None
+                    pending_record_undo = {
+                        "id": identifier,
+                        "prior": copy.deepcopy(item),
+                        "prior_check": copy.deepcopy(check) if check is not None else None,
+                    }
                     record_finding_outcome(store["document"], item, operation)
+                    pending_record_undo["token"] = uuid.uuid4().hex
+                    item["record_generation"] = pending_record_undo["token"]
                     continue
                 if action == "merge":
                     merge_findings(store["document"], operation, datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"))
@@ -4483,7 +4495,9 @@ def run(args, parser):
             if args.render and (args.render.resolve() == path.resolve() or args.render.resolve() == RENDERER.TEMPLATE.resolve()):
                 raise ValueError("render output must differ from input and template")
             touch_workflow(store["document"])
-            batch_write_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+            batch_write_at = datetime.now(timezone.utc).isoformat(
+                timespec="microseconds" if pending_record_undo is not None else "seconds"
+            ).replace("+00:00", "Z")
             capture_issue_metadata(store["document"], json.loads(original), operations, batch_write_at)
             touch_last_written(store["document"], batch_write_at)
             inventory = RENDERER.load_inventory(args.inventory) if args.inventory else None
@@ -4496,6 +4510,8 @@ def run(args, parser):
                 missing_capture = error
                 rendered = None
             html_original = args.render.read_bytes() if args.render and args.render.exists() else None
+            if pending_record_undo is not None:
+                pending_record_undo["prior_report"] = html_original
             parked_after_prewrite = None
             if "archive" in sidecars:
                 state = sidecars["archive"]
@@ -4508,6 +4524,19 @@ def run(args, parser):
                     atomic_write(state["path"], state["original"], sibling_json_bytes(parked_after_prewrite), tracker=False)
             write(path, original, store, findings, validate=False, touch=False,
                   stage_stamped=True, last_written_at=batch_write_at)
+            global last_record_undo
+            if pending_record_undo is not None:
+                applied = findings[find_index(findings, pending_record_undo["id"])]
+                pending_record_undo["applied"] = copy.deepcopy(applied)
+                _store_record_undo_token(path, pending_record_undo["id"], pending_record_undo["token"])
+                tracking = store["document"].get("tracking") if isinstance(store["document"].get("tracking"), dict) else {}
+                run = tracking.get("verification_run") if isinstance(tracking.get("verification_run"), dict) else {}
+                checks = run.get("checks") if isinstance(run.get("checks"), dict) else {}
+                check = checks.get(pending_record_undo["id"]) if isinstance(checks.get(pending_record_undo["id"]), dict) else None
+                pending_record_undo["applied_check"] = copy.deepcopy(check) if check is not None else None
+                pending_record_undo["prior_live"] = original
+                pending_record_undo["post_sha"] = hashlib.sha256(path.read_bytes()).hexdigest()
+            last_record_undo = pending_record_undo
             if ("parked" in sidecars and parked_after_prewrite is not None
                     and sidecars["parked"]["rows"] != parked_after_prewrite):
                 state = sidecars["parked"]
@@ -4624,7 +4653,77 @@ def run(args, parser):
         parser.exit(2, f"manage-findings: {error}\n")
 
 
+def _record_undo_sidecar(path):
+    return Path(str(path) + ".record-undo")
+
+
+def _read_record_undo_tokens(path):
+    sidecar = _record_undo_sidecar(path)
+    if not sidecar.is_file():
+        return {}
+    try:
+        payload = json.loads(sidecar.read_text())
+    except (OSError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _write_record_undo_tokens(path, tokens):
+    sidecar = _record_undo_sidecar(path)
+    if not tokens:
+        sidecar.unlink(missing_ok=True)
+        return
+    payload = (json.dumps(tokens, sort_keys=True) + "\n").encode("utf-8")
+    descriptor, temp_name = tempfile.mkstemp(prefix=f".{sidecar.name}.", suffix=".tmp", dir=sidecar.parent)
+    try:
+        with os.fdopen(descriptor, "wb") as temp:
+            temp.write(payload)
+            temp.flush()
+            os.fsync(temp.fileno())
+        os.replace(temp_name, sidecar)
+    except Exception:
+        Path(temp_name).unlink(missing_ok=True)
+        raise
+
+
+def _store_record_undo_token(path, identifier, token):
+    tokens = _read_record_undo_tokens(path)
+    tokens[identifier] = token
+    _write_record_undo_tokens(path, tokens)
+
+
+def _drop_record_undo_token(path, identifier):
+    tokens = _read_record_undo_tokens(path)
+    if identifier in tokens:
+        tokens.pop(identifier, None)
+        _write_record_undo_tokens(path, tokens)
+
+
+def _drop_record_generations(path):
+    path = Path(path)
+    original = path.read_bytes()
+    document = json.loads(original)
+    findings = document.get("findings")
+    if not isinstance(findings, list):
+        return original
+    changed = False
+    for row in findings:
+        if isinstance(row, dict) and "record_generation" in row:
+            row.pop("record_generation", None)
+            changed = True
+    if not changed:
+        return original
+    encoded = (json.dumps(document, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    atomic_write(path, original, encoded, tracker=False)
+    return encoded
+
+
+last_record_undo = None
+
+
 def main(argv=None):
+    global last_record_undo
+    last_record_undo = None
     parser = parser_for()
     args = parser.parse_args(argv)
     if args.command in {'audit', 'list', 'get'}:
