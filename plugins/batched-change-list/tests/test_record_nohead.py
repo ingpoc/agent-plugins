@@ -94,6 +94,8 @@ class RecordNoHeadTests(unittest.TestCase):
         self.assertFalse(self.live.with_suffix(".unsnapshotted").exists())
         committed = self.git("show", "HEAD:docs/triage/pr-123-findings.json").stdout
         self.assertEqual(json.loads(committed)["findings"][0]["status"], "blocked")
+        self.assertNotIn("record_generation", json.loads(committed)["findings"][0])
+        self.assertNotIn("record_generation", self.finding(self.live, "ISSUE-01"))
 
     def test_failed_record_restores_snapshot_and_index_so_retry_works(self):
         before_snapshot = self.data.read_bytes()
@@ -453,6 +455,24 @@ class RecordNoHeadTests(unittest.TestCase):
         row = self.finding(self.live, "ISSUE-01")
         self.assertEqual(row["status"], "blocked")
         self.assertEqual(row.get("verification"), "first outcome")
+        self.assertEqual(self.live.read_bytes(), self.data.read_bytes())
+
+    def test_failed_record_undoes_status_when_sidecar_is_missing_after_issue02(self):
+        self.install_hook(
+            "pre-commit",
+            "#!/bin/sh\n"
+            f"{sys.executable} {MANAGE} batch {self.live} - --render {self.page} <<'JSON'\n"
+            '[{"action":"record-outcome","id":"ISSUE-02","outcome":"blocked","note":"missing sidecar ISSUE-02"}]\n'
+            "JSON\n"
+            f"rm -f {self.live}.record-undo\n"
+            "exit 1\n",
+        )
+        failed = self.bcl("record", "ISSUE-01", "--outcome", "blocked", "--note", "ISSUE-01")
+        self.assertNotEqual(failed.returncode, 0, failed.stdout)
+        self.assertEqual(self.finding(self.live, "ISSUE-01")["status"], "untested")
+        self.assertEqual(self.finding(self.live, "ISSUE-02")["status"], "blocked")
+        self.assertEqual(self.finding(self.live, "ISSUE-02").get("verification"), "missing sidecar ISSUE-02")
+        self.assertNotIn("record_generation", self.finding(self.live, "ISSUE-01"))
         self.assertEqual(self.live.read_bytes(), self.data.read_bytes())
 
     def test_failed_record_restores_when_sidecar_is_missing_and_live_is_unchanged(self):

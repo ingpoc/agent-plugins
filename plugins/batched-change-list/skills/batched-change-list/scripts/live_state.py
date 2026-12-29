@@ -900,11 +900,21 @@ def snapshot(record, live, *, pending_only=False, html=None, html_for=None):
         captured = live.read_bytes()
         marker.write_text(hashlib.sha256(captured).hexdigest() + "\n")
         doc = json.loads(captured)
+        snapshot_bytes = captured
+        findings = doc.get("findings") if isinstance(doc, dict) else None
+        stripped_generation = False
+        if isinstance(findings, list):
+            for row in findings:
+                if isinstance(row, dict) and "record_generation" in row:
+                    row.pop("record_generation", None)
+                    stripped_generation = True
+        if stripped_generation:
+            snapshot_bytes = (json.dumps(doc, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         snapshot_path.parent.mkdir(parents=True, exist_ok=True)
         try:
             # The stage batch already rendered this tracker. Reuse that page when
             # the live bytes are still the ones that produced it.
-            if isinstance(html, str) and html_for == captured:
+            if isinstance(html, str) and html_for == captured and not stripped_generation:
                 rendered = html
             else:
                 rendered = render.render(doc, snapshot_path.parent)
@@ -914,7 +924,7 @@ def snapshot(record, live, *, pending_only=False, html=None, html_for=None):
                 raise
             marker.write_text(hashlib.sha256(live.read_bytes()).hexdigest() + "\n")
             raise RuntimeError(f"snapshot capture missing: {missing}; restore it and retry") from error
-        snapshot_path.write_bytes(captured)
+        snapshot_path.write_bytes(snapshot_bytes)
         html_path.write_text(rendered)
         should_stage = pending_only
         if not pending_only:

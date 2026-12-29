@@ -799,7 +799,7 @@ def _restore_index(home, rel, prior_line):
                    check=True)
 
 
-_RECORD_OWNED_FIELDS = ("status", "verification", "verification_refs", "needs", "agent")
+_RECORD_OWNED_FIELDS = ("status", "verification", "verification_refs", "needs", "agent", "record_generation")
 
 
 def _undo_record_finding(document, undo):
@@ -816,7 +816,10 @@ def _undo_record_finding(document, undo):
         if isinstance(row, dict) and row.get("id") == identifier:
             token = undo.get("token")
             current_token = undo.get("current_token")
-            if token and current_token != token:
+            generation = row.get("record_generation")
+            if token and generation and generation != token:
+                return False
+            if token and not generation and current_token != token:
                 return False
             restored = copy.deepcopy(row)
             changed = False
@@ -2437,6 +2440,17 @@ def _main():
             raise SystemExit(1)
         with tracker_lock.exclusive_lock(tracker_lock.tracker_lock_path(live)):
             manage_findings._drop_record_undo_token(live, identifier)
+            stripped = manage_findings._drop_record_generations(live)
+        snapshot_path = home / record["snapshot"] if home and home.exists() else None
+        if snapshot_path is not None and snapshot_path.is_file() and stripped != snapshot_path.read_bytes():
+            snapshot_path.write_bytes(stripped)
+            report_path, render_base = live_state.report_paths(record, live)
+            rendered = lane_render.render(json.loads(stripped), render_base)
+            Path(report_path).write_text(rendered)
+            html_path = home / record["html"]
+            if Path(report_path).resolve() != html_path.resolve():
+                html_path.write_text(rendered)
+        live.with_suffix(".unsnapshotted").unlink(missing_ok=True)
         saved = next(row for row in json.loads(live.read_text())["findings"] if row.get("id") == identifier)
         print(json.dumps({"id": saved["id"], "status": saved["status"], "verification": saved.get("verification")},
                          ensure_ascii=False))

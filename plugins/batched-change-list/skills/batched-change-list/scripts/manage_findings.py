@@ -4386,6 +4386,7 @@ def run(args, parser):
                     }
                     record_finding_outcome(store["document"], item, operation)
                     pending_record_undo["token"] = uuid.uuid4().hex
+                    item["record_generation"] = pending_record_undo["token"]
                     continue
                 if action == "merge":
                     merge_findings(store["document"], operation, datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"))
@@ -4696,6 +4697,25 @@ def _drop_record_undo_token(path, identifier):
     if identifier in tokens:
         tokens.pop(identifier, None)
         _write_record_undo_tokens(path, tokens)
+
+
+def _drop_record_generations(path):
+    path = Path(path)
+    original = path.read_bytes()
+    document = json.loads(original)
+    findings = document.get("findings")
+    if not isinstance(findings, list):
+        return original
+    changed = False
+    for row in findings:
+        if isinstance(row, dict) and "record_generation" in row:
+            row.pop("record_generation", None)
+            changed = True
+    if not changed:
+        return original
+    encoded = (json.dumps(document, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    atomic_write(path, original, encoded, tracker=False)
+    return encoded
 
 
 last_record_undo = None
