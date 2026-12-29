@@ -50,7 +50,7 @@
     {
       "id": "close-out",
       "title": "Close out",
-      "references": ["references/island.md"]
+      "references": ["references/fast-path.md", "references/island.md"]
     }
   ]
 }

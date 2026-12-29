@@ -30,7 +30,7 @@ class SkillRouterContractTests(unittest.TestCase):
         # Same compact normal-load file size ceiling as the ablation winner.
         self.assertLessEqual(len(SKILL_MD.encode("utf-8")), 1190)
         tables = "\n".join(line for line in SKILL_MD.splitlines() if line.startswith("|"))
-        self.assertEqual(set(re.findall(r"references/([a-z-]+)\.md", tables)), {'native-coexistence', 'island', 'api-first', 'operate'})
+        self.assertEqual(set(re.findall(r"references/([a-z-]+)\.md", tables)), {'native-coexistence', 'fast-path', 'operate'})
         targets = {p.resolve() for p in refs.glob("*.md")}
         seen = set()
         pending = [(SKILL / "SKILL.md").resolve()]

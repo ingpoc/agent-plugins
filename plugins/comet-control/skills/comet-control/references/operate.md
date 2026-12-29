@@ -16,14 +16,10 @@ legacy artifacts under `~/.comet-control`.
 
 ## Campaign controller
 
-One controller per session via `durable_lease_controller.py` — see
-[`fast-path.md`](fast-path.md). Do **not** launch `lease_driver.py` separately;
-NDJSON driver is not the primary campaign path.
-
-Start → `send` action batches → closeout once on the same workdir. The
-controller retains the opaque lease token, redacts private values, and renews
-the same leased window while alive. TTL is crash-cleanup grace, not a reason to
-rotate leases.
+One controller per session: [CLI quickstart](fast-path.md). Never launch
+`lease_driver.py` separately (NDJSON driver is not the campaign path).
+Controller keeps the opaque lease token, redacts private values, and renews
+the same leased window while alive. TTL is crash-cleanup grace; don't rotate leases for it.
 
 When the Codex wrapper reports `Script running with cell ID ...` after a driver
 write, the command is still pending: resume that exact cell with `wait`. Do not
@@ -47,7 +43,7 @@ macOS key focus. A true OS sheet may be foregrounded only through the CUA handof
 
 ## Routine action map
 
-Actions below belong inside one `run.actions` list.
+Actions below belong in the `send` payload's `{"actions":[...]}`.
 
 | Need | Action | Notes |
 | --- | --- | --- |
@@ -170,11 +166,9 @@ and follow platform recovery on the **same** session. If recovery fails, hand of
 
 Leased session:
 
-1. Add `screenshot` only when the result includes a UI claim; read the file.
-2. After all setup, tests, retests, and proof, run durable-controller closeout
-   once (`durable_lease_controller.py closeout` — see [`fast-path.md`](fast-path.md)).
-3. Require `verified_absent: true`. Otherwise report cleanup incomplete.
-4. Report the host browser, final URL if relevant, and clean lease state.
+1. For UI claims, take and read a `screenshot`.
+2. After setup, tests, retests, and proof, close out once via [CLI quickstart](fast-path.md).
+3. Report host browser, final URL if relevant, and verified clean lease state.
 
 ## Operator pause and stale-state rules
 
