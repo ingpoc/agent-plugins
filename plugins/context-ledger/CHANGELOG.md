@@ -2,7 +2,7 @@
 
 ## 0.1.53
 
-- `setup` reuses a runtime only when the locked interpreter runs. `setup --repair` rebuilds a mismatched or unusable runtime. Bound `doctor` failures name a quoted chmod, symlink replace, or `cp` from a sibling `.bak`. Corrupt or unreadable `binding.json` and a missing ledger directory return structured `UNAVAILABLE`. Missing-binding remediations use lowercase example `init` values, or restore `binding.json.bak` when the ledger already exists.
+- `setup` reuses a runtime only when the locked interpreter runs. `setup --repair` rebuilds a mismatched or unusable runtime. Bound `doctor` failures name a quoted chmod, symlink replace, or `cp` from a sibling `.bak`. Corrupt or unreadable `binding.json` and a missing ledger directory return structured `UNAVAILABLE`. Missing-binding remediations use lowercase example `init` values, or `bind` to the recorded ledger directory when that ledger already exists. Restore from a sibling `.bak` requires that backup to already exist. MCP `serve` stays up and returns sanitized `LEDGER_UNAVAILABLE` without host paths when the bound ledger or runtime will not open.
 
 ## 0.1.52
 

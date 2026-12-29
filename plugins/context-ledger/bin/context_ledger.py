@@ -491,8 +491,22 @@ def main(argv: list[str] | None = None) -> int:
         return dispatch(path, command, args)
     py = _runtime_ready(path)
     if py is None:
+        if command == "serve":
+            return _serve_unavailable()
         return _runtime_unavailable(path)
     return _reexec(py, path, command, args)
+
+
+def _serve_unavailable() -> int:
+    """Bound serve that cannot open the ledger stays up and prints no host paths."""
+    env = os.environ.copy()
+    env["CONTEXT_LEDGER_SERVE_STATE"] = "unavailable"
+    os.execve(
+        sys.executable,
+        [sys.executable, "-u", str(PLUGIN_ROOT / "bin" / "unavailable_stdio.py")],
+        env,
+    )
+    return 2
 
 
 if __name__ == "__main__":

@@ -230,7 +230,7 @@ class RepairCliTests(unittest.TestCase):
         self.assertEqual(doctor.returncode, 2, doctor.stderr)
         err = _payload(doctor)["error"]
         self.assertEqual(err["reason"], "binding_missing")
-        self.assertIn("cp ", err["remediation"])
+        self.assertIn(" bind ", f" {err['remediation']} ")
         self.assertNotIn(" init ", f" {err['remediation']} ")
         repair = _run_printed(err["remediation"], env=self.env)
         self.assertEqual(repair.returncode, 0, repair.stderr)
@@ -277,6 +277,40 @@ class RepairCliTests(unittest.TestCase):
         self.assertEqual(repair.returncode, 0, repair.stderr)
         self._doctor_ok()
 
+    def test_missing_binding_after_custom_ledger_dir_binds_that_ledger(self) -> None:
+        setup = _boot(self.data, "setup", env=self.env)
+        self.assertEqual(setup.returncode, 0, setup.stderr)
+        custom = Path(self.tmp.name) / "custom-ledger"
+        init = _boot(
+            self.data,
+            "init",
+            ["--ledger-dir", str(custom), "--scope", "example-project", "--actor", "example-agent"],
+            env=self.env,
+        )
+        self.assertEqual(init.returncode, 0, init.stderr)
+        (self.data / "binding.json").unlink()
+        doctor = _boot(self.data, "doctor", env=self.env)
+        self.assertEqual(doctor.returncode, 2, doctor.stderr)
+        err = _payload(doctor)["error"]
+        self.assertEqual(err["reason"], "binding_missing")
+        self.assertIn(str(custom), err["remediation"])
+        self.assertNotIn(" init ", f" {err['remediation']} ")
+        again = _boot(
+            self.data,
+            "init",
+            ["--scope", "example-project", "--actor", "example-agent"],
+            env=self.env,
+        )
+        self.assertEqual(again.returncode, 2, again.stderr)
+        self.assertFalse((self.data / "ledger" / "ledger.sqlite3").exists())
+        self.assertTrue((custom / "ledger.sqlite3").is_file())
+        repair = _run_printed(err["remediation"], env=self.env)
+        self.assertEqual(repair.returncode, 0, repair.stderr)
+        self._doctor_ok()
+        bound = json.loads((self.data / "binding.json").read_text(encoding="utf-8"))
+        self.assertEqual(bound["ledger_dir"], str(custom))
+
 
 if __name__ == "__main__":
     unittest.main()
+

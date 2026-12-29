@@ -14,6 +14,7 @@ from context_ledger.store import (
     doctor_command,
     init_ledger,
     restore_backup_remediation,
+    write_location,
 )
 
 
@@ -90,6 +91,9 @@ def dispatch(plugin_data: Path, command: str, args: list[str]) -> int:
     try:
         return _dispatch(plugin_data, command, args)
     except LedgerError as exc:
+        if command == "serve":
+            sys.stderr.write('{"ok":false,"error":{"code":"UNAVAILABLE","retryable":false}}\n')
+            return 2
         if command in {"init", "doctor"}:
             exc = _doctor_unavailable(exc, plugin_data)
         return _print(fail_dict(exc))
@@ -130,7 +134,9 @@ def _dispatch(plugin_data: Path, command: str, args: list[str]) -> int:
         failure = cursor_dest_failure()
         if failure is not None:
             return _print(failure)
-        return _print(ok(store.doctor()))
+        result = store.doctor()
+        write_location(plugin_data, store.binding)
+        return _print(ok(result))
     if command == "scope-add":
         return _print(ok(store.scope_add(_req(args, "--scope"))))
     if command == "export":

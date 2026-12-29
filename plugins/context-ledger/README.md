@@ -36,7 +36,7 @@ This pass exercised macOS arm64 only. Other architecture targets stay release-bl
 
 ## 0.1.53
 
-- Printed `init` and `doctor` remediations rebuild a bad runtime, restore owner-only modes, or copy a sibling `.bak` backup. Paths in those commands are shell-quoted.
+- Printed `init` and `doctor` remediations rebuild a bad runtime, restore owner-only modes, or copy a sibling `.bak` backup. The `.bak` file must already exist. A missing binding remediates with `bind` to the recorded ledger directory. Paths in those commands are shell-quoted. MCP `serve` returns only sanitized unavailable codes and does not print those paths.
 
 ## 0.1.52
 

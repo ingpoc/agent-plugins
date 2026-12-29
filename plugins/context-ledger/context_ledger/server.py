@@ -491,7 +491,13 @@ def serve(plugin_data: Path) -> int:
         unbound = Path(__file__).resolve().parent.parent / "bin" / "unavailable_stdio.py"
         os.execv(sys.executable, [sys.executable, "-u", str(unbound)])
         return 2
-    store = Store(plugin_data, actor_channel="agent")
+    try:
+        store = Store(plugin_data, actor_channel="agent")
+    except Exception:
+        os.environ["CONTEXT_LEDGER_SERVE_STATE"] = "unavailable"
+        unbound = Path(__file__).resolve().parent.parent / "bin" / "unavailable_stdio.py"
+        os.execv(sys.executable, [sys.executable, "-u", str(unbound)])
+        return 2
     try:
         store.open()
     except Exception:

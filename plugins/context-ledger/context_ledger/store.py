@@ -196,6 +196,42 @@ def binding_path(plugin_data: Path) -> Path:
     return plugin_data / "binding.json"
 
 
+def location_path(plugin_data: Path) -> Path:
+    return plugin_data / "ledger-location.json"
+
+
+def read_location(plugin_data: Path) -> dict[str, str] | None:
+    path = location_path(plugin_data)
+    try:
+        data = parse_json(path.read_text(encoding="utf-8"))
+    except (OSError, LedgerError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    keys = ("ledger_dir", "ledger_id", "scope_id", "actor_id")
+    if not all(isinstance(data.get(key), str) and data.get(key) for key in keys):
+        return None
+    return {key: data[key] for key in keys}
+
+
+def write_location(plugin_data: Path, binding: dict[str, Any]) -> None:
+    path = location_path(plugin_data)
+    payload = {key: binding[key] for key in ("ledger_dir", "ledger_id", "scope_id", "actor_id")}
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(canonical_json(payload) + "\n", encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    tmp.replace(path)
+    _posix_secure_file(path)
+
+
+def bind_recorded_remediation(plugin_data: Path, recorded: dict[str, str]) -> str:
+    return (
+        f"python3 bin/context_ledger.py --data {cli_quote(plugin_data)} bind "
+        f"--ledger-dir {cli_quote(recorded['ledger_dir'])} --ledger-id {recorded['ledger_id']} "
+        f"--scope {recorded['scope_id']} --actor {recorded['actor_id']}"
+    )
+
+
 def cli_quote(value: Path | str) -> str:
     return shlex.quote(str(value))
 
@@ -222,15 +258,23 @@ def load_binding(plugin_data: Path) -> dict[str, Any]:
     except OSError as exc:
         missing = isinstance(exc, FileNotFoundError)
         if missing:
+            recorded = read_location(plugin_data)
             ledger_db = plugin_data / "ledger" / "ledger.sqlite3"
-            remediation = (
-                restore_backup_remediation(path, plugin_data)
-                if ledger_db.is_file()
-                else (
+            recorded_db = Path(recorded["ledger_dir"]) / "ledger.sqlite3" if recorded else None
+            if recorded and recorded_db is not None and recorded_db.is_file():
+                remediation = bind_recorded_remediation(plugin_data, recorded)
+            elif ledger_db.is_file():
+                remediation = restore_backup_remediation(path, plugin_data)
+            elif recorded:
+                remediation = (
+                    f"the ledger at {recorded['ledger_dir']} is missing; restore that directory, "
+                    f"then {bind_recorded_remediation(plugin_data, recorded)}. Do not run init."
+                )
+            else:
+                remediation = (
                     f"python3 bin/context_ledger.py --data {cli_quote(plugin_data)} "
                     "init --scope example-project --actor example-agent"
                 )
-            )
         elif path.exists():
             remediation = f"chmod 600 {cli_quote(path)} && {doctor_command(plugin_data)}"
         else:
@@ -305,6 +349,7 @@ def write_binding(plugin_data: Path, binding: dict[str, Any], *, replace: bool) 
     os.chmod(tmp, 0o600)
     tmp.replace(path)
     _posix_secure_file(path)
+    write_location(plugin_data, binding)
 
 
 def _refuse_symlink(path: Path) -> None:
@@ -3155,6 +3200,22 @@ def init_ledger(
     plugin_data = _refuse_network(plugin_data)
     if binding_path(plugin_data).exists():
         raise LedgerError("INVALID_TRANSITION")
+    recorded = read_location(plugin_data)
+    if recorded and (Path(recorded["ledger_dir"]) / "ledger.sqlite3").is_file():
+        raise LedgerError(
+            "UNAVAILABLE",
+            retryable=False,
+            message=(
+                f"binding.json is missing and the ledger already exists at {recorded['ledger_dir']}. "
+                "Do not run init; bind that ledger."
+            ),
+            details={
+                "reason": "binding_missing",
+                "check": "binding.present",
+                "runtime": {"python": sys.executable, "python_version": ".".join(map(str, sys.version_info[:3]))},
+                "remediation": bind_recorded_remediation(plugin_data, recorded),
+            },
+        )
     if ledger_dir is None:
         ledger_dir = plugin_data / "ledger"
     ledger_dir = _refuse_network(ledger_dir)
