@@ -1,6 +1,6 @@
 ## 0.2.3
 
-- `bcl record` snapshots a repository that has no commits yet. A failed snapshot undoes only that record's finding and check, using a receipt taken under the tracker lock at write time. A concurrent tracker write stays, including a later outcome on the same finding. When live is still exactly that write, the receipt also restores the pre-write tracker bytes captured under the same lock. A snapshot commit that already landed is not rolled back.
+- `bcl record` snapshots a repository that has no commits yet. A failed snapshot undoes only that record's finding and check, using a receipt taken under the tracker lock at write time. A concurrent tracker write stays, including a later outcome on the same finding. When live is still exactly that write, the receipt also restores the pre-write tracker bytes captured under the same lock. If the undo sidecar is missing, the generation stamped on the finding at write time still identifies that record. A snapshot commit that already landed is not rolled back.
 
 ## 0.2.2
 

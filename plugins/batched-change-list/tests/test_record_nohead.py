@@ -490,6 +490,77 @@ class RecordNoHeadTests(unittest.TestCase):
         self.assertEqual(self.live.read_bytes(), self.data.read_bytes())
         self.assertFalse(Path(str(self.live) + ".record-undo").exists())
 
+    def test_successful_record_keeps_marker_when_issue02_lands_during_snapshot_compare(self):
+        previous_env = {key: os.environ.get(key) for key in self.env}
+        os.environ.update(self.env)
+        self.addCleanup(lambda: [
+            os.environ.pop(key, None) if value is None else os.environ.__setitem__(key, value)
+            for key, value in previous_env.items()
+        ])
+        bcl = self.load_bcl()
+        armed = {"drop": False}
+        injected = {"done": False, "code": None, "stderr": ""}
+        worker = {"thread": None}
+        real_drop = bcl.manage_findings._drop_record_generations
+        real_read = Path.read_bytes
+
+        def inject():
+            second = subprocess.run(
+                [sys.executable, str(MANAGE), "batch", str(self.live), "-",
+                 "--render", str(self.page)],
+                input=json.dumps([{"action": "record-outcome", "id": "ISSUE-02",
+                                   "outcome": "blocked", "note": "success window ISSUE-02"}]),
+                env=self.env, capture_output=True, text=True,
+            )
+            injected["code"] = second.returncode
+            injected["stderr"] = second.stderr
+
+        def wrapped_drop(path):
+            stripped = real_drop(path)
+            armed["drop"] = True
+            return stripped
+
+        def delayed_read(path_self):
+            if (armed["drop"] and not injected["done"]
+                    and Path(path_self).resolve() == self.data.resolve()):
+                import threading
+                injected["done"] = True
+                thread = threading.Thread(target=inject)
+                worker["thread"] = thread
+                thread.start()
+                thread.join(timeout=1)
+            return real_read(path_self)
+
+        bcl.manage_findings._drop_record_generations = wrapped_drop
+        Path.read_bytes = delayed_read
+        argv = [str(BCL), "--data", str(self.data), "record", "ISSUE-01",
+                "--outcome", "blocked", "--note", "success window"]
+        previous_argv = sys.argv
+        sys.argv = argv
+        code = 0
+        try:
+            try:
+                bcl.main()
+            except SystemExit as error:
+                code = error.code if isinstance(error.code, int) else 1
+        finally:
+            sys.argv = previous_argv
+            Path.read_bytes = real_read
+            bcl.manage_findings._drop_record_generations = real_drop
+        if worker["thread"] is not None:
+            worker["thread"].join(timeout=30)
+        if not injected["done"]:
+            inject()
+            injected["done"] = True
+        self.assertEqual(code, 0)
+        self.assertTrue(injected["done"])
+        self.assertEqual(injected["code"], 0, injected["stderr"])
+        self.assertEqual(self.finding(self.live, "ISSUE-01")["status"], "blocked")
+        self.assertEqual(self.finding(self.live, "ISSUE-02")["status"], "blocked")
+        self.assertEqual(self.finding(self.live, "ISSUE-02")["verification"], "success window ISSUE-02")
+        if self.live.read_bytes() != self.data.read_bytes():
+            self.assertTrue(self.live.with_suffix(".unsnapshotted").exists())
+
     def test_changelog_keeps_prior_history(self):
         text = (PLUGIN / "CHANGELOG.md").read_text()
         self.assertTrue(text.startswith("## 0.2.3\n"))

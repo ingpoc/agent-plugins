@@ -866,6 +866,38 @@ def _sync_record_snapshot(record, live, report, document):
         html.write_text(rendered)
 
 
+def _finish_record_snapshot(record, live, identifier):
+    """Strip the in-flight record generation while snapshot and tracker locks are held.
+
+    The unsnapshotted marker is removed only when live still matches the snapshot
+    this record wrote. A concurrent tracker write keeps the marker.
+    """
+    live = Path(live)
+    home = Path(record["home"]) if record.get("home") else None
+    snapshot_path = home / record["snapshot"] if home and home.exists() else None
+
+    def finish():
+        manage_findings._drop_record_undo_token(live, identifier)
+        manage_findings._drop_record_generations(live)
+        current = live.read_bytes()
+        marker = live.with_suffix(".unsnapshotted")
+        if snapshot_path is not None and snapshot_path.is_file():
+            if current == snapshot_path.read_bytes():
+                marker.unlink(missing_ok=True)
+            else:
+                marker.write_text(hashlib.sha256(current).hexdigest() + "\n")
+            return
+        marker.unlink(missing_ok=True)
+
+    if snapshot_path is not None:
+        with tracker_lock.exclusive_lock(live_state.snapshot_lock_path(home)):
+            with tracker_lock.exclusive_lock(tracker_lock.tracker_lock_path(live)):
+                finish()
+        return
+    with tracker_lock.exclusive_lock(tracker_lock.tracker_lock_path(live)):
+        finish()
+
+
 def _rollback_record(record, live, report, undo, start_head):
     """Undo this record's finding. Concurrent tracker writes stay. Never undo a landed snapshot."""
     live = Path(live)
@@ -2438,19 +2470,7 @@ def _main():
             _rollback_record(record, live, report, undo, start_head)
             print(f"bcl: record snapshot failed; {error}", file=sys.stderr)
             raise SystemExit(1)
-        with tracker_lock.exclusive_lock(tracker_lock.tracker_lock_path(live)):
-            manage_findings._drop_record_undo_token(live, identifier)
-            stripped = manage_findings._drop_record_generations(live)
-        snapshot_path = home / record["snapshot"] if home and home.exists() else None
-        if snapshot_path is not None and snapshot_path.is_file() and stripped != snapshot_path.read_bytes():
-            snapshot_path.write_bytes(stripped)
-            report_path, render_base = live_state.report_paths(record, live)
-            rendered = lane_render.render(json.loads(stripped), render_base)
-            Path(report_path).write_text(rendered)
-            html_path = home / record["html"]
-            if Path(report_path).resolve() != html_path.resolve():
-                html_path.write_text(rendered)
-        live.with_suffix(".unsnapshotted").unlink(missing_ok=True)
+        _finish_record_snapshot(record, live, identifier)
         saved = next(row for row in json.loads(live.read_text())["findings"] if row.get("id") == identifier)
         print(json.dumps({"id": saved["id"], "status": saved["status"], "verification": saved.get("verification")},
                          ensure_ascii=False))
