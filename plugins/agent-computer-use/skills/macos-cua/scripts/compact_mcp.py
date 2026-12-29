@@ -213,6 +213,20 @@ def tool_schemas() -> list[dict[str, Any]]:
         "text": {"type": "string", "minLength": 1},
         "not_text": {"type": "string", "minLength": 1},
         "path": {"type": "string", "minLength": 1},
+        "visual_change": {
+            "type": "boolean",
+            "enum": [True],
+            "description": "Opt-in: verify by before/after image diff of the target window. Fails no_visual_change when unchanged.",
+        },
+        "region": {
+            **_schema({
+                "x": {"type": "number", "minimum": 0},
+                "y": {"type": "number", "minimum": 0},
+                "w": {"type": "number", "exclusiveMinimum": 0},
+                "h": {"type": "number", "exclusiveMinimum": 0},
+            }, ["x", "y", "w", "h"]),
+            "description": "With visual_change: sub-rectangle of the window, in window points.",
+        },
         "value": {
             "type": "object",
             "additionalProperties": False,
@@ -235,7 +249,7 @@ def tool_schemas() -> list[dict[str, Any]]:
                 "items": {"oneOf": [{"type": "string", "minLength": 1}, predicate]},
             },
         ],
-        "description": "Required postcondition: settled AX text change and/or exact native path result.",
+        "description": "Required postcondition: settled AX text change and/or exact native path result. visual_change:true checks before/after pixels instead (for canvas/image changes AX cannot see).",
     }
     result_schema = _schema({
         "ok": {"type": "boolean"},

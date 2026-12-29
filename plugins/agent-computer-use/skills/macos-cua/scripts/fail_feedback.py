@@ -17,6 +17,8 @@ VERIFICATION_REQUIRED = "verification_required"
 SCREEN_LOCKED = "screen_locked"
 AMBIGUOUS_TARGET = "ambiguous_target"
 WEAK_MATCH = "weak_match"
+NO_VISUAL_CHANGE = "no_visual_change"
+VISUAL_CAPTURE_UNAVAILABLE = "visual_capture_unavailable"
 
 _REASON_HINTS = {
     TARGET_MISSING: "No matching control; fresh state by label, then retry or use coordinates.",
@@ -27,6 +29,8 @@ _REASON_HINTS = {
     VERIFICATION_REQUIRED: "Mutating act needs expect (or allow_unverified for dispatch-only).",
     AMBIGUOUS_TARGET: "Label matches several controls; nothing clicked. Retry with element_index of the intended control (see error).",
     WEAK_MATCH: "Label matches only loosely (alias/substring/value); nothing clicked. Retry with the candidate's exact label or element_index (see error).",
+    NO_VISUAL_CHANGE: "Dispatched but the target region looks unchanged in before/after captures; do not claim done. Check the region, or use an AX expect.",
+    VISUAL_CAPTURE_UNAVAILABLE: "Dispatched but before/after capture failed, so visual_change could not be checked; do not claim done.",
     SCREEN_LOCKED: "Mac is locked; ask the user to unlock, then retry. Do not call state or replay steps until it is unlocked.",
 }
 _CREDENTIAL_TARGET = re.compile(r"(?i)(password|secret|credential|api[_ -]?key|authorization|auth token|securetextfield)")
@@ -70,6 +74,8 @@ def classify_failure(
     error_type: str | None = None,
 ) -> str:
     """Return one taxonomy reason for a non-ok act."""
+    if error_type in (NO_VISUAL_CHANGE, VISUAL_CAPTURE_UNAVAILABLE):
+        return error_type
     if error_type == VERIFICATION_REQUIRED or (
         error and "verification_required" in str(error)
     ):

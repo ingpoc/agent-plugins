@@ -20,6 +20,8 @@ from compact_verification import (
     expectation_is_supported,
 )
 from fail_feedback import apply_failure_feedback, VERIFICATION_REQUIRED
+import visual_diff
+from visual_diff import VisualCheck, apply_visual_result, visual_request, without_visual
 from compact_form_fills import (
     compile_error_payload,
     compile_native_step,
@@ -237,6 +239,15 @@ class CUABackend:
         effectful = has_ui_effect(arguments)
         expect = arguments.get("expect")
         allow_unverified = arguments.get("allow_unverified") is True
+        visual = visual_request(expect) if effectful else None
+        if visual is not None:
+            bad_region = visual_diff.region_error(visual)
+            if bad_region:
+                return {"ok": False, "verified": False, "dispatched": False,
+                        "error": bad_region, "error_type": "invalid_expect"}
+        # AX predicates only; visual_change is checked on captures after dispatch.
+        ax_expect = without_visual(expect) if visual is not None else expect
+        ax_supported = expectation_is_supported(ax_expect)
         if effectful and not expectation_is_supported(expect) and not allow_unverified:
             early = {
                 "ok": False,
@@ -249,7 +260,10 @@ class CUABackend:
                 early, arguments=arguments, before_text="", after_text=""
             )
 
+        check = None
+
         def _run(client):
+            nonlocal check
             steps = arguments.get("steps")
             if not isinstance(steps, list) or not steps:
                 steps = [arguments]
@@ -298,6 +312,16 @@ class CUABackend:
                     after_new = True
                 elif step.get("wait") is None:
                     after_new = False
+
+            if visual is not None:
+                pin = {"window_id": plan_window} if plan_window is not None else {}
+
+                def shot():
+                    return self._get_app_state(
+                        client, app, disableDiff=True, includeScreenshot=True, **pin
+                    )
+                check = VisualCheck(visual, keep_files=arguments.get("screenshot") is True)
+                check.take_before(shot)
 
             if native_steps and use_execute_plan:
                 # Pin keyboard plans to the observed window so press_key /
@@ -396,6 +420,8 @@ class CUABackend:
                 )
 
             if takeover is not None:
+                if check is not None:
+                    check.cleanup()
                 stopped = int(takeover.get("completed_steps") or 0)
                 return {
                     "ok": False,
@@ -425,12 +451,12 @@ class CUABackend:
             )
             if partial:
                 dispatched = True
-            if dispatched and effectful and expectation_is_supported(expect):
+            if dispatched and not partial and effectful and ax_supported:
                 # AX trees can lag shell and TextEdit updates by a few hundred milliseconds.
                 deadline = time.monotonic() + 2.0
                 while True:
                     text = str(after.get("text") or "") if isinstance(after, dict) else ""
-                    if expectation_is_new(expect, before_text, text, results, after if isinstance(after, dict) else {}):
+                    if expectation_is_new(ax_expect, before_text, text, results, after if isinstance(after, dict) else {}):
                         break
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
@@ -446,13 +472,19 @@ class CUABackend:
                             after = {"running": False}
                         break
             text = str(after.get("text") or "") if isinstance(after, dict) else ""
-            if effectful and expectation_is_supported(expect):
+            if partial:
+                verified = False
+            elif effectful and visual is None and expectation_is_supported(expect):
                 verified = expectation_is_new(expect, before_text, text, results)
                 if isinstance(expect, (list, dict)):
                     verified = expectation_is_new(expect, before_text, text, results, after if isinstance(after, dict) else {})
+            elif effectful and visual is not None and ax_supported:
+                verified = expectation_is_new(ax_expect, before_text, text, results, after if isinstance(after, dict) else {})
+            elif effectful and visual is not None:
+                verified = dispatched  # visual_change decides below
             else:
                 verified = bool(dispatched and not effectful and text)
-            ok = bool(dispatched and verified)
+            ok = bool(dispatched and verified and not partial)
             last = results[-1] if results else {}
             payload = {
                 "ok": ok,
@@ -475,12 +507,18 @@ class CUABackend:
                 payload["partial"] = True
                 payload["error"] = last.get("error")
                 payload["error_type"] = last.get("error_type")
-                payload["failed_step"] = len(results)
+                payload["failed_step"] = resume_from + len(results)
             if isinstance(after, dict) and after.get("running") is False:
                 payload["app_running"] = False
                 payload.update(error_type="app_not_running", error="App is not running",
                                hint="Tell the user the app is not running or not installed; do not retry by bundle ID.",
                                retryable=False)
+            if check is not None:
+                if dispatched and not partial and payload.get("app_running") is not False:
+                    payload = apply_visual_result(payload, check.compare_after(shot), ax_ok=bool(verified))
+                    ok = bool(payload.get("ok"))
+                else:
+                    check.cleanup()
             def fetch():
                 from cua_client import RPCError
                 try:
@@ -521,11 +559,19 @@ class CUABackend:
                 policy["fetch"] = None
             if not ok and last.get("error_code") == "scroll_no_effect":
                 payload["error_code"] = "scroll_no_effect"
-            return apply_screenshot_policy(payload, **policy)
+            payload = apply_screenshot_policy(payload, **policy)
+            if check is not None:
+                attached = {visual_diff._shot_path({"screenshot": payload.get(k)})
+                            for k in ("screenshot", "screenshot_before", "screenshot_after")}
+                check.owned = [path for path in check.owned if path not in attached]
+                check.cleanup()
+            return payload
 
         try:
             return self._rpc(_run, retry=False)
         except Exception as exc:
+            if check is not None:
+                check.cleanup()  # before capture must not outlive a failed act
             err = str(exc)
             if getattr(exc, "code", None) == -32001:
                 return {"ok": False, "app": app, "running": False, "error": "App is not running",
