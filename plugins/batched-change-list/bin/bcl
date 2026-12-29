@@ -816,41 +816,20 @@ def _undo_record_finding(document, undo):
         if isinstance(row, dict) and row.get("id") == identifier:
             token = undo.get("token")
             current_token = undo.get("current_token")
-            if token and current_token and current_token != token:
+            if token and current_token != token:
                 return False
-            if token and current_token == token:
-                if (row.get("status") != applied.get("status")
-                        or row.get("verification") != applied.get("verification")):
-                    return False
-                restored = copy.deepcopy(row)
-                for key in _RECORD_OWNED_FIELDS:
-                    if key in prior:
-                        restored[key] = copy.deepcopy(prior[key])
-                    else:
-                        restored.pop(key, None)
-            elif token and not current_token:
-                restored = copy.deepcopy(row)
-                changed = False
-                for key in _RECORD_OWNED_FIELDS:
-                    if row.get(key) != applied.get(key):
-                        continue
-                    changed = True
-                    if key in prior:
-                        restored[key] = copy.deepcopy(prior[key])
-                    else:
-                        restored.pop(key, None)
-                if not changed:
-                    return False
-            else:
-                if (row.get("status") != applied.get("status")
-                        or row.get("verification") != applied.get("verification")):
-                    return False
-                restored = copy.deepcopy(row)
-                for key in _RECORD_OWNED_FIELDS:
-                    if key in prior:
-                        restored[key] = copy.deepcopy(prior[key])
-                    else:
-                        restored.pop(key, None)
+            restored = copy.deepcopy(row)
+            changed = False
+            for key in _RECORD_OWNED_FIELDS:
+                if row.get(key) != applied.get(key):
+                    continue
+                changed = True
+                if key in prior:
+                    restored[key] = copy.deepcopy(prior[key])
+                else:
+                    restored.pop(key, None)
+            if not changed:
+                return False
             findings[index] = restored
             prior_check = undo.get("prior_check")
             applied_check = undo.get("applied_check")
@@ -2457,7 +2436,8 @@ def _main():
             _rollback_record(record, live, report, undo, start_head)
             print(f"bcl: record snapshot failed; {error}", file=sys.stderr)
             raise SystemExit(1)
-        manage_findings._drop_record_undo_token(live, identifier)
+        with tracker_lock.exclusive_lock(tracker_lock.tracker_lock_path(live)):
+            manage_findings._drop_record_undo_token(live, identifier)
         saved = next(row for row in json.loads(live.read_text())["findings"] if row.get("id") == identifier)
         print(json.dumps({"id": saved["id"], "status": saved["status"], "verification": saved.get("verification")},
                          ensure_ascii=False))

@@ -379,6 +379,82 @@ class RecordNoHeadTests(unittest.TestCase):
         self.assertEqual(row.get("verification"), "concurrent verification edit")
         self.assertEqual(self.live.read_bytes(), self.data.read_bytes())
 
+    def test_failed_record_undoes_status_after_cli_verification_update(self):
+        patch = self.root / "verification-patch.json"
+        patch.write_text(json.dumps({"verification": "cli hook verification"}))
+        self.install_hook(
+            "pre-commit",
+            "#!/bin/sh\n"
+            f"{sys.executable} {MANAGE} update {self.live} ISSUE-01 {patch}\n"
+            "exit 1\n",
+        )
+        failed = self.bcl("record", "ISSUE-01", "--outcome", "blocked", "--note", "ISSUE-01")
+        self.assertNotEqual(failed.returncode, 0, failed.stdout)
+        row = self.finding(self.live, "ISSUE-01")
+        self.assertEqual(row["status"], "untested")
+        self.assertEqual(row.get("verification"), "cli hook verification")
+        self.assertEqual(self.live.read_bytes(), self.data.read_bytes())
+
+    def test_failed_record_keeps_cli_needs_edit(self):
+        before = self.finding(self.live, "ISSUE-01").get("needs")
+        patch = self.root / "needs-patch.json"
+        patch.write_text(json.dumps({"needs": "cli hook needs"}))
+        self.install_hook(
+            "pre-commit",
+            "#!/bin/sh\n"
+            f"{sys.executable} {MANAGE} update {self.live} ISSUE-01 {patch}\n"
+            "exit 1\n",
+        )
+        failed = self.bcl("record", "ISSUE-01", "--outcome", "blocked", "--note", "ISSUE-01")
+        self.assertNotEqual(failed.returncode, 0, failed.stdout)
+        row = self.finding(self.live, "ISSUE-01")
+        self.assertEqual(row["status"], "untested")
+        self.assertEqual(row.get("needs"), "cli hook needs")
+        self.assertNotEqual(row.get("needs"), before)
+        self.assertEqual(self.live.read_bytes(), self.data.read_bytes())
+
+    def test_failed_record_keeps_later_identical_outcome_when_sidecar_is_missing(self):
+        previous_env = {key: os.environ.get(key) for key in self.env}
+        os.environ.update(self.env)
+        self.addCleanup(lambda: [
+            os.environ.pop(key, None) if value is None else os.environ.__setitem__(key, value)
+            for key, value in previous_env.items()
+        ])
+        bcl = self.load_bcl()
+        real_rollback = bcl._rollback_record
+
+        def wrapped(*args, **kwargs):
+            second = subprocess.run(
+                [sys.executable, str(MANAGE), "batch", str(self.live), "-",
+                 "--render", str(self.page)],
+                input=json.dumps([{"action": "record-outcome", "id": "ISSUE-01",
+                                   "outcome": "blocked", "note": "first outcome"}]),
+                env=self.env, capture_output=True, text=True,
+            )
+            self.assertEqual(second.returncode, 0, second.stderr)
+            Path(str(self.live) + ".record-undo").unlink()
+            return real_rollback(*args, **kwargs)
+
+        self.install_hook("pre-commit", "#!/bin/sh\necho rejecting pre-commit >&2\nexit 1\n")
+        bcl._rollback_record = wrapped
+        argv = [str(BCL), "--data", str(self.data), "record", "ISSUE-01",
+                "--outcome", "blocked", "--note", "first outcome"]
+        previous_argv = sys.argv
+        sys.argv = argv
+        try:
+            try:
+                code = bcl.main()
+            except SystemExit as error:
+                code = error.code if isinstance(error.code, int) else 1
+        finally:
+            sys.argv = previous_argv
+            bcl._rollback_record = real_rollback
+        self.assertNotEqual(code, 0)
+        row = self.finding(self.live, "ISSUE-01")
+        self.assertEqual(row["status"], "blocked")
+        self.assertEqual(row.get("verification"), "first outcome")
+        self.assertEqual(self.live.read_bytes(), self.data.read_bytes())
+
     def test_changelog_keeps_prior_history(self):
         text = (PLUGIN / "CHANGELOG.md").read_text()
         self.assertTrue(text.startswith("## 0.2.3\n"))

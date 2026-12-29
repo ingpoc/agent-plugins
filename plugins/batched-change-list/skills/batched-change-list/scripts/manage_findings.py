@@ -4444,7 +4444,6 @@ def run(args, parser):
                     validate_detail_limits(updated)
                     trim_verification_evidence(updated)
                     findings[index] = updated
-                    _drop_record_undo_token(path, updated.get("id"))
                 elif action == "delete":
                     run = store["document"].get("tracking", {}).get("verification_run", {})
                     if run.get("status") == "active":
