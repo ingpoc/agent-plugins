@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.52
+
+- Owner `init` and `doctor` failures name the failing check, runtime path and version, and the command that repairs them. Unwritable or non-directory `--data` returns that structured `UNAVAILABLE` instead of a traceback. `find` hits include the matched `scope` and `scope_why`.
+
 ## 0.1.51
 
 - Preserve negation prefixes in retrieval stems, including hyphenated un-/non- forms, so opposite decisions do not match as variants. Repo-derived rank-1 and paired negation tests prevent regression.

@@ -35,7 +35,7 @@ def _opt(args: list[str], name: str) -> str | None:
 def _req(args: list[str], name: str) -> str:
     value = _opt(args, name)
     if value is None:
-        raise LedgerError("INVALID_ARGUMENT")
+        raise LedgerError("INVALID_ARGUMENT", message=f"missing {name}")
     return value
 
 
@@ -148,17 +148,18 @@ def main() -> int:
             "usage: python -m context_ledger --data DIR "
             "init|bind|serve|serve-http|doctor|export|import|attest|purge|rebuild|migrate|maintain|"
             "resume-maintenance|scope-add|ensure-global-triggers ...\n"
+            "init requires --scope SCOPE --actor ACTOR. doctor reports ledger health.\n"
         )
         return 0
     data = None
     rest = argv
     if rest[0] == "--data":
         if len(rest) < 3:
-            return _print(fail_dict(Err("INVALID_ARGUMENT")))
+            return _print(fail_dict(Err("INVALID_ARGUMENT", message="--data requires a directory")))
         data = Path(rest[1])
         rest = rest[2:]
     if data is None or not rest:
-        return _print(fail_dict(Err("INVALID_ARGUMENT")))
+        return _print(fail_dict(Err("INVALID_ARGUMENT", message="--data DIR and a command are required")))
     return dispatch(data, rest[0], rest[1:])
 
 

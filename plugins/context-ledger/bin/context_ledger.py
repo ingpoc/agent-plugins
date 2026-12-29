@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import sqlite3
@@ -21,9 +22,73 @@ READY_NAME = ".ready"
 DEFAULT_PLUGIN_DATA = Path.home() / ".context-ledger"
 
 
-def _err(code: str, retryable: bool = False) -> int:
-    sys.stderr.write(f'{{"ok":false,"error":{{"code":"{code}","retryable":{str(retryable).lower()}}}}}\n')
+def _err(code: str, retryable: bool = False, message: str | None = None) -> int:
+    error: dict = {"code": code, "retryable": retryable}
+    if message:
+        error["message"] = message
+    sys.stderr.write(json.dumps({"ok": False, "error": error}, separators=(",", ":")) + "\n")
     return 2
+
+
+def _python_info() -> dict:
+    return {"path": sys.executable, "version": ".".join(str(part) for part in sys.version_info[:3])}
+
+
+def _runtime_info(data: Path | None) -> dict:
+    info: dict = {"path": None, "ready": False, "python": None, "python_version": None}
+    if data is None or not LOCK_PATH.is_file():
+        return info
+    runtime = _runtime_dir(data, _lock_sha())
+    py = _runtime_python(runtime)
+    info["path"] = str(runtime)
+    info["ready"] = _ready_path(runtime).is_file()
+    if py.is_file():
+        info["python"] = str(py)
+        try:
+            proc = subprocess.run(
+                [str(py), "-c", "import sys; print('%d.%d.%d' % sys.version_info[:3])"],
+                capture_output=True, text=True, timeout=5,
+            )
+            if proc.returncode == 0:
+                info["python_version"] = proc.stdout.strip() or None
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return info
+
+
+def _unavailable(reason: str, check: str, remediation: str, data: Path | None = None) -> int:
+    sys.stderr.write(json.dumps({
+        "ok": False,
+        "error": {
+            "code": "UNAVAILABLE",
+            "retryable": False,
+            "reason": reason,
+            "check": check,
+            "runtime": _runtime_info(data),
+            "python": _python_info(),
+            "remediation": remediation,
+        },
+    }, separators=(",", ":")) + "\n")
+    return 2
+
+
+def _runtime_unavailable(data: Path) -> int:
+    if not LOCK_PATH.is_file():
+        return _unavailable("lock_missing", "runtime.lock", "reinstall the context-ledger plugin package", data)
+    sha = _lock_sha()
+    runtime = _runtime_dir(data, sha)
+    ready = _ready_path(runtime)
+    py = _runtime_python(runtime)
+    setup = f"python3 bin/context_ledger.py --data {data} setup"
+    if not ready.is_file() or not py.is_file():
+        return _unavailable("runtime_not_ready", "runtime.ready", setup, data)
+    try:
+        got = ready.read_text(encoding="utf-8").strip()
+    except OSError:
+        return _unavailable("runtime_unreadable", "runtime.ready", f"{setup} --repair", data)
+    if got != sha:
+        return _unavailable("runtime_lock_mismatch", "runtime.lock_sha", setup, data)
+    return _unavailable("runtime_not_ready", "runtime.ready", setup, data)
 
 
 def _lock_sha() -> str:
@@ -70,11 +135,11 @@ def _parse(argv: list[str]) -> tuple[Path | None, str, list[str]]:
     data: Path | None = None
     if rest and rest[0] == "--data":
         if len(rest) < 2:
-            raise SystemExit(_err("INVALID_ARGUMENT"))
+            raise SystemExit(_err("INVALID_ARGUMENT", message="--data requires an absolute directory"))
         data = Path(rest[1])
         rest = rest[2:]
     if not rest:
-        raise SystemExit(_err("INVALID_ARGUMENT"))
+        raise SystemExit(_err("INVALID_ARGUMENT", message="a command is required; try --help"))
     return data, rest[0], rest[1:]
 
 
@@ -97,8 +162,19 @@ def _data_path(data: Path | None) -> Path:
 
 
 def _resolve_data(data: Path | None) -> Path:
-    resolved = _data_path(data)
-    resolved.mkdir(parents=True, exist_ok=True)
+    resolved = _require_absolute(_data_path(data))
+    if resolved.exists() and not resolved.is_dir():
+        raise SystemExit(_unavailable(
+            "data_not_directory", "data.directory",
+            f"--data must be a directory; {resolved} is not", resolved.parent,
+        ))
+    try:
+        resolved.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        raise SystemExit(_unavailable(
+            "data_unwritable", "data.writable",
+            f"make {resolved} a writable owner-only directory, then rerun", resolved,
+        ))
     try:
         os.chmod(resolved, 0o700)
     except OSError:
@@ -109,7 +185,7 @@ def _resolve_data(data: Path | None) -> Path:
 def _require_absolute(path: Path) -> Path:
     path = _expand_plugin_tokens(path)
     if not path.is_absolute():
-        raise SystemExit(_err("INVALID_ARGUMENT"))
+        raise SystemExit(_err("INVALID_ARGUMENT", message="--data must be an absolute directory"))
     return path
 
 
@@ -118,6 +194,8 @@ def _help() -> int:
         "usage: context_ledger.py [--data ABSOLUTE_DIR] "
         "setup|init|bind|serve|serve-http|doctor|export|import|attest|purge|rebuild|migrate|maintain|"
         "resume-maintenance|scope-add|ensure-global-triggers ...\n"
+        "setup installs the locked runtime. init --scope SCOPE --actor ACTOR creates the ledger. "
+        "doctor reports why init or serve cannot open it.\n"
         f"default --data: {DEFAULT_PLUGIN_DATA}\n"
     )
     return 0
@@ -394,10 +472,10 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit as exc:
         return int(exc.code or 2)
     if command == "setup":
-        path = _require_absolute(_resolve_data(data))
+        path = _resolve_data(data)
         return _cmd_setup(path, args)
     if command == "ensure-global-triggers":
-        _require_absolute(_resolve_data(data))
+        _resolve_data(data)
         return _cmd_ensure_global_triggers(args)
     if command == "serve":
         unbound = _require_absolute(_data_path(data))
@@ -408,7 +486,7 @@ def main(argv: list[str] | None = None) -> int:
                 os.environ.copy(),
             )
             return 2
-    path = _require_absolute(_resolve_data(data))
+    path = _resolve_data(data)
     if command == "doctor" and os.environ.get("CONTEXT_LEDGER_BOOTSTRAPPED") != "1":
         blocked = _cursor_dest_block()
         if blocked is not None:
@@ -419,7 +497,7 @@ def main(argv: list[str] | None = None) -> int:
         return dispatch(path, command, args)
     py = _runtime_ready(path)
     if py is None:
-        return _err("UNAVAILABLE")
+        return _runtime_unavailable(path)
     return _reexec(py, path, command, args)
 
 

@@ -176,6 +176,20 @@ def plugin_root_from_here() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def _find_scope_match(body: dict[str, Any], caller_scope: dict[str, Any] | None) -> tuple[str, str]:
+    stored = body.get("scope") or "fleet"
+    matched = retrieval_scope(body, caller_scope)
+    if stored == "fleet" and matched != "fleet":
+        return matched, f"fleet record names {matched}"
+    if caller_scope is None:
+        return matched, "no caller_scope; fleet only"
+    if matched == "fleet":
+        return matched, "stored fleet; visible to this caller"
+    if matched.startswith("project:"):
+        return matched, f"caller_scope.project includes {matched}"
+    return matched, f"caller_scope.tools includes {matched}"
+
+
 def binding_path(plugin_data: Path) -> Path:
     return plugin_data / "binding.json"
 
@@ -186,7 +200,22 @@ def load_binding(plugin_data: Path) -> dict[str, Any]:
     try:
         raw = path.read_text(encoding="utf-8")
     except OSError as exc:
-        raise LedgerError("UNAVAILABLE") from exc
+        missing = isinstance(exc, FileNotFoundError)
+        raise LedgerError(
+            "UNAVAILABLE",
+            retryable=False,
+            message="binding.json is missing" if missing else "binding.json is unreadable",
+            details={
+                "reason": "binding_missing" if missing else "binding_unreadable",
+                "check": "binding.present",
+                "runtime": {"python": sys.executable, "python_version": ".".join(map(str, sys.version_info[:3]))},
+                "remediation": (
+                    "python3 bin/context_ledger.py --data DATA init --scope SCOPE --actor ACTOR"
+                    if missing
+                    else "restore owner-only binding.json, then rerun doctor"
+                ),
+            },
+        ) from exc
     obj = parse_json(raw)
     data = require_keys(
         obj,
@@ -1198,6 +1227,9 @@ class Store:
             matches = []
             for rec in window:
                 hit = self._compact(rec, repeats)
+                scope, why = _find_scope_match(rec["body"], parsed.get("caller_scope"))
+                hit["scope"] = scope
+                hit["scope_why"] = why
                 usefulness = self._usefulness(conn, rec)
                 if usefulness is not None:
                     hit["usefulness"] = usefulness
