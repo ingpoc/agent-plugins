@@ -15,6 +15,8 @@ ACTION_FAILED = "action_failed"
 EXPECT_UNVERIFIED = "expect_unverified"
 VERIFICATION_REQUIRED = "verification_required"
 SCREEN_LOCKED = "screen_locked"
+AMBIGUOUS_TARGET = "ambiguous_target"
+WEAK_MATCH = "weak_match"
 
 _REASON_HINTS = {
     TARGET_MISSING: "No matching control; fresh state by label, then retry or use coordinates.",
@@ -23,6 +25,8 @@ _REASON_HINTS = {
     ACTION_FAILED: "Native step failed; change approach (AX → coord) or raise the app.",
     EXPECT_UNVERIFIED: "Dispatch ran but expect was not new in the settled observation; read the settled state below (no cua_state needed); do not claim done unless it shows the result.",
     VERIFICATION_REQUIRED: "Mutating act needs expect (or allow_unverified for dispatch-only).",
+    AMBIGUOUS_TARGET: "Label matches several controls; nothing clicked. Retry with element_index of the intended control (see error).",
+    WEAK_MATCH: "Label matches only loosely (alias/substring/value); nothing clicked. Retry with the candidate's exact label or element_index (see error).",
     SCREEN_LOCKED: "Mac is locked; ask the user to unlock, then retry. Do not call state or replay steps until it is unlocked.",
 }
 _CREDENTIAL_TARGET = re.compile(r"(?i)(password|secret|credential|api[_ -]?key|authorization|auth token|securetextfield)")
@@ -70,6 +74,14 @@ def classify_failure(
         error and "verification_required" in str(error)
     ):
         return VERIFICATION_REQUIRED
+
+    if error_type in (AMBIGUOUS_TARGET, WEAK_MATCH) or any(
+        token in str(error or "") for token in (AMBIGUOUS_TARGET, WEAK_MATCH)
+    ):
+        # Refused before dispatch by the click label gate; keep its typed reason.
+        return error_type if error_type in (AMBIGUOUS_TARGET, WEAK_MATCH) else (
+            AMBIGUOUS_TARGET if AMBIGUOUS_TARGET in str(error) else WEAK_MATCH
+        )
 
     blob = _err_blob(results, error)
     after = (after_text or "").strip()

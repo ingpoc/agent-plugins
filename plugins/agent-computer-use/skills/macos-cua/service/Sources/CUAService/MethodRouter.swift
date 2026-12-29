@@ -738,6 +738,12 @@ final class MethodRouter: @unchecked Sendable {
     }
 
     // MARK: - click
+    static func describeClickCandidates(_ candidates: [AXElement]) -> String {
+        candidates.prefix(5).map { el in
+            "[\(el.index)] \(el.role) \"\((el.label ?? el.value ?? "").prefix(40))\""
+        }.joined(separator: "; ")
+    }
+
     /// Resolve a click target fail-closed: when a non-empty label is supplied,
     /// it MUST match an element in snapshot — never fall back to a blind x/y
     /// coordinate click (cgevent-click-pid) or an unverified element_index.
@@ -757,8 +763,31 @@ final class MethodRouter: @unchecked Sendable {
                    walker.elementMatchesLabel(matched, label: rawLabel) {
                     return (matched, CGPoint(x: matched.frame.midX, y: matched.frame.midY))
                 }
-            } else if let matched = walker.findElementByLabel(snapshot, label: rawLabel) {
-                return (matched, CGPoint(x: matched.frame.midX, y: matched.frame.midY))
+            } else {
+                switch walker.resolveClickLabel(snapshot, label: rawLabel) {
+                case .match(let matched):
+                    return (matched, CGPoint(x: matched.frame.midX, y: matched.frame.midY))
+                case .ambiguous(let candidates):
+                    throw RPCMethodError(
+                        code: -32602,
+                        message: "ambiguous_target: label \(rawLabel) matches \(candidates.count) controls: "
+                            + Self.describeClickCandidates(candidates)
+                            + ". Nothing clicked; retry with element_index of the intended control.",
+                        errorType: "ambiguous_target",
+                        hint: "Retry with element_index of the intended control."
+                    )
+                case .weak(let candidate, let kind):
+                    throw RPCMethodError(
+                        code: -32602,
+                        message: "weak_match: label \(rawLabel) matches only by \(kind): "
+                            + Self.describeClickCandidates([candidate])
+                            + ". Nothing clicked; retry with that exact label or its element_index.",
+                        errorType: "weak_match",
+                        hint: "Retry with the candidate's exact label or element_index."
+                    )
+                case .missing:
+                    break
+                }
             }
             throw RPCMethodError(
                 code: -32602,

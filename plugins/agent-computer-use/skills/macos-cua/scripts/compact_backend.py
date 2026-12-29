@@ -482,7 +482,7 @@ class CUABackend:
                 "results": [{"ok": False, "error": err}],
                 "expect": arguments.get("expect"),
                 "error": err,
-                "error_type": None,
+                "error_type": getattr(exc, "error_type", None),
             }
             return apply_failure_feedback(
                 payload, arguments=arguments, before_text="", after_text=after

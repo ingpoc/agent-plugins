@@ -1426,6 +1426,62 @@ class CompactMcpDispatchTests(unittest.TestCase):
         self.assertNotIn("y", sent_params)
 
 
+
+    def _act_with_click_refusal(self, message, error_type):
+        """MCP act whose native execute_plan click raises the service refusal."""
+        from cua_client import RPCError
+
+        calls = []
+
+        class Backend(compact_mcp.CUABackend):
+            def __init__(self):
+                pass
+
+            def _rpc(self, fn, *, retry=True):
+                class Client:
+                    def get_app_state(self, app, **kwargs):
+                        return {"text": '[0] AXWindow "Doc"\n[1] AXButton "Save"\n[2] AXButton "Save"'}
+
+                    def execute_plan(self, app, steps, **kwargs):
+                        calls.append(steps)
+                        raise RPCError(-32602, message, error_type=error_type)
+
+                    def click(self, app, **kwargs):
+                        calls.append(kwargs)
+                        raise RPCError(-32602, message, error_type=error_type)
+
+                return fn(Client())
+
+        out = Backend().act(
+            "App", {"steps": [{"label": "Save"}], "expect": {"text": "Saved"}}
+        )
+        return out, calls
+
+    def test_act_click_ambiguous_label_reports_ambiguous_target(self):
+        out, calls = self._act_with_click_refusal(
+            'ambiguous_target: label Save matches 2 controls: [1] AXButton "Save"; '
+            '[2] AXButton "Save". Nothing clicked; retry with element_index of the intended control.',
+            "ambiguous_target",
+        )
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(out.get("ok"))
+        self.assertFalse(out.get("dispatched"))
+        self.assertEqual(out.get("error_type"), "ambiguous_target")
+        self.assertIn("[2] AXButton", out.get("text", ""))
+        self.assertIn("element_index", out.get("text", ""))
+
+    def test_act_click_weak_label_reports_weak_match(self):
+        out, calls = self._act_with_click_refusal(
+            'weak_match: label Clear matches only by alias: [0] AXButton "All Clear". '
+            "Nothing clicked; retry with that exact label or its element_index.",
+            "weak_match",
+        )
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(out.get("ok"))
+        self.assertFalse(out.get("dispatched"))
+        self.assertEqual(out.get("error_type"), "weak_match")
+        self.assertIn("All Clear", out.get("text", ""))
+
 class CompactMcpSpecTests(unittest.TestCase):
     def test_legacy_initialize_tools_list_shape(self):
         listed = compact_mcp.handle_rpc(

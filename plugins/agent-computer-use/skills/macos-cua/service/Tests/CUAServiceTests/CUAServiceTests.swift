@@ -394,6 +394,105 @@ final class ClickTargetResolutionTests: XCTestCase {
         XCTAssertEqual(walker.findElementByLabel(snap, label: "Status Ready")?.index, 1)
     }
 
+    private func node(_ index: Int, role: String = "AXButton", label: String?, value: String? = nil, parent: Int? = nil) -> AXElement {
+        AXElement(
+            index: index, role: role, label: label, value: value,
+            frame: CGRect(x: CGFloat(index) * 50, y: 20, width: 40, height: 20),
+            actions: ["AXPress"], children: [], parentIndex: parent, depth: parent == nil ? 1 : 2
+        )
+    }
+
+    private func resolve(_ snap: AXSnapshot, label: String?, elementIndex: Int? = nil, x: Double? = nil, y: Double? = nil) throws -> (target: AXElement?, point: CGPoint) {
+        try MethodRouter.resolveClickTarget(
+            snapshot: snap, label: label, elementIndex: elementIndex, x: x, y: y,
+            walker: AXTreeWalker(logger: Logger(label: "ClickTargetResolutionTests"))
+        )
+    }
+
+    private func assertRefused(
+        _ snap: AXSnapshot, label: String, elementIndex: Int? = nil, x: Double? = nil, y: Double? = nil,
+        errorType: String, contains: [String], file: StaticString = #filePath, line: UInt = #line
+    ) {
+        XCTAssertThrowsError(
+            try resolve(snap, label: label, elementIndex: elementIndex, x: x, y: y), file: file, line: line
+        ) { error in
+            guard let rpc = error as? RPCMethodError else {
+                return XCTFail("Expected RPCMethodError, got \(error)", file: file, line: line)
+            }
+            XCTAssertEqual(rpc.code, -32602, file: file, line: line)
+            XCTAssertEqual(rpc.errorType, errorType, rpc.message, file: file, line: line)
+            for needle in contains {
+                XCTAssertTrue(rpc.message.contains(needle), "\(rpc.message) lacks \(needle)", file: file, line: line)
+            }
+        }
+    }
+
+    func testExactUniqueLabelClicks() throws {
+        let snap = snapshot([node(0, label: "Cancel"), node(1, label: "Save"), node(2, label: "Save As…")])
+        let resolved = try resolve(snap, label: "save")
+        XCTAssertEqual(resolved.target?.index, 1)
+    }
+
+    func testDuplicateExactLabelsRefuseAsAmbiguous() {
+        let snap = snapshot([node(0, label: "Save"), node(1, label: "Cancel"), node(2, label: "Save")])
+        assertRefused(snap, label: "Save", errorType: "ambiguous_target",
+                      contains: ["[0] AXButton \"Save\"", "[2] AXButton \"Save\"", "element_index"])
+        // Same refusal when x/y ride along: no coordinate fallback.
+        assertRefused(snap, label: "Save", x: 120, y: 240, errorType: "ambiguous_target", contains: ["ambiguous_target"])
+    }
+
+    func testNestedTextChildIsSameControlNotAmbiguous() throws {
+        let snap = snapshot([node(0, label: "Save"), node(1, role: "AXStaticText", label: "Save", parent: 0), node(2, label: "Cancel")])
+        let resolved = try resolve(snap, label: "Save")
+        XCTAssertEqual(resolved.target?.index, 0)
+    }
+
+    func testSubstringOnlyLabelRefusesAsWeakMatch() {
+        let snap = snapshot([node(0, label: "Cancel"), node(1, label: "Save As…")])
+        assertRefused(snap, label: "Save", errorType: "weak_match",
+                      contains: ["substring", "[1] AXButton \"Save As…\"", "element_index"])
+    }
+
+    func testValueOnlyLabelRefusesAsWeakMatch() {
+        let snap = snapshot([node(0, role: "AXStaticText", label: nil, value: "Status Ready")])
+        assertRefused(snap, label: "Ready", errorType: "weak_match", contains: ["value", "[0] AXStaticText"])
+    }
+
+    func testAliasOnlyLabelRefusesAsWeakMatch() {
+        let snap = snapshot([node(0, label: "All Clear"), node(1, label: "Delete")])
+        assertRefused(snap, label: "Clear", errorType: "weak_match",
+                      contains: ["alias", "[0] AXButton \"All Clear\"", "exact label"])
+    }
+
+    func testSeveralSubstringMatchesRefuseAsAmbiguous() {
+        let snap = snapshot([node(0, label: "Save As…"), node(1, label: "Save All")])
+        assertRefused(snap, label: "Save", errorType: "ambiguous_target", contains: ["[0]", "[1]"])
+    }
+
+    func testExplicitElementIndexOverridesAmbiguousOrWeakLabel() throws {
+        let dup = snapshot([node(0, label: "Save"), node(1, label: "Cancel"), node(2, label: "Save")])
+        XCTAssertEqual(try resolve(dup, label: "Save", elementIndex: 2).target?.index, 2)
+        let alias = snapshot([node(0, label: "All Clear"), node(1, label: "Delete")])
+        XCTAssertEqual(try resolve(alias, label: "Clear", elementIndex: 0).target?.index, 0)
+        // An index whose element does not match the label still fails closed (0.2.173).
+        XCTAssertThrowsError(try resolve(dup, label: "Save", elementIndex: 1)) { error in
+            XCTAssertTrue((error as? RPCMethodError)?.message.contains("Label not found") == true)
+        }
+    }
+
+    func testUnmatchedLabelStillFailsClosedAndIndexOrCoordinateOnlyStillResolve() throws {
+        let snap = snapshot([node(0, label: "Save")])
+        for (idx, x, y) in [(nil, nil, nil), (0, nil, nil), (nil, 120.0, 240.0)] as [(Int?, Double?, Double?)] {
+            XCTAssertThrowsError(try resolve(snap, label: "Skydive nonexistent test control 8472", elementIndex: idx, x: x, y: y)) { error in
+                XCTAssertTrue((error as? RPCMethodError)?.message.contains("Label not found") == true)
+            }
+        }
+        XCTAssertEqual(try resolve(snap, label: nil, elementIndex: 0).target?.index, 0)
+        let point = try resolve(snap, label: nil, x: 120, y: 240)
+        XCTAssertNil(point.target)
+        XCTAssertEqual(point.point, CGPoint(x: 120, y: 240))
+    }
+
     func testPureCoordinateClickWithoutLabelStillResolves() throws {
         let walker = AXTreeWalker(logger: Logger(label: "ClickTargetResolutionTests"))
         let snap = snapshot([element(0, label: "Save")])
