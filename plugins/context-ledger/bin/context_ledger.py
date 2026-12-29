@@ -71,7 +71,7 @@ def _runtime_unavailable(data: Path) -> int:
         return _unavailable("runtime_not_ready", "runtime.ready", setup, data)
     try:
         got = ready.read_text(encoding="utf-8").strip()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return _unavailable("runtime_unreadable", "runtime.ready", f"{setup} --repair", data)
     if got != sha:
         return _unavailable("runtime_lock_mismatch", "runtime.lock_sha", f"{setup} --repair", data)
@@ -361,7 +361,7 @@ def _cmd_setup(data: Path, args: list[str]) -> int:
             if ready.read_text(encoding="utf-8").strip() == sha and py.is_file() and _pyver(py) is not None:
                 sys.stderr.write('{"ok":true,"data":{"reused":true}}\n')
                 return 0
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             if not repair:
                 return _unavailable(
                     "runtime_unreadable", "runtime.ready",
@@ -427,7 +427,7 @@ def _runtime_ready(data: Path) -> Path | None:
     try:
         if ready.read_text(encoding="utf-8").strip() != sha:
             return None
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     if _pyver(py) is None:
         return None

@@ -293,7 +293,7 @@ class RepairCliTests(unittest.TestCase):
         self.assertEqual(doctor.returncode, 2, doctor.stderr)
         err = _payload(doctor)["error"]
         self.assertEqual(err["reason"], "binding_missing")
-        self.assertIn(str(custom), err["remediation"])
+        self.assertIn(str(custom.resolve()), err["remediation"])
         self.assertNotIn(" init ", f" {err['remediation']} ")
         again = _boot(
             self.data,
@@ -308,7 +308,7 @@ class RepairCliTests(unittest.TestCase):
         self.assertEqual(repair.returncode, 0, repair.stderr)
         self._doctor_ok()
         bound = json.loads((self.data / "binding.json").read_text(encoding="utf-8"))
-        self.assertEqual(bound["ledger_dir"], str(custom))
+        self.assertEqual(Path(bound["ledger_dir"]).resolve(), custom.resolve())
 
 
 if __name__ == "__main__":

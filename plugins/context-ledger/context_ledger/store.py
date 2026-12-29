@@ -200,17 +200,36 @@ def location_path(plugin_data: Path) -> Path:
     return plugin_data / "ledger-location.json"
 
 
+def _location_unreadable(plugin_data: Path) -> LedgerError:
+    path = location_path(plugin_data)
+    return LedgerError(
+        "UNAVAILABLE",
+        retryable=False,
+        message="ledger-location.json is unreadable",
+        details={
+            "reason": "location_unreadable",
+            "check": "location.parse",
+            "runtime": {"python": sys.executable, "python_version": ".".join(map(str, sys.version_info[:3]))},
+            "remediation": restore_backup_remediation(path, plugin_data),
+        },
+    )
+
+
 def read_location(plugin_data: Path) -> dict[str, str] | None:
     path = location_path(plugin_data)
     try:
-        data = parse_json(path.read_text(encoding="utf-8"))
-    except (OSError, LedgerError):
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return None
-    if not isinstance(data, dict):
-        return None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise _location_unreadable(plugin_data) from exc
+    try:
+        data = parse_json(raw)
+    except LedgerError as exc:
+        raise _location_unreadable(plugin_data) from exc
     keys = ("ledger_dir", "ledger_id", "scope_id", "actor_id")
-    if not all(isinstance(data.get(key), str) and data.get(key) for key in keys):
-        return None
+    if not isinstance(data, dict) or not all(isinstance(data.get(key), str) and data.get(key) for key in keys):
+        raise _location_unreadable(plugin_data)
     return {key: data[key] for key in keys}
 
 
@@ -255,6 +274,18 @@ def load_binding(plugin_data: Path) -> dict[str, Any]:
     _refuse_symlink(path)
     try:
         raw = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise LedgerError(
+            "UNAVAILABLE",
+            retryable=False,
+            message="binding.json is corrupt",
+            details={
+                "reason": "binding_corrupt",
+                "check": "binding.parse",
+                "runtime": {"python": sys.executable, "python_version": ".".join(map(str, sys.version_info[:3]))},
+                "remediation": restore_backup_remediation(path, plugin_data),
+            },
+        ) from exc
     except OSError as exc:
         missing = isinstance(exc, FileNotFoundError)
         if missing:
