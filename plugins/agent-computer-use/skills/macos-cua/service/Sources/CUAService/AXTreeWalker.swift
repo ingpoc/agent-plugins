@@ -251,12 +251,30 @@ final class AXTreeWalker: @unchecked Sendable {
         }) {
             return partial
         }
+        // Exclude multi-line document bodies (AXTextArea) from loose value matching
+        // so an unmatched control label never clicks into an editor document.
         if let val = snapshot.elements.first(where: {
-            ($0.value).map { (axNorm($0) ?? "").lowercased().contains(needle) } == true
+            $0.role != "AXTextArea"
+                && ($0.value).map { (axNorm($0) ?? "").lowercased().contains(needle) } == true
         }) {
             return val
         }
         return nil
+    }
+
+    func elementMatchesLabel(_ el: AXElement, label: String) -> Bool {
+        let needle = (axNorm(label) ?? "").lowercased()
+        guard !needle.isEmpty else { return false }
+        if let raw = el.label, let norm = axNorm(raw)?.lowercased() {
+            if norm == needle || norm.contains(needle) { return true }
+            if (Self.labelAliases[needle] ?? []).contains(norm) { return true }
+        }
+        if el.role != "AXTextArea",
+           let rawVal = el.value, let normVal = axNorm(rawVal)?.lowercased(),
+           normVal.contains(needle) {
+            return true
+        }
+        return false
     }
 
     func findElementByIndex(_ snapshot: AXSnapshot, index: Int) -> AXElement? {

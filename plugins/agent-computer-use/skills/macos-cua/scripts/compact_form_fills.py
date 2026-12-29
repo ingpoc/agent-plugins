@@ -446,7 +446,8 @@ def compile_native_step(step: dict[str, Any], *, after_new_document: bool = Fals
         params["label"] = str(step["label"])
     if element is not None:
         params["element_index"] = int(element)
-    if step.get("x") is not None and step.get("y") is not None:
+    # Fail closed: never attach coordinate fallback alongside a label target.
+    if not step.get("label") and step.get("x") is not None and step.get("y") is not None:
         params.update({"x": float(step["x"]), "y": float(step["y"])})
     return {"method": "click", "params": params}
 

@@ -608,7 +608,8 @@ class CUABackend:
             kwargs["label"] = str(step["label"])
         if element is not None:
             kwargs["element_index"] = int(element)
-        if step.get("x") is not None and step.get("y") is not None:
+        # Fail closed: never attach coordinate fallback alongside a label target.
+        if not step.get("label") and step.get("x") is not None and step.get("y") is not None:
             kwargs["x"] = float(step["x"])
             kwargs["y"] = float(step["y"])
         if not kwargs:

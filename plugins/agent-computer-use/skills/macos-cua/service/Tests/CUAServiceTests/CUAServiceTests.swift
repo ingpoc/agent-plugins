@@ -333,6 +333,78 @@ final class LabelAliasTests: XCTestCase {
     }
 }
 
+final class ClickTargetResolutionTests: XCTestCase {
+    private func element(_ index: Int, role: String = "AXButton", label: String?, value: String? = nil, frame: CGRect = CGRect(x: 10, y: 20, width: 40, height: 20)) -> AXElement {
+        AXElement(
+            index: index, role: role, label: label, value: value,
+            frame: frame, actions: role == "AXButton" ? ["AXPress"] : [],
+            children: [], parentIndex: nil, depth: 1
+        )
+    }
+
+    private func snapshot(_ elements: [AXElement]) -> AXSnapshot {
+        AXSnapshot(elements: elements, markdown: "", windowFrame: nil, timestamp: 0)
+    }
+
+    func testUnmatchedLabelWithCoordinatesFailsClosed() {
+        let walker = AXTreeWalker(logger: Logger(label: "ClickTargetResolutionTests"))
+        let snap = snapshot([element(0, label: "Save")])
+        XCTAssertThrowsError(
+            try MethodRouter.resolveClickTarget(
+                snapshot: snap,
+                label: "Skydive nonexistent test control 8472",
+                elementIndex: nil,
+                x: 120,
+                y: 240,
+                walker: walker,
+                axTrusted: true
+            )
+        ) { error in
+            guard let rpc = error as? RPCMethodError else {
+                return XCTFail("Expected RPCMethodError, got \(error)")
+            }
+            XCTAssertEqual(rpc.code, -32602)
+            XCTAssertTrue(rpc.message.contains("Label not found"))
+        }
+    }
+
+    func testUnmatchedLabelWithElementIndexFailsClosed() {
+        let walker = AXTreeWalker(logger: Logger(label: "ClickTargetResolutionTests"))
+        let snap = snapshot([element(0, label: "Save")])
+        XCTAssertThrowsError(
+            try MethodRouter.resolveClickTarget(
+                snapshot: snap,
+                label: "Skydive nonexistent test control 8472",
+                elementIndex: 0,
+                x: nil,
+                y: nil,
+                walker: walker,
+                axTrusted: true
+            )
+        )
+    }
+
+    func testFindElementByLabelIgnoresAXTextAreaDocumentValue() {
+        let walker = AXTreeWalker(logger: Logger(label: "ClickTargetResolutionTests"))
+        let snap = snapshot([
+            element(0, role: "AXTextArea", label: nil, value: "Skydive nonexistent test control 8472"),
+            element(1, role: "AXStaticText", label: nil, value: "Status Ready"),
+        ])
+        XCTAssertNil(walker.findElementByLabel(snap, label: "Skydive nonexistent test control 8472"))
+        XCTAssertEqual(walker.findElementByLabel(snap, label: "Status Ready")?.index, 1)
+    }
+
+    func testPureCoordinateClickWithoutLabelStillResolves() throws {
+        let walker = AXTreeWalker(logger: Logger(label: "ClickTargetResolutionTests"))
+        let snap = snapshot([element(0, label: "Save")])
+        let resolved = try MethodRouter.resolveClickTarget(
+            snapshot: snap, label: nil, elementIndex: nil, x: 120, y: 240, walker: walker
+        )
+        XCTAssertNil(resolved.target)
+        XCTAssertEqual(resolved.point, CGPoint(x: 120, y: 240))
+    }
+}
+
 final class RuntimeContractTests: XCTestCase {
     func testRejectsStaleMissingAndChangedClientIdentity() {
         let expected: [String: Any] = ["version": "1.2.3", "sha256": "candidate"]

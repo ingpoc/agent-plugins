@@ -1367,6 +1367,64 @@ class CompactMcpDispatchTests(unittest.TestCase):
         self.assertEqual(out["error_type"], "target_missing")
         self.assertIsNone(out["screenshot"])
 
+    def test_unmatched_label_with_and_without_expect_fails_closed_before_dispatch(self):
+        """Unmatched label must fail closed before dispatch, never falling back to coordinate click."""
+        rpc_calls = []
+
+        class Backend(compact_mcp.CUABackend):
+            def __init__(self):
+                pass
+
+            def _rpc(self, fn, *, retry=True):
+                class Client:
+                    def get_app_state(self, app, **kwargs):
+                        return {"text": '[0] AXWindow "Untitled"\n[1] AXTextArea "ACU baseline: hello, 123!"'}
+
+                    def execute_plan(self, app, steps, **kwargs):
+                        rpc_calls.append(("execute_plan", steps))
+                        step = steps[0]
+                        params = step.get("params") or {}
+                        if params.get("x") is not None and params.get("y") is not None:
+                            return {
+                                "ok": True,
+                                "before": {"text": '[0] AXWindow "Untitled"\n[1] AXTextArea "ACU baseline: hello, 123!"'},
+                                "after": {"text": '[0] AXWindow "Untitled"\n[1] AXTextArea "ACU baseline: hello, 123!"'},
+                                "results": [{"ok": True, "method": "cgevent-click-pid", "point": {"x": params["x"], "y": params["y"]}}],
+                            }
+                        raise RuntimeError(
+                            f"RPC error -32602: Label not found: {params.get('label')}. elementCount=2 axTrusted=true"
+                        )
+
+                return fn(Client())
+
+        no_expect = Backend().act(
+            "TextEdit",
+            {"op": "click", "label": "Skydive nonexistent test control 8472", "x": 120, "y": 240},
+        )
+        self.assertFalse(no_expect["ok"])
+        self.assertFalse(no_expect["dispatched"])
+        self.assertEqual(no_expect["error_type"], "verification_required")
+        self.assertEqual(rpc_calls, [])
+
+        with_expect = Backend().act(
+            "TextEdit",
+            {
+                "op": "click",
+                "label": "Skydive nonexistent test control 8472",
+                "x": 120,
+                "y": 240,
+                "expect": {"text": "ACU baseline: hello, 123!"},
+            },
+        )
+        self.assertFalse(with_expect["ok"])
+        self.assertFalse(with_expect["dispatched"])
+        self.assertFalse(with_expect["verified"])
+        self.assertEqual(with_expect["error_type"], "target_missing")
+        self.assertEqual(len(rpc_calls), 1)
+        sent_params = rpc_calls[0][1][0]["params"]
+        self.assertNotIn("x", sent_params)
+        self.assertNotIn("y", sent_params)
+
 
 class CompactMcpSpecTests(unittest.TestCase):
     def test_legacy_initialize_tools_list_shape(self):

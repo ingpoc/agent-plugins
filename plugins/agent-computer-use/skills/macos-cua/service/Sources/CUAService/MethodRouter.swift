@@ -738,6 +738,51 @@ final class MethodRouter: @unchecked Sendable {
     }
 
     // MARK: - click
+    /// Resolve a click target fail-closed: when a non-empty label is supplied,
+    /// it MUST match an element in snapshot — never fall back to a blind x/y
+    /// coordinate click (cgevent-click-pid) or an unverified element_index.
+    static func resolveClickTarget(
+        snapshot: AXSnapshot,
+        label: String?,
+        elementIndex: Int?,
+        x: Double?,
+        y: Double?,
+        walker: AXTreeWalker,
+        axTrusted: Bool = true
+    ) throws -> (target: AXElement?, point: CGPoint) {
+        if let rawLabel = label,
+           !rawLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if let elementIndex {
+                if let matched = walker.findElementByIndex(snapshot, index: elementIndex),
+                   walker.elementMatchesLabel(matched, label: rawLabel) {
+                    return (matched, CGPoint(x: matched.frame.midX, y: matched.frame.midY))
+                }
+            } else if let matched = walker.findElementByLabel(snapshot, label: rawLabel) {
+                return (matched, CGPoint(x: matched.frame.midX, y: matched.frame.midY))
+            }
+            throw RPCMethodError(
+                code: -32602,
+                message: "Label not found: \(rawLabel). elementCount=\(snapshot.elements.count) axTrusted=\(axTrusted). If the tree is AXUnknown, re-enable Accessibility for CUAService and relaunch."
+            )
+        }
+        if let x, let y {
+            return (nil, CGPoint(x: x, y: y))
+        }
+        if let elementIndex {
+            if let matched = walker.findElementByIndex(snapshot, index: elementIndex) {
+                return (matched, CGPoint(x: matched.frame.midX, y: matched.frame.midY))
+            }
+            throw RPCMethodError(
+                code: -32602,
+                message: "Element index out of range: \(elementIndex). elementCount=\(snapshot.elements.count)"
+            )
+        }
+        throw RPCMethodError(
+            code: -32602,
+            message: "No target: provide label, element_index, or x/y"
+        )
+    }
+
 
     @MainActor
     private func handleClick(_ req: JSONRPCRequest) async throws -> Any {
@@ -765,40 +810,28 @@ final class MethodRouter: @unchecked Sendable {
         let x: Double? = req.paramDouble("x")
         let y: Double? = req.paramDouble("y")
 
-        var target: AXElement?
-
-        if let elementIndex {
-            target = axTree.findElementByIndex(snapshot, index: elementIndex)
-        } else if let label {
-            target = axTree.findElementByLabel(snapshot, label: label)
+        if let label, !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, elementIndex == nil {
             // A just-launched app may still be filling its AX tree, and the cached
-            // snapshot can predate it: re-walk (up to ~1.2 s) before failing.
+            // snapshot can predate it: re-walk (up to ~1.2 s) before failing closed.
             var attempt = 0
-            while target == nil, x == nil, attempt < 4 {
+            while axTree.findElementByLabel(snapshot, label: label) == nil, attempt < 4 {
                 if attempt > 0 { try await Task.sleep(nanoseconds: 300_000_000) }
                 snapshot = freshWalk()
-                target = axTree.findElementByLabel(snapshot, label: label)
                 attempt += 1
             }
         }
 
-        let clickPoint: CGPoint
-        if let x, let y {
-            clickPoint = CGPoint(x: x, y: y)
-        } else if let target {
-            clickPoint = CGPoint(x: target.frame.midX, y: target.frame.midY)
-        } else {
-            if let label {
-                throw RPCMethodError(
-                    code: -32602,
-                    message: "Label not found: \(label). elementCount=\(snapshot.elements.count) axTrusted=\(AXIsProcessTrusted()). If the tree is AXUnknown, re-enable Accessibility for CUAService and relaunch."
-                )
-            }
-            throw RPCMethodError(
-                code: -32602,
-                message: "No target: provide label, element_index, or x/y"
-            )
-        }
+        let resolvedTarget = try Self.resolveClickTarget(
+            snapshot: snapshot,
+            label: label,
+            elementIndex: elementIndex,
+            x: x,
+            y: y,
+            walker: axTree,
+            axTrusted: AXIsProcessTrusted()
+        )
+        let target = resolvedTarget.target
+        let clickPoint = resolvedTarget.point
 
         // Tip lands first, then press — concurrent fire-and-forget left the
         // badge mid-glide while AX/HID already fired.
