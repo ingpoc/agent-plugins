@@ -1,4 +1,4 @@
-## 0.2.173
+## 0.2.175
 
 - The overlay agent cursor stays visible for the whole task: it glides from its last position to each target, shows click, typing, scroll, and drag feedback, and hides only at session end, explicit `cursor hide`, or the 120 s idle safety net.
 
