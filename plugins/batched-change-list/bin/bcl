@@ -749,6 +749,105 @@ def _snapshot_after_write(record, live):
     return live_state.snapshot(record, live, html=html, html_for=captured)
 
 
+def _optional_bytes(path):
+    path = Path(path)
+    return path.read_bytes() if path.is_file() else None
+
+
+def _repo_head(home):
+    home = Path(home) if home else None
+    if home is None or not home.exists():
+        return None
+    result = subprocess.run(["git", "-C", str(home), "rev-parse", "--verify", "HEAD"],
+                            capture_output=True, text=True)
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def _index_line(home, rel):
+    result = subprocess.run(["git", "-C", str(home), "ls-files", "-s", "--", rel],
+                            capture_output=True, text=True)
+    line = result.stdout.strip()
+    return line or None
+
+
+def _capture_record_artifacts(record, live, report):
+    live = Path(live)
+    report = Path(report)
+    home = Path(record["home"]) if record.get("home") else None
+    snapshot = home / record["snapshot"] if home and home.exists() else None
+    html = home / record["html"] if home and home.exists() else None
+    marker = live.with_suffix(".unsnapshotted")
+    captured = {
+        "live": live.read_bytes(),
+        "marker": _optional_bytes(marker),
+        "report": _optional_bytes(report),
+        "snapshot": _optional_bytes(snapshot) if snapshot else None,
+        "html": _optional_bytes(html) if html else None,
+        "head": _repo_head(home),
+        "index_snapshot": _index_line(home, record["snapshot"]) if home and home.exists() else None,
+        "index_html": _index_line(home, record["html"]) if home and home.exists() else None,
+    }
+    return captured
+
+
+def _restore_bytes(path, prior):
+    path = Path(path)
+    if prior is None:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(prior)
+
+
+def _restore_index(home, rel, prior_line):
+    current = _index_line(home, rel)
+    if current == prior_line:
+        return
+    if prior_line is None:
+        subprocess.run(["git", "-C", str(home), "rm", "--cached", "-f", "-q", "--ignore-unmatch", "--", rel],
+                       check=False)
+        return
+    mode, sha, _stage_path = prior_line.split(None, 2)
+    subprocess.run(["git", "-C", str(home), "update-index", "--cacheinfo", f"{mode},{sha},{rel}"],
+                   check=True)
+
+
+def _rollback_record(record, live, report, prior, written_live):
+    """Restore every record artifact, or none. Never undo a landed commit."""
+    live = Path(live)
+    home = Path(record["home"]) if record.get("home") else None
+    if home and home.exists() and _repo_head(home) != prior["head"]:
+        return
+    lock_paths = [tracker_lock.tracker_lock_path(live)]
+    if home and home.exists():
+        lock_paths.insert(0, live_state.snapshot_lock_path(home))
+
+    def restore():
+        if live.read_bytes() != written_live:
+            return
+        if home and home.exists():
+            _restore_index(home, record["snapshot"], prior["index_snapshot"])
+            _restore_index(home, record["html"], prior["index_html"])
+        _restore_bytes(live, prior["live"])
+        _restore_bytes(live.with_suffix(".unsnapshotted"), prior["marker"])
+        _restore_bytes(report, prior["report"])
+        if not (home and home.exists()):
+            return
+        snapshot = home / record["snapshot"]
+        html = home / record["html"]
+        _restore_bytes(snapshot, prior["snapshot"])
+        if Path(report).resolve() != html.resolve():
+            _restore_bytes(html, prior["html"])
+
+    if len(lock_paths) == 2:
+        with tracker_lock.exclusive_lock(lock_paths[0]):
+            with tracker_lock.exclusive_lock(lock_paths[1]):
+                restore()
+        return
+    with tracker_lock.exclusive_lock(lock_paths[0]):
+        restore()
+
+
 def _snapshot_after_job_write(record, live):
     """Retry only the snapshot. The batch already landed; never re-apply it here."""
     for attempt in range(5):
@@ -2241,11 +2340,18 @@ def _main():
                 "--outcome verified|wont-fix|blocked --note TEXT")
         operation = {"action": "record-outcome", "id": identifier, "outcome": args.outcome, "note": note}
         report, base = live_state.report_paths(record, live)
+        prior = _capture_record_artifacts(record, live, report)
         result = _manage_batch(live, report, base, [operation])
         if result.returncode:
             sys.stderr.write(result.stderr or result.stdout)
             raise SystemExit(result.returncode)
-        _snapshot_after_write(record, live)
+        written_live = live.read_bytes()
+        try:
+            _snapshot_after_write(record, live)
+        except Exception as error:
+            _rollback_record(record, live, report, prior, written_live)
+            print(f"bcl: record snapshot failed; {error}", file=sys.stderr)
+            raise SystemExit(1)
         saved = next(row for row in json.loads(live.read_text())["findings"] if row.get("id") == identifier)
         print(json.dumps({"id": saved["id"], "status": saved["status"], "verification": saved.get("verification")},
                          ensure_ascii=False))

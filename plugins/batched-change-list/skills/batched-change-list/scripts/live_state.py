@@ -914,7 +914,12 @@ def snapshot(record, live, *, pending_only=False, html=None, html_for=None):
         committed = False
         if should_stage:
             subprocess.run(["git", "-C", str(home), "add", record["snapshot"], record["html"]], check=True)
-            changed = subprocess.run(["git", "-C", str(home), "diff", "--cached", "HEAD", "--quiet", "--", record["snapshot"], record["html"]])
+            diff_cmd = ["git", "-C", str(home), "diff", "--cached"]
+            if subprocess.run(["git", "-C", str(home), "rev-parse", "--verify", "HEAD"],
+                              capture_output=True).returncode == 0:
+                diff_cmd.append("HEAD")
+            diff_cmd.extend(["--quiet", "--", record["snapshot"], record["html"]])
+            changed = subprocess.run(diff_cmd)
             if changed.returncode not in (0, 1):
                 raise RuntimeError(f"snapshot diff failed with exit {changed.returncode}")
             if changed.returncode == 1:

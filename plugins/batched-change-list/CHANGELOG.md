@@ -1,3 +1,7 @@
+## 0.2.3
+
+- `bcl record` snapshots a repository that has no commits yet. A failed snapshot restores the live tracker, report, unsnapshotted marker, in-repo snapshot, and git index together, and it leaves a concurrent tracker write in place. A snapshot commit that already landed is not rolled back.
+
 ## 0.2.2
 
 - `bcl status --summary` prints a compact agent view under 2 KB. The HTML change-list page stays the developer viewer.

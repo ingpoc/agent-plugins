@@ -1,0 +1,157 @@
+"""Record against a repository that has no commits yet."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+PLUGIN = Path(__file__).resolve().parents[1]
+BCL = PLUGIN / "bin/bcl"
+MANAGE = PLUGIN / "skills/batched-change-list/scripts/manage_findings.py"
+EXAMPLE = PLUGIN / "skills/batched-change-list/examples/findings.json"
+SCRIPTS = PLUGIN / "skills/batched-change-list/scripts"
+sys.path.insert(0, str(SCRIPTS))
+import viewer_test_guard  # noqa: E402
+
+
+def tearDownModule():
+    viewer_test_guard.assert_no_viewers(viewer_test_guard.TEMP_ROOTS)
+
+
+class RecordNoHeadTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.state = self.root / "state"
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.addCleanup(self._stop_viewers)
+        self.env = {key: value for key, value in os.environ.items()
+                    if key not in ("CURSOR_CONVERSATION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID",
+                                   "CLAUDE_SESSION_ID", "GROK_SESSION_ID", "GROK_AGENT",
+                                   "CODEX_INTERNAL_ORIGINATOR_OVERRIDE")}
+        self.env.update({"BCL_STATE_DIR": str(self.state), "BCL_SYNC_NETWORK": "0",
+                         "BCL_MAX_LOAD": "100000"})
+        self.git("init", "-q")
+        self.git("config", "user.email", "test@example.com")
+        self.git("config", "user.name", "Test")
+        self.git("remote", "add", "github", "https://github.com/example/project.git")
+        tracker = json.loads(EXAMPLE.read_text())
+        tracker["tracking"] = {"pull_request": {"label": "PR #123",
+                                                "url": "https://github.com/example/project/pull/123"}}
+        for row in tracker["findings"]:
+            if row["id"] == "ISSUE-02":
+                row["status"] = "untested"
+                row.pop("verification", None)
+                row.pop("verification_refs", None)
+        (self.home / "docs/triage").mkdir(parents=True)
+        self.data = self.home / "docs/triage/pr-123-findings.json"
+        self.data.write_text(json.dumps(tracker))
+        self.page = self.data.with_suffix(".html")
+        adopted = self.bcl("adopt", self.data)
+        self.assertEqual(adopted.returncode, 0, adopted.stderr)
+        self.live = Path(adopted.stdout.strip())
+        self.assertNotEqual(self.git("rev-parse", "--verify", "HEAD", check=False).returncode, 0)
+
+    def _stop_viewers(self):
+        owned = viewer_test_guard.viewer_pids_under([self.root])
+        viewer_test_guard.stop_viewers(self.root, owned)
+
+    def git(self, *args, check=True):
+        return subprocess.run(["git", "-C", str(self.home), *args],
+                              capture_output=True, text=True, check=check)
+
+    def bcl(self, stage, *args):
+        data = args[0] if args and isinstance(args[0], Path) else self.data
+        extra = args[1:] if args and isinstance(args[0], Path) else args
+        return subprocess.run([sys.executable, str(BCL), "--data", str(data), stage, *map(str, extra)],
+                              env=self.env, capture_output=True, text=True)
+
+    def finding(self, path, identifier):
+        document = json.loads(Path(path).read_text())
+        return next(row for row in document["findings"] if row["id"] == identifier)
+
+    def install_hook(self, name, body):
+        hook = self.home / ".git/hooks" / name
+        hook.write_text(body)
+        hook.chmod(0o755)
+        return hook
+
+    def test_record_creates_the_root_snapshot_commit(self):
+        recorded = self.bcl("record", "ISSUE-01", "--outcome", "blocked", "--note", "no commits yet")
+        self.assertEqual(recorded.returncode, 0, recorded.stderr)
+        payload = json.loads(recorded.stdout)
+        self.assertEqual(payload["status"], "blocked")
+        self.assertEqual(self.git("rev-parse", "--verify", "HEAD").returncode, 0)
+        self.assertEqual(self.finding(self.live, "ISSUE-01")["status"], "blocked")
+        self.assertEqual(self.finding(self.data, "ISSUE-01")["status"], "blocked")
+        self.assertEqual(self.live.read_bytes(), self.data.read_bytes())
+        self.assertFalse(self.live.with_suffix(".unsnapshotted").exists())
+        committed = self.git("show", "HEAD:docs/triage/pr-123-findings.json").stdout
+        self.assertEqual(json.loads(committed)["findings"][0]["status"], "blocked")
+
+    def test_failed_record_restores_snapshot_and_index_so_retry_works(self):
+        before_snapshot = self.data.read_bytes()
+        before_html = self.page.read_bytes() if self.page.is_file() else None
+        self.install_hook("pre-commit", "#!/bin/sh\necho rejecting pre-commit >&2\nexit 1\n")
+        failed = self.bcl("record", "ISSUE-01", "--outcome", "blocked", "--note", "hook rejects")
+        self.assertNotEqual(failed.returncode, 0, failed.stdout)
+        self.assertEqual(self.finding(self.live, "ISSUE-01")["status"], "untested")
+        self.assertEqual(self.data.read_bytes(), before_snapshot)
+        self.assertEqual(self.finding(self.data, "ISSUE-01")["status"], "untested")
+        if before_html is None:
+            self.assertFalse(self.page.exists())
+        else:
+            self.assertEqual(self.page.read_bytes(), before_html)
+        self.assertEqual(self.git("diff", "--cached", "--name-only").stdout.strip(), "")
+        self.assertNotEqual(self.git("rev-parse", "--verify", "HEAD", check=False).returncode, 0)
+        (self.home / ".git/hooks/pre-commit").unlink()
+        retry = self.bcl("record", "ISSUE-01", "--outcome", "blocked", "--note", "hook removed")
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertEqual(self.finding(self.live, "ISSUE-01")["status"], "blocked")
+        self.assertEqual(self.live.read_bytes(), self.data.read_bytes())
+
+    def test_failed_record_keeps_a_concurrent_tracker_write(self):
+        self.install_hook(
+            "pre-commit",
+            "#!/bin/sh\n"
+            f"{sys.executable} {MANAGE} batch {self.live} - --render {self.page} <<'JSON'\n"
+            '[{"action":"record-outcome","id":"ISSUE-02","outcome":"blocked","note":"concurrent ISSUE-02"}]\n'
+            "JSON\n"
+            "exit 1\n",
+        )
+        failed = self.bcl("record", "ISSUE-01", "--outcome", "blocked", "--note", "ISSUE-01")
+        self.assertNotEqual(failed.returncode, 0, failed.stdout)
+        self.assertEqual(self.finding(self.live, "ISSUE-02")["status"], "blocked")
+        self.assertEqual(self.finding(self.live, "ISSUE-02")["verification"], "concurrent ISSUE-02")
+
+    def test_landed_snapshot_commit_is_not_rolled_back(self):
+        self.install_hook(
+            "post-commit",
+            "#!/bin/sh\n"
+            f"{sys.executable} {MANAGE} batch {self.live} - --render {self.page} <<'JSON'\n"
+            '[{"action":"record-outcome","id":"ISSUE-02","outcome":"blocked","note":"after commit ISSUE-02"}]\n'
+            "JSON\n",
+        )
+        recorded = self.bcl("record", "ISSUE-01", "--outcome", "blocked", "--note", "ISSUE-01")
+        self.assertNotEqual(recorded.returncode, 0, recorded.stdout)
+        self.assertEqual(self.git("rev-parse", "--verify", "HEAD").returncode, 0)
+        committed = json.loads(self.git("show", "HEAD:docs/triage/pr-123-findings.json").stdout)
+        self.assertEqual(next(row["status"] for row in committed["findings"] if row["id"] == "ISSUE-01"),
+                         "blocked")
+        self.assertEqual(self.finding(self.live, "ISSUE-02")["status"], "blocked")
+        self.assertEqual(self.finding(self.live, "ISSUE-01")["status"], "blocked")
+
+    def test_changelog_keeps_prior_history(self):
+        text = (PLUGIN / "CHANGELOG.md").read_text()
+        self.assertTrue(text.startswith("## 0.2.3\n"))
+        for heading in ("## 0.2.2", "## 0.1.26", "## 0.1.0"):
+            self.assertIn(heading, text)
+        self.assertGreater(text.count("\n"), 500)
+
+
+if __name__ == "__main__":
+    unittest.main()
