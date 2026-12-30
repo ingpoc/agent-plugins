@@ -434,6 +434,146 @@ class CICauseTests(unittest.TestCase):
         self.assertEqual(proof['got'], 'unknown')
         self.assertNotIn('fixture-secret-1234567', json.dumps(proof))
 
+    @staticmethod
+    def python_log(*, phase='plugins/agent-computer-use/skills/macos-cua/tests/test_gate_hygiene.py',
+                   module='test_gate_hygiene', klass='ReleaseHygieneTests',
+                   method='test_linked_worktree_filters_real_scanner_findings_by_owning_clone',
+                   expression='self.assertTrue(any(item == f"{other}: 1 dirty file(s) remain in place" for item in local_row["items"]))',
+                   observed='AssertionError: False is not true', file=None, count='failures=1',
+                   before=None, after=None, echo=True):
+        banner = f'FAIL: {method} ({module}.{klass}.{method})'
+        block = ('=' * 70 + '\n' + banner + '\n' + '-' * 70 + '\n' +
+                 'Traceback (most recent call last):\n' +
+                 f'  File "{file or "/fixture/worktree/" + phase}", line 163, in {method}\n' +
+                 '    ' + expression + '\n' + observed + '\n\n' +
+                 '-' * 70 + '\nRan 9 tests in 0.525s\n\nFAILED (' + count + ')\n')
+        return ((before if before is not None else f'test {phase} (0.5s, exit 1)\n') +
+                'check: ran 237 test processes\nfailed-detail:\n' + f'--- test {phase} ---\n' +
+                (banner + '\n' if echo else '') + block +
+                (after if after is not None else f'failed: test {phase} (exit 1)\n'))
+
+    def test_python_unittest_single_exact_truth_assertion(self):
+        body = self.python_log()
+        events = self.runlog(body)
+        proof = next(e['ci_proof'] for e in events if e.get('ci_proof'))
+        self.assertEqual(proof['test'], 'test_gate_hygiene.ReleaseHygieneTests.test_linked_worktree_filters_real_scanner_findings_by_owning_clone')
+        self.assertEqual((proof['expected'], proof['got']), ('true', 'false'))
+        self.assertEqual(proof['location'], 'plugins/agent-computer-use/skills/macos-cua/tests/test_gate_hygiene.py:163')
+        self.assertEqual(body.splitlines()[proof['log_line'] - 1], 'AssertionError: False is not true')
+        self.assertEqual(proof['assertion_count'], 1)
+        self.assertTrue(proof['python_single_failure'])
+        self.assertNotIn('self.assertTrue', json.dumps([events, self.findings()]))
+        self.assertNotIn('/fixture/worktree/', json.dumps([events, self.findings()]))
+        value = self.api().cause(PROJECT, run_ref=events[0]['run_ref'])
+        self.assertEqual((value['status'], value['cause'], value['verification']), ('observed', 'not_proven', 'not_assessed'))
+        self.assertEqual(value['file'], proof['location'])
+        for profile in ('structured', 'text'):
+            result = cause_result(value, profile)
+            payload = result.structured_content if profile == 'structured' else json.loads(result.content[0].text)
+            self.assertEqual(payload['status'], 'observed')
+            self.assertLessEqual(len(result.model_dump_json(exclude_none=True).encode()), 1420)
+
+    def test_python_false_exact_and_no_echo(self):
+        events = self.runlog(self.python_log(expression='self.assertFalse(result)', observed='AssertionError: True is not false', echo=False))
+        proof = next(e['ci_proof'] for e in events if e.get('ci_proof'))
+        self.assertEqual((proof['expected'], proof['got']), ('false', 'true'))
+
+    def test_python_ambiguity_and_unparsed_remain_generic_failure(self):
+        phase = 'plugins/agent-computer-use/skills/macos-cua/tests/test_gate_hygiene.py'
+        valid = self.python_log()
+        alternatives = [
+            self.python_log(count='failures=2'),
+            self.python_log(count='failures=1, errors=1'),
+            self.python_log(file='/fixture/worktree/plugins/other/tests/test_gate_hygiene.py'),
+            self.python_log(file='/fixture/worktree/../' + phase),
+            self.python_log(module='different_module'),
+            self.python_log(expression='self.assertEqual(1, 2)'),
+            self.python_log(expression='self.assertTrue(result, "user@example.invalid")'),
+            self.python_log(observed='AssertionError: False is not true: Bearer sk-secretTest123456789'),
+            self.python_log(expression='self.assertTrue(result)', observed='AssertionError: True is not false'),
+            self.python_log(before=''),
+            self.python_log(after=''),
+            self.python_log(after=f'failed: test {phase} (exit 2)\n'),
+            self.python_log(before=f'test {phase} (0.1s, exit 0)\n'),
+            self.python_log(before=f'test {phase} (0.1s, exit 1)\ntest {phase} (0.1s, exit 1)\n'),
+            valid.replace('failed-detail:\n', ''),
+            valid.replace('Traceback (most recent call last):\n', 'Traceback (most recent call last):\n  File "/fixture/helper.py", line 1, in helper\n'),
+            valid.replace('FAILED (failures=1)\n', 'FAILED (failures=1)\nFAIL: test_extra (test_gate_hygiene.Other.test_extra)\n'),
+            valid + valid[valid.index('failed-detail:'):],
+        ]
+        for n, body in enumerate(alternatives):
+            with self.subTest(n=n):
+                self.events.clear()
+                events = self.runlog(body)
+                self.assertFalse(any(e.get('ci_proof') for e in events))
+                self.assertTrue(any(f['kind'] == 'failure' for f in self.findings()))
+                self.assertFalse(any(f.get('ci_evidence') for f in self.findings()))
+                self.assertNotIn('sk-secretTest123456789', json.dumps([events, self.findings()]))
+
+    def test_python_sensitive_source_not_retained_or_identifier_proven(self):
+        sentinel = 'SENTINEL_PRIVATE_SOURCE_123456789'
+        valid = self.python_log(expression=f'self.assertTrue(check("{sentinel}"))')
+        events = self.runlog(valid)
+        self.assertTrue(any(e.get('ci_proof') for e in events))
+        self.assertNotIn(sentinel, json.dumps([events, self.findings()]))
+        self.events.clear()
+        events = self.runlog(self.python_log(method='test_ghp_privateToken123456789'))
+        self.assertFalse(any(e.get('ci_proof') for e in events))
+
+    def test_python_exact_mirrored_copy_and_conflicting_single_failure(self):
+        valid = self.python_log()
+        self.runlog(valid)
+        self.runlog(valid)
+        findings = self.findings()
+        failures = [f for f in findings if f['kind'] == 'failure']
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(failures[0]['failed_attempt_count'], 1)
+        self.assertEqual(failures[0]['ci_evidence'][0]['proof']['assertion_count'], 1)
+        self.runlog(self.python_log(method='test_another_failure'))
+        self.assertFalse(any(f.get('ci_evidence') for f in self.findings()))
+        self.assertTrue(any(f.get('ci_evidence_gap') == 'conflicting_phase_receipts' for f in self.findings()))
+
+    def test_python_unordered_exit_and_unparsed_post_detail_never_proven(self):
+        phase = 'plugins/agent-computer-use/skills/macos-cua/tests/test_gate_hygiene.py'
+        valid = self.python_log()
+        earlier = f'test {phase} (0.5s, exit 1)\n'
+        terminal = f'failed: test {phase} (exit 1)\n'
+        detail = valid[len(earlier):-len(terminal)]
+        variants = [
+            earlier + terminal + detail,
+            detail + earlier + terminal,
+            terminal + detail + earlier,
+            valid.replace(terminal, 'integration: unrelated\nERROR: test_extra (test_gate_hygiene.Unknown.test_extra)\n' + terminal),
+            self.python_log(expression='self.assertTrue(*private_args)'),
+        ]
+        for n, body in enumerate(variants):
+            with self.subTest(n=n):
+                self.events.clear()
+                events = self.runlog(body)
+                self.assertFalse(any(e.get('ci_proof') for e in events))
+                self.assertFalse(any(f.get('ci_evidence') for f in self.findings()))
+                self.assertTrue(any(f['kind'] == 'failure' for f in self.findings()))
+
+    def test_python_malformed_detail_cannot_launder_phase_contradiction(self):
+        phase = 'plugins/agent-computer-use/skills/macos-cua/tests/test_gate_hygiene.py'
+        body = BLOCK + self.python_log().replace('Traceback (most recent call last):',
+                                                 f'test {phase} (0.1s, exit 0)\nTraceback (most recent call last):')
+        events = self.runlog(body)
+        self.assertFalse(any(e.get('ci_proof') for e in events))
+        self.assertTrue(any(e.get('ci_identity_gap') == 'conflicting_phase_receipts' for e in events))
+        self.assertFalse(any(f.get('ci_evidence') for f in self.findings()))
+
+    def test_python_mixed_failed_phase_remains_unresolved(self):
+        phase = 'scripts/test_other.py'
+        body = self.python_log() + f'test {phase} (0.1s, exit 1)\nfailed: test {phase} (exit 1)\n'
+        events = self.runlog(body)
+        api = self.api()
+        self.assertEqual(api.cause(PROJECT, run_ref=events[0]['run_ref'])['gap'], 'run_failure_coverage_incomplete')
+        exact = next(f for f in self.findings() if f.get('ci_evidence'))
+        selected = api.cause(PROJECT, issue_ids=[exact['finding_key']])
+        self.assertEqual(selected['status'], 'observed')
+        self.assertEqual(selected['unresolved_failures'], 1)
+
 
 if __name__ == '__main__':
     unittest.main()

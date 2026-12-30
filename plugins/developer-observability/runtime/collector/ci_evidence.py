@@ -135,3 +135,81 @@ def assertion(line, test, message, phase, log_line):
     return {'test': test, 'phase': phase, 'location': location, 'expected': expected, 'got': got,
             'fingerprint': fingerprint, 'observed': fact or UNKNOWN, 'log_line': log_line,
             **({'operands': operands} if operands is not None else {})}
+
+# Closed, small unittest grammar: a single complete direct truth assertion
+# from an explicitly failed Python test-file phase. No traceback payload,
+# arbitrary assertion operands, source expression or absolute path persists.
+_PY_FILE = re.compile(r'(?:plugins|scripts)/(?:[A-Za-z0-9_.+-]+/)*test_[A-Za-z0-9_]+\.py')
+_PY_FAIL = re.compile(r'FAIL: (test_[A-Za-z0-9_]{1,128}) \(([A-Za-z_][A-Za-z0-9_]{0,79})\.([A-Za-z_][A-Za-z0-9_]{0,79})\.([A-Za-z_][A-Za-z0-9_]{0,129})\)')
+_PY_FRAME = re.compile(r'File "([^"\r\n]{1,1024})", line ([1-9][0-9]{0,7}), in (test_[A-Za-z0-9_]{1,128})')
+_PY_ASSERTION = re.compile(r'self\.assert(True|False)\(.{1,2048}\)')
+_PY_SECRET_ID = re.compile(r'(?:^|[._/-])(?:sk|pk|rk|ghp|gho|ghs|xox[abpr]|glpat|AKIA)[-_A-Za-z0-9]{8,}')
+_PY_ERROR = {'True': 'AssertionError: False is not true',
+             'False': 'AssertionError: True is not false'}
+
+
+def python_phase(phase):
+    return (isinstance(phase, str) and len(phase) <= 256 and
+            _PY_FILE.fullmatch(phase) is not None and
+            not any(part in ('.', '..') for part in phase.split('/')) and
+            scrub(phase, 256) == phase and _PY_SECRET_ID.search(phase) is None)
+
+
+def python_assertion(phase, lines):
+    """Return only exact completed one-failure unittest receipt, else no proof.
+
+    The collector binds the block to matching nonzero phase exit receipts.
+    A duplicate FAIL banner before the unittest separator is the runner's
+    echo; multiple test blocks, extra errors, helper frames, malformed paths
+    or arbitrary exception/source details remain unresolved.
+    """
+    if not python_phase(phase) or not 7 <= len(lines) <= 40:
+        return None
+    # Require the canonical unittest traceback block and finished summary.
+    # Permit exactly one preceding runner banner of that same test.
+    rows = [(number, raw.strip()) for number, raw in lines if raw.strip()]
+    if len(rows) not in (10, 11):
+        return None
+    if len(rows) == 11:
+        if not _PY_FAIL.fullmatch(rows[0][1]) or rows[0][1] != rows[2][1]:
+            return None
+        rows = rows[1:]
+    if [rows[i][1] for i in (0, 2, 7)] != ['=' * 70, '-' * 70, '-' * 70]:
+        return None
+    if rows[3][1] != 'Traceback (most recent call last):':
+        return None
+    match = _PY_FAIL.fullmatch(rows[1][1])
+    frame = _PY_FRAME.fullmatch(rows[4][1])
+    expression = _PY_ASSERTION.fullmatch(rows[5][1])
+    if not (match and frame and expression and rows[6][1] == _PY_ERROR[expression[1]] and
+            re.fullmatch(r'Ran [1-9][0-9]{0,5} tests? in [0-9]{1,6}\.[0-9]{1,6}s', rows[8][1]) and
+            rows[9][1] == 'FAILED (failures=1)'):
+        return None
+    method, module, klass, suffix = match.groups()
+    raw_path, lineno, frame_method = frame.groups()
+    if (method != suffix or method != frame_method or phase.rsplit('/', 1)[-1] != module + '.py' or
+            any(part in ('.', '..') for part in raw_path.split('/')) or '\\' in raw_path or
+            not (raw_path == phase or raw_path.startswith('/') and raw_path.endswith('/' + phase))):
+        return None
+    test = f'{module}.{klass}.{method}'
+    if len(test) > 256 or scrub(test, 256) != test or _PY_SECRET_ID.search(test):
+        return None
+    # Accept only a syntactically single assertTrue/False expression; the
+    # expression may contain arbitrary private literals but is never exposed.
+    try:
+        import ast
+        expr = ast.parse(rows[5][1], mode='eval').body
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    if (not isinstance(expr, ast.Call) or not isinstance(expr.func, ast.Attribute) or
+            not isinstance(expr.func.value, ast.Name) or expr.func.value.id != 'self' or
+            expr.func.attr != 'assert' + expression[1] or len(expr.args) != 1 or expr.keywords or
+            isinstance(expr.args[0], ast.Starred)):
+        return None
+    expected = expression[1].lower()
+    got = 'false' if expected == 'true' else 'true'
+    location = f'{phase}:{lineno}'
+    observed = _PY_ERROR[expression[1]]
+    return {'test': test, 'phase': phase, 'location': location, 'expected': expected, 'got': got,
+            'fingerprint': digest(['unittest-truth/v1', test, location, expected, got]),
+            'observed': observed, 'log_line': rows[6][0], 'python_single_failure': True}

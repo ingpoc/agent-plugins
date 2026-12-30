@@ -1146,6 +1146,7 @@ def build(events, stats, now=None, include_tests=False, window_h=ACTIVE_WINDOW_H
     ci_outcomes, ci_assertions, ci_unresolved = defaultdict(set), defaultdict(set), defaultdict(set)
     ci_refs, unknown_ref_counts = defaultdict(set), set()
     ci_phase_outcomes = defaultdict(set)
+    python_single_failures = defaultdict(set)
     conflicting, phase_conflicts = set(), set()
     for event in session_events:
         if key := ci_evidence.identity_key(event.get('ci_conflict_identity')):
@@ -1162,6 +1163,8 @@ def build(events, stats, now=None, include_tests=False, window_h=ACTIVE_WINDOW_H
             if isinstance(proof := event.get('ci_proof'), dict):
                 test_key = (key, proof['phase'], proof['test'])
                 ci_assertions[test_key].add(proof['fingerprint'])
+                if proof.get('python_single_failure') is True:
+                    python_single_failures[(key, proof['phase'])].add((proof['test'], proof['fingerprint']))
                 if proof.get('assertion_count') is None:
                     unknown_ref_counts.add(test_key)
                 for reference in proof.get('assertion_refs', []):
@@ -1178,6 +1181,7 @@ def build(events, stats, now=None, include_tests=False, window_h=ACTIVE_WINDOW_H
                                         event['step']))
     conflicting.update(key for key, outcomes in ci_outcomes.items() if len(outcomes) > 1)
     phase_conflicts.update(key for (key, _), outcomes in ci_phase_outcomes.items() if len(outcomes) > 1)
+    phase_conflicts.update(key for (key, _), proofs in python_single_failures.items() if len(proofs) > 1)
     conflicting.update(phase_conflicts)
     conflicting.update(key for (key, _, _), assertions in ci_assertions.items() if len(assertions) > 1)
     for index, event in enumerate(session_events):
