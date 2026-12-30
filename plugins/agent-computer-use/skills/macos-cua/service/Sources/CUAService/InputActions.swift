@@ -464,8 +464,8 @@ final class InputActions: @unchecked Sendable {
     }
 
     /// Walk AX parents to the window and compare CGWindowID (Codex r9 #1).
-    private func elementBelongsToWindow(_ el: AXUIElement, windowID: CGWindowID) -> Bool {
-        guard windowID != 0 else { return true }
+    func elementBelongsToWindow(_ el: AXUIElement, windowID: CGWindowID) -> Bool {
+        guard windowID != 0 else { return false }
         var current: AXUIElement? = el
         for _ in 0..<64 {
             guard let node = current else { break }

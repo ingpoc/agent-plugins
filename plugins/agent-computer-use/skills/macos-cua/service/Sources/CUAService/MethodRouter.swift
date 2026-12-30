@@ -657,6 +657,11 @@ final class MethodRouter: @unchecked Sendable {
     private var allowUnlanded = false
     /// Test hook: force the pre-dispatch hit-test to miss.
     var testForceHitTestMiss = false
+    /// Test hook: window-ID lookup failed. `axBelongs` nil means the AX parent walk is unknown.
+    var testHitLookupFailed = false
+    var testHitAXBelongs: Bool?
+    var testHitPID: pid_t = 0
+    var testHitResolvedWindowID: CGWindowID?
     /// Test hook: unit tests have no bundled runtime contract.
     var testSkipRuntimeContract = false
 
@@ -703,6 +708,13 @@ final class MethodRouter: @unchecked Sendable {
         )
         lastLanding = landing
         if gate { try requireLanded(landing) }
+        // Landing proves the overlay drew. It does not prove the window under
+        // the point is the target, so the hit gate still runs before the press.
+        if gate {
+            try requireSafeTarget(
+                point: landing.point, windowID: windowID, axBounds: axBounds, elementFrame: nil
+            )
+        }
         await cursorOverlay.dwellBeforeAct()
         return landing.point
     }
@@ -717,7 +729,7 @@ final class MethodRouter: @unchecked Sendable {
         if allowUnlanded { return }
         let window = axBounds ?? cursorOverlay.windowBounds(windowID)
         let onscreen = cursorOverlay.windowIsOnscreen(windowID)
-        let hit = !testForceHitTestMiss && hitTestMatches(point: point, windowID: windowID)
+        let hit = !testForceHitTestMiss && (hitTestMatchesProbe(windowID: windowID) ?? hitTestMatches(point: point, windowID: windowID))
         if let reason = DispatchGate.refusal(
             window: window, point: point, element: elementFrame,
             windowOnscreen: onscreen, hitMatches: hit
@@ -736,13 +748,25 @@ final class MethodRouter: @unchecked Sendable {
         var hit: AXUIElement?
         let err = AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit)
         guard err == .success, let hit else { return false }
-        var pid: pid_t = 0
-        AXUIElementGetPid(hit, &pid)
         var wid: CGWindowID = 0
-        if _CGSGetWindowID(hit, &wid) == .success, windowID != 0 {
-            return wid == windowID
-        }
-        return pid != 0
+        let resolved: CGWindowID? = (_CGSGetWindowID(hit, &wid) == .success && wid != 0) ? wid : nil
+        let belongs: Bool? = resolved == nil ? inputActions.elementBelongsToWindow(hit, windowID: windowID) : nil
+        return DispatchGate.hitAllowsPress(
+            targetWindowID: windowID,
+            resolvedWindowID: resolved,
+            elementBelongsToTarget: belongs
+        )
+    }
+
+    /// Probe path used by tests. Kept next to the live lookup so the gate
+    /// decision stays in one function.
+    private func hitTestMatchesProbe(windowID: CGWindowID) -> Bool? {
+        guard testHitLookupFailed || testHitResolvedWindowID != nil else { return nil }
+        return DispatchGate.hitAllowsPress(
+            targetWindowID: windowID,
+            resolvedWindowID: testHitLookupFailed ? nil : testHitResolvedWindowID,
+            elementBelongsToTarget: testHitAXBelongs
+        )
     }
 
     @MainActor
@@ -1030,6 +1054,10 @@ final class MethodRouter: @unchecked Sendable {
             windowID: resolved.windowID,
             axBounds: snapshot.windowFrame,
             targetSize: target?.frame.size
+        )
+        try requireSafeTarget(
+            point: aimPoint, windowID: resolved.windowID,
+            axBounds: snapshot.windowFrame, elementFrame: target?.frame
         )
 
         let clickCount = max(1, min(req.paramInt("click_count") ?? 1, 3))

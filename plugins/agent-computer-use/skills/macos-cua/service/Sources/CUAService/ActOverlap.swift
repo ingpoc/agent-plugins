@@ -51,6 +51,21 @@ enum DispatchGate {
         return nil
     }
 
+    /// Fail closed. A press is allowed only when the window under the point
+    /// is the target window, or the hit element provably belongs to it.
+    /// A failed window-ID lookup is not evidence of a match.
+    static func hitAllowsPress(
+        targetWindowID: CGWindowID,
+        resolvedWindowID: CGWindowID?,
+        elementBelongsToTarget: Bool?
+    ) -> Bool {
+        guard targetWindowID != 0 else { return false }
+        if let resolvedWindowID, resolvedWindowID != 0 {
+            return resolvedWindowID == targetWindowID
+        }
+        return elementBelongsToTarget == true
+    }
+
     /// Aim at the middle of the part of the element that is inside the window.
     /// A document taller than its window must not aim below the visible page.
     static func visibleAim(window: CGRect, element: CGRect) -> CGPoint {
