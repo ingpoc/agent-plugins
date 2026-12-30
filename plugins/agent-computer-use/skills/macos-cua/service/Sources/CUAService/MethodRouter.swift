@@ -72,7 +72,7 @@ final class MethodRouter: @unchecked Sendable {
         return nil
     }
 
-    private static func currentScreenFailure() -> (errorType: String, hint: String)? {
+    static func currentScreenFailure() -> (errorType: String, hint: String)? {
         screenFailure(
             sessionDictionary: { CGSessionCopyCurrentDictionary() as? [String: Any] },
             displayIsAsleep: { CGDisplayIsAsleep(CGMainDisplayID()) != 0 }
@@ -126,7 +126,7 @@ final class MethodRouter: @unchecked Sendable {
                 return .error(id: request.id, code: -32603, message: error.localizedDescription)
             }
         }
-        if request.method != "runtime_contract", let p = PermissionGate.missing(for: request.method) {
+        if request.method != "runtime_contract", let p = missingPermission(request.method) {
             // Revoked/missing consent: fail fast instead of hanging on AX / HID calls.
             await MainActor.run { PermissionCenter.shared.refresh() }
             return .error(id: request.id, code: PermissionGate.errorCode, message: PermissionGate.message(p))
@@ -145,7 +145,7 @@ final class MethodRouter: @unchecked Sendable {
         if isAction { cursorOverlay.beginAction(request.method) }
         defer { if isAction { cursorOverlay.endAction(request.method) } }
         do {
-            if Self.appWindowMethods.contains(request.method), let failure = Self.currentScreenFailure() {
+            if Self.appWindowMethods.contains(request.method), let failure = screenFailureCheck() {
                 throw RPCMethodError(code: -32002, message: failure.hint, errorType: failure.errorType, hint: failure.hint)
             }
             let result = try await dispatch(request)
@@ -664,6 +664,12 @@ final class MethodRouter: @unchecked Sendable {
     var testHitResolvedWindowID: CGWindowID?
     /// Test hook: unit tests have no bundled runtime contract.
     var testSkipRuntimeContract = false
+    /// Production permission check. Tests replace this so the hit-test gate
+    /// does not depend on the host's Accessibility grant.
+    var missingPermission: (String) -> ACUPermission? = { PermissionGate.missing(for: $0) }
+    /// Production screen and session check. Tests replace this so a locked
+    /// or sleeping host cannot hide the hit-test result.
+    var screenFailureCheck: () -> (errorType: String, hint: String)? = { MethodRouter.currentScreenFailure() }
 
     /// Error code for a press refused because the tip did not land.
     static let cursorNotLandedCode = -32010
