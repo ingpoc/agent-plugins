@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.54
+
+- Compact `find` hits include the permitted record's current `revision` for `append_event.expected_revision`, avoiding a redundant `get` before recording application. Concurrent corrections still fail closed on stale revisions; existing task-outcome rebase and 1200-byte find budget are unchanged.
+
 ## 0.1.53
 
 - `setup` reuses a runtime only when the locked interpreter runs. `setup --repair` rebuilds a mismatched or unusable runtime. Bound `doctor` failures name a quoted chmod, symlink replace, or `cp` from a sibling `.bak`. Corrupt or unreadable `binding.json` and a missing ledger directory return structured `UNAVAILABLE`. Missing-binding remediations use lowercase example `init` values, or `bind` to the recorded ledger directory when that ledger already exists. Restore from a sibling `.bak` requires that backup to already exist. MCP `serve` stays up and returns sanitized `LEDGER_UNAVAILABLE` without host paths when the bound ledger or runtime will not open. Invalid UTF-8 or unreadable bytes in `binding.json`, `ledger-location.json`, or runtime `.ready` return structured `UNAVAILABLE` on the owner CLI and stay sanitized on MCP. `init` stores the resolved ledger directory. Owner CLI commands map filesystem read failures, including symlink loops, to structured `UNAVAILABLE` without a traceback.
