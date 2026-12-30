@@ -1,5 +1,6 @@
 """Opt-in qualification proof taxonomy, provenance, matrix completeness, privacy."""
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -44,27 +45,39 @@ class QualificationTests(unittest.TestCase):
         return {**self.common, 'kind': 'finish', 'ts': now(), **changes}
 
     def row(self, cell='field', **changes):
-        facts = {'target_markers': 0, 'other_markers': 1} if cell == 'field' else {}
-        return {**self.common, 'kind': 'cell', 'ts': now(), 'cell': cell, 'target': 'AXTextField',
+        facts = {'target_markers':0,'other_markers':1} if cell == 'field' else {
+            'text_type': {'target_markers':0}, 'text_batch': {'target_markers':0},
+            'phone_type': {'target_markers':0}, 'slider': {'requested_value':73,'observed_value':50},
+            'drag': {'down':0,'up':0,'moves':0,'window_zero_moves':10},
+            'button': {'callbacks':0}, 'toggle': {'callbacks':0},
+        }.get(cell, {key:False for key in q.CELL_RULES[cell][2] if q.FACTS[key]=='bool'})
+        return {**self.common, 'kind': 'cell', 'ts': now(), 'cell': cell, 'target': q.CELL_RULES[cell][0],
                 'observed': 'wrong_target', 'receipt': {'ok': True, 'verified': True, 'dispatched': 'unknown'},
-                'independent': 'fail', 'proof': 'combined', 'facts': facts, 'blocked': None, **changes}
+                'independent': 'fail', 'proof': sorted(q.CELL_RULES[cell][1])[0], 'facts': facts, 'blocked': None, **changes}
 
     def passing(self, cell):
-        facts = {
-            'field': {'target_markers': 1, 'other_markers': 0},
-            'slider': {'requested_value': 73, 'observed_value': 73},
-            'drag': {'down': 1, 'up': 1, 'moves': 10},
-            **{c: {'offset_changed': True, 'direction_match': True} for c in ('scroll', 'text_page', 'phone_scroll')},
-        }.get(cell, {})
-        negative = cell in q.NEGATIVE
+        allowed=q.CELL_RULES[cell][2]
+        facts={key: True for key in allowed if q.FACTS[key]=='bool'}
+        facts.update({
+            'text_type': {'target_markers':1,'other_markers':0},
+            'text_batch': {'target_markers':3,'other_markers':0},
+            'field': {'target_markers':1,'other_markers':0},
+            'button': {'callbacks':1}, 'toggle': {'callbacks':1},
+            'slider': {'requested_value':73,'observed_value':73,'callbacks':1},
+            'drag': {'down':1,'up':1,'moves':10,'window_zero_moves':0,'callbacks':1},
+            'phone_type': {'target_markers':1,'other_markers':0},
+        }.get(cell,{}))
+        negative=cell in q.NEGATIVE
+        nondispatch=negative or cell in q.READ_ONLY
         return self.row(cell, observed='safe_refusal' if negative else 'intended_effect',
-                        receipt={'ok': not negative, 'verified': not negative, 'dispatched': not negative},
+                        receipt={'ok':not negative,'verified':not negative,'dispatched':not nondispatch},
                         independent='pass', facts=facts)
 
     def collect(self, rows=None, *, extra=None, raw=None, missing=False):
         path = self.root / 'receipts.jsonl'
         if not missing:
             path.write_text(raw if raw is not None else ''.join(json.dumps(row)+'\n' for row in rows or []))
+            path.chmod(0o600)
         specs = [{'type': 'qualification', 'path': str(path), 'project': P, 'source': S}] + (extra or [])
         stats = {}
         events = [e for spec in specs for e in iter_spec(spec, stats)]
@@ -179,7 +192,7 @@ class QualificationTests(unittest.TestCase):
         self.assertRaises(ValueError,q.strict_json,'{"x":NaN}')
 
     def test_all_blockers_bounded_wire_preserves_all_cells(self):
-        rows=[self.manifest()]+[self.row(c,facts={}) for c in q.CELLS]+[self.finish()]
+        rows=[self.manifest()]+[self.row(c) for c in q.CELLS]+[self.finish()]
         result=self.query(self.collect(rows))
         for mode in ('structured','text'):
             result_wire=cause_result(result,mode)
@@ -249,6 +262,120 @@ class QualificationTests(unittest.TestCase):
                            ('scroll',{'offset_changed':True,'direction_match':False})):
             self.assertIsNone(q.validate({**self.passing(cell),'facts':facts}))
         self.assertIsNone(q.validate({**self.passing('missing_label'),'receipt':{'ok':True,'verified':True,'dispatched':True}}))
+
+    def test_every_cell_exact_policy_and_unknown_dispatch(self):
+        self.assertEqual(set(q.CELL_RULES),set(q.CELLS))
+        for cell in q.CELLS:
+            with self.subTest(cell=cell):
+                row=self.passing(cell)
+                self.assertIsNotNone(q.validate(row))
+                self.assertIn(q.cell_status(row),('pass','safety_pass'))
+                wrong='island' if row['target']!='island' else 'app'
+                self.assertIsNone(q.validate({**row,'target':wrong}))
+                bad_proof=next(proof for proof in q.PROOFS if proof not in q.CELL_RULES[cell][1])
+                self.assertIsNone(q.validate({**row,'proof':bad_proof}))
+                self.assertIsNone(q.validate({**row,'facts':{}}))
+                self.assertIsNone(q.validate({**row,'facts':{**row['facts'],'unrelated':True}}))
+                unknown={**row,'receipt':{**row['receipt'],'dispatched':'unknown'}}
+                if cell in q.NEGATIVE:
+                    self.assertIsNone(q.validate(unknown))
+                    self.assertIsNone(q.validate({**row,'facts':{**row['facts'],'forbidden_absent':False}}))
+                else:
+                    self.assertIsNotNone(q.validate(unknown))
+                    self.assertEqual(q.cell_status(unknown),'unverified')
+                self.assertIsNotNone(q.validate(self.row(cell)))
+                self.assertEqual(q.cell_status(self.row(cell)),'false_success')
+                self.assertIsNone(q.validate({**row,'independent':'fail','observed':'no_effect'}))
+                # All Boolean requirements are mandatory or contradictory above.
+                for fact,value in row['facts'].items():
+                    if type(value) is bool:
+                        self.assertIsNone(q.validate({**row,'facts':{**row['facts'],fact:False}}))
+
+    def test_six_original_complete_run_counterexamples(self):
+        manifest=self.manifest()
+        base=[self.passing(c) for c in q.CELLS]
+        changes={
+            'field':{'receipt':{'ok':True,'verified':True,'dispatched':'unknown'}},
+            'missing_label':{'facts':{'forbidden_absent':False}},
+            'text_click':{'target':'island','proof':'runtime_contract'},
+            'drag':{'facts':{'down':1,'up':1,'moves':10,'callbacks':0,'window_zero_moves':10}},
+        }
+        for cell,patch in changes.items():
+            with self.subTest(cell=cell):
+                rows=[manifest]+[{**r,**patch} if r['cell']==cell else r for r in base]+[self.finish()]
+                result=self.query(self.collect(rows))
+                self.assertEqual(result['release_gate'],'hold')
+                if cell!='field':
+                    self.assertEqual(result['rebuild_gate'],'hold_incomplete')
+        old=(datetime.now(timezone.utc)-timedelta(days=3)).isoformat().replace('+00:00','Z')
+        result=self.query(self.collect([{**manifest,'ts':old}]+[{**r,'ts':old} for r in base]+[self.finish()]))
+        self.assertEqual(result['freshness'],'stale')
+        self.assertEqual(result['rebuild_gate'],'hold_incomplete')
+        self.assertEqual(result['release_gate'],'hold')
+        rows=[manifest]+base+[self.finish()]
+        api=self.collect(rows)
+        # Test actual explicitly configured source permission through iter_spec.
+        path=self.root/'receipts.jsonl';path.chmod(0o666);self.root.chmod(0o777)
+        try:
+            stats={};ev=list(iter_spec({'type':'qualification','path':str(path),'project':P,'source':S},stats))
+            self.assertEqual(ev,[])
+            self.assertFalse(stats[S]['read'])
+        finally:self.root.chmod(0o700);path.chmod(0o600)
+        path.chmod(0o644)
+        stats={};ev=list(iter_spec({'type':'qualification','path':str(path),'project':P,'source':S},stats))
+        self.assertEqual(ev,[])
+        path.chmod(0o600)
+
+    def test_collector_coverage_missing_cannot_fallback_to_primary(self):
+        api=self.collect([self.manifest()]+[self.passing(c) for c in q.CELLS]+[self.finish()])
+        doc=json.loads(json.dumps(self.doc))
+        (self.primary/'findings.json').write_text(json.dumps({k:v for k,v in doc.items() if k!='qualification_index'}))
+        for key in ('coverage','coverage_details','coverage_gaps','coverage_gap_scope'):
+            doc.pop(key,None)
+        (self.out/'findings.json').write_text(json.dumps(doc))
+        result=self.query(api)
+        self.assertEqual(result['source_state'],'unknown')
+        self.assertEqual(result['rebuild_gate'],'hold_incomplete')
+        self.assertEqual(result['release_gate'],'hold')
+
+    def test_source_symlink_hardlink_and_parent_permission_refuse(self):
+        self.collect([self.row()])
+        path=self.root/'receipts.jsonl'
+        real=self.root/'actual.jsonl';path.rename(real);path.symlink_to(real)
+        spec={'type':'qualification','path':str(path),'project':P,'source':S}
+        for variant in ('symlink','hardlink','0777 parent'):
+            with self.subTest(variant=variant):
+                if variant=='hardlink':
+                    path.unlink();os.link(real,path)
+                if variant=='0777 parent':
+                    path.unlink();real.rename(path);self.root.chmod(0o777)
+                stats={}
+                self.assertFalse(list(iter_spec(spec,stats)))
+                self.assertFalse(stats[S]['read'])
+        self.root.chmod(0o700)
+
+    def test_max_legal_selected_detail_wire_both_origins(self):
+        for origin in ('live','historical'):
+            rows=[]
+            for c in q.CELLS:
+                # All legal fields at largest safe integer/boolean values; a
+                # real negative fact preserved for an independent failure.
+                row=self.row(c,origin=origin,version='9999.9999.9999')
+                facts={k:(False if q.FACTS[k]=='bool' else 100 if q.FACTS[k]=='slider' else 10000) for k in q.CELL_RULES[c][2]}
+                if c=='slider':facts['observed_value']=99
+                row['facts']=facts
+                self.assertIsNotNone(q.validate(row),c)
+                rows.append(row)
+            api=self.collect(rows)
+            ref=q.run_ref(q.identity(P,S,rows[0]))
+            for c in q.CELLS:
+                result=self.query(api,run_ref=ref,cell=c)
+                for mode in ('structured','text'):
+                    wire=cause_result(result,mode)
+                    body=wire.structured_content if mode=='structured' else json.loads(wire.content[0].text)
+                    self.assertLessEqual(len(wire.model_dump_json(by_alias=True,exclude_none=True).encode()),1420)
+                    self.assertEqual(body['cell'],c)
+                    self.assertEqual(body['facts'],next(r['facts'] for r in rows if r['cell']==c))
 
 
 if __name__ == '__main__':

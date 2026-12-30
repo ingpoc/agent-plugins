@@ -1092,6 +1092,38 @@ def known_sources(home=None, *, include_project_dirs=True):
     return specs
 
 
+@contextmanager
+def _open_private_qualification(path):
+    """Explicit source permission and pinned private regular file."""
+    parent = Path(path).parent
+    dfd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        before_dir = os.fstat(dfd)
+        if before_dir.st_uid != os.getuid() or stat.S_IMODE(before_dir.st_mode) != 0o700:
+            raise OSError(errno.EACCES, 'qualification directory not private')
+        fd = os.open(Path(path).name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=dfd)
+        try:
+            before = os.fstat(fd)
+            if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid()
+                    or stat.S_IMODE(before.st_mode) != 0o600 or before.st_nlink != 1):
+                raise OSError(errno.EACCES, 'qualification source not private')
+            with os.fdopen(fd, 'rb', closefd=False) as handle:
+                yield handle, before
+            after = os.stat(Path(path).name, dir_fd=dfd, follow_symlinks=False)
+            after_dir = parent.lstat()
+            if ((before.st_dev, before.st_ino, before.st_mode, before.st_uid, before.st_nlink,
+                 before.st_size, before.st_mtime_ns) !=
+                (after.st_dev, after.st_ino, after.st_mode, after.st_uid, after.st_nlink,
+                 after.st_size, after.st_mtime_ns)
+                or (before_dir.st_dev, before_dir.st_ino, before_dir.st_mode, before_dir.st_uid) !=
+                (after_dir.st_dev, after_dir.st_ino, after_dir.st_mode, after_dir.st_uid)):
+                raise OSError(errno.EACCES, 'qualification source changed during read')
+        finally:
+            os.close(fd)
+    finally:
+        os.close(dfd)
+
+
 def iter_qualification(path, project, source, stats):
     """Explicit bounded schema only, never generic JSONL authority."""
     from . import qualification
@@ -1102,7 +1134,10 @@ def iter_qualification(path, project, source, stats):
             or len(source) > 40):
         item['skipped'] += 1
         return
-    with _open_regular(path) as (handle, before):
+    # No trusted records leave the adapter until final owner/mode/inode
+    # checks pass. Bounded input cap keeps buffering finite.
+    validated = []
+    with _open_private_qualification(path) as (handle, before):
         if before.st_size > 8_000_000:
             item['skipped'] += 1
             return
@@ -1125,15 +1160,13 @@ def iter_qualification(path, project, source, stats):
                 item['skipped'] += 1
                 continue
             step = row.get('cell') or row['kind']
-            event = _event(stats, project=project, source=source, kind='qualification_record', step=step,
-                           error=False, ts=ts, duration_ms=None, message='',
-                           where='qualification:' + qualification.digest(row)[:24])
-            event['qualification_record'] = row
-            yield event
-        after = path.stat()
-        if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
-                after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
-            item['skipped'] += 1
+            validated.append((step, ts, row))
+    for step, ts, row in validated:
+        event = _event(stats, project=project, source=source, kind='qualification_record', step=step,
+                       error=False, ts=ts, duration_ms=None, message='',
+                       where='qualification:' + qualification.digest(row)[:24])
+        event['qualification_record'] = row
+        yield event
 
 
 ADAPTERS = {'jsonl': iter_jsonl, 'textlog': iter_textlog, 'junit': iter_junit, 'checklog': iter_checklog,

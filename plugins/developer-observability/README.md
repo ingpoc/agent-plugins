@@ -115,13 +115,13 @@ and screenshots remain private, not in this public repository.
 `observability_diagnose(project_id="agent-plugins", format="qualification")`
 returns one prepared qualification run, or a bounded list of run references
 when more than one is retained. Select `run_ref` and optionally
-`qualification_cell` (and the returned `snapshot_id`) for a single cell's
-typed effect evidence. This is separate from CI `format="cause"` and the
+`qualification_cell` for a single cell's
+typed effect evidence (pass the returned `snapshot` as `snapshot_id`). This is separate from CI `format="cause"` and the
 ordinary diagnosis view. The all-cell overview is bounded to a 3 KB wire
 budget; selected evidence retains the 1.5 KB cause budget. Counts and every
 required cell status remain present even if optional clues are omitted.
 
-No automatic source enrollment. An operator may explicitly configure a local
+No automatic source enrollment. The adapter requires an owner-only 0700 parent and 0600 regular single-link file; symlinks and changed permissions or identity during collection refuse. An operator may explicitly configure a local
 collector source of type `qualification`, project `agent-plugins`, and source
 `agent-plugins:acu-qualification` (one private JSONL path). The optional
 `runtime/qualification_emit.py` helper writes a manifest for the fixed
@@ -135,7 +135,13 @@ paths, or personal coordinates are accepted as evidence.
 Before another qualification build, finish every safely independent required
 cell or explicitly record its blocked reason. A blocked, unverified, missing,
 or failed cell cannot qualify a release. A receipt-only success is not an
-independent effect. An earlier input must never be retried merely to complete
+independent effect. Each cell has a fixed target, proof class and required
+positive/negative facts in `collector.qualification.CELL_RULES`. Mutations
+need explicit dispatched and verified success in addition to independent
+effect; read-only gates require explicit no dispatch. Negative safety cells
+need independent forbidden-effect absence and no dispatch (takeover also
+needs observed participation). Old observations cannot be made fresh by a
+new finish receipt. An earlier input must never be retried merely to complete
 the matrix. An interrupted or conflicting run holds the rebuild gate. A fresh
 run on another build never overwrites prior failure evidence. Imported legacy
 fixture rows retain receipt recording time only; original run/time and

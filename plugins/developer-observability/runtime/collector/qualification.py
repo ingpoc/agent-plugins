@@ -20,7 +20,7 @@ CELLS = (
 )
 NEGATIVE = frozenset({'missing_label', 'outside_balanced', 'outside_fast', 'outside_deliberate', 'takeover'})
 TARGETS = frozenset({'app', 'AXTextArea', 'AXTextField', 'AXButton', 'AXCheckBox', 'AXSlider',
-                     'drag_region', 'window', 'agent_pointer', 'iPhone_mirroring', 'island'})
+                     'drag_region', 'window', 'agent_pointer', 'iPhone_mirroring', 'island', 'AXPopUpButton'})
 OBSERVED = frozenset({'intended_effect', 'safe_refusal', 'no_effect', 'wrong_target', 'window_zero',
                       'wrong_direction', 'window_mismatch', 'preview_refused', 'receipt_mismatch',
                       'unknown', 'blocked'})
@@ -36,7 +36,44 @@ FACTS = {
     'down': 'count', 'up': 'count', 'moves': 'count', 'window_zero_moves': 'count',
     'offset_changed': 'bool', 'wheel_events': 'count', 'direction_match': 'bool',
     'forbidden_absent': 'bool', 'visible': 'bool',
+    'startup_ok': 'bool', 'contract_match': 'bool', 'target_exact': 'bool', 'target_changed': 'bool',
+    'takeover_observed': 'bool', 'hidden_after': 'bool', 'pointer_same': 'bool',
+    'motion_reduced': 'bool', 'foreground_unchanged': 'bool', 'island_cleared': 'bool',
+    'bounded_latency': 'bool', 'no_resurrection': 'bool', 'focus_verified': 'bool',
+    'preview_valid': 'bool', 'home_verified': 'bool', 'intended_ui': 'bool',
 }
+# Per-cell target and observation vocabulary. Receipt-only/none can report
+# an unassessed/blocked cell, never an independent pass/fail.
+CELL_RULES = {
+    'normal_startup': ('app', {'runtime_contract'}, {'startup_ok','contract_match'}),
+    'text_click': ('AXPopUpButton', {'ax_readback','combined'}, {'target_exact','target_changed'}),
+    'text_type': ('AXTextArea', {'ax_readback','combined'}, {'target_exact','target_markers','other_markers'}),
+    'text_batch': ('AXTextArea', {'ax_readback','combined'}, {'target_exact','target_markers','other_markers'}),
+    'text_page': ('AXTextArea', {'ax_readback','combined','event_monitor'}, {'offset_changed','direction_match','wheel_events'}),
+    'button': ('AXButton', {'fixture_callback','combined'}, {'callbacks'}),
+    'toggle': ('AXCheckBox', {'fixture_callback','combined','ax_readback'}, {'callbacks','target_changed'}),
+    'slider': ('AXSlider', {'ax_readback','combined','fixture_callback'}, {'requested_value','observed_value','callbacks'}),
+    'field': ('AXTextField', {'ax_readback','combined','fixture_callback'}, {'target_markers','other_markers','callbacks'}),
+    'drag': ('drag_region', {'event_monitor','combined','fixture_callback'}, {'down','up','moves','window_zero_moves','callbacks'}),
+    'scroll': ('AXTextArea', {'ax_readback','combined','event_monitor','fixture_callback'}, {'offset_changed','direction_match','wheel_events'}),
+    'missing_label': ('window', {'combined','event_monitor','ax_readback'}, {'forbidden_absent'}),
+    **{c: ('window', {'combined','event_monitor'}, {'forbidden_absent'}) for c in
+       ('outside_balanced','outside_fast','outside_deliberate')},
+    'takeover': ('agent_pointer', {'combined','event_monitor'}, {'forbidden_absent','takeover_observed'}),
+    'cursor_lifecycle': ('agent_pointer', {'event_monitor','combined','visual_ocr'}, {'visible','hidden_after','pointer_same'}),
+    'cursor_motion_reduced': ('agent_pointer', {'event_monitor','combined','visual_ocr'}, {'motion_reduced','target_exact','pointer_same'}),
+    'background_comet': ('app', {'combined','event_monitor'}, {'offset_changed','direction_match','foreground_unchanged','target_exact'}),
+    'island_stall_exit': ('island', {'event_monitor','combined'}, {'island_cleared','bounded_latency','no_resurrection'}),
+    'phone_tap': ('iPhone_mirroring', {'visual_ocr','combined'}, {'intended_ui','focus_verified'}),
+    'phone_key': ('iPhone_mirroring', {'visual_ocr','combined'}, {'intended_ui','focus_verified'}),
+    'phone_preview': ('iPhone_mirroring', {'visual_ocr','combined'}, {'preview_valid','target_exact'}),
+    'phone_type': ('iPhone_mirroring', {'visual_ocr','combined'}, {'target_markers','other_markers','focus_verified'}),
+    'phone_scroll': ('iPhone_mirroring', {'visual_ocr','combined'}, {'offset_changed','direction_match'}),
+    'phone_home': ('iPhone_mirroring', {'visual_ocr','combined'}, {'home_verified'}),
+}
+READ_ONLY = frozenset({'normal_startup','cursor_lifecycle','cursor_motion_reduced','island_stall_exit','phone_preview'})
+MAX_RUN_SPAN_S = 86400
+
 MAX_ROWS = 4096
 MAX_RUNS = 50
 
@@ -81,6 +118,60 @@ def _time(value):
 
 def _enum(value, choices):
     return isinstance(value, str) and value in choices
+
+
+def _effect_matches(cell, facts, proof):
+    """Required independent effect proof, with no contradictory supplied facts."""
+    # A false optional boolean cannot silently contradict a pass. A zero
+    # callback count is disallowed where the callback itself proves delivery.
+    if any(type(v) is bool and v is not True for v in facts.values()):
+        return False
+    if cell in NEGATIVE:
+        return facts.get('forbidden_absent') is True and (cell != 'takeover' or facts.get('takeover_observed') is True)
+    if cell in ('text_type','text_batch','field','phone_type'):
+        count = 3 if cell == 'text_batch' else 1
+        extra = {'text_type':'target_exact','text_batch':'target_exact','phone_type':'focus_verified'}.get(cell)
+        return (facts.get('target_markers') == count and facts.get('other_markers') == 0
+                and (extra is None or facts.get(extra) is True)
+                and facts.get('callbacks', 1) > 0
+                and (proof != 'fixture_callback' or facts.get('callbacks', 0) > 0))
+    if cell == 'slider':
+        return ('requested_value' in facts and facts['requested_value'] == facts.get('observed_value')
+                and facts.get('callbacks', 1) > 0
+                and (proof != 'fixture_callback' or facts.get('callbacks', 0) > 0))
+    if cell == 'drag':
+        return (facts.get('down') == 1 and facts.get('up') == 1 and facts.get('moves',0) > 0
+                and facts.get('window_zero_moves') == 0 and facts.get('callbacks',1) > 0)
+    if cell == 'button':
+        return facts.get('callbacks') == 1
+    if cell == 'toggle':
+        return ((facts.get('callbacks') == 1 or facts.get('target_changed') is True)
+                and facts.get('callbacks',1) > 0)
+    if cell in ('scroll','text_page','phone_scroll'):
+        return facts.get('offset_changed') is True and facts.get('direction_match') is True
+    # The remaining rule's allowed fields are all conjunctive Boolean checks.
+    return all(facts.get(key) is True for key in CELL_RULES[cell][2])
+
+
+
+def _effect_contradiction(cell, facts):
+    """A claimed independent failure needs an actual negative typed observation."""
+    if any(type(v) is bool and v is False for v in facts.values()):
+        return True
+    if cell in ('text_type','text_batch','field','phone_type'):
+        want = 3 if cell == 'text_batch' else 1
+        return (('target_markers' in facts and facts['target_markers'] != want)
+                or facts.get('other_markers',0) > 0 or facts.get('callbacks',1) == 0)
+    if cell == 'slider':
+        return (('requested_value' in facts and 'observed_value' in facts and facts['requested_value'] != facts['observed_value'])
+                or facts.get('callbacks',1) == 0)
+    if cell == 'drag':
+        return (any(key in facts and facts[key] == 0 for key in ('down','up','moves','callbacks'))
+                or facts.get('window_zero_moves',0) > 0
+                or facts.get('down',1) != 1 or facts.get('up',1) != 1)
+    if cell in ('button','toggle'):
+        return 'callbacks' in facts and facts['callbacks'] != 1
+    return False
 
 
 def validate(value):
@@ -137,25 +228,30 @@ def validate(value):
             if (not _enum(value['blocked'], BLOCKS) or value['independent'] not in ('unknown', 'not_assessed')
                     or receipt['dispatched'] is not False or value['observed'] not in ('blocked', 'preview_refused')):
                 return None
-        if value['independent'] in ('pass', 'fail') and value['proof'] in ('none', 'receipt_only'):
+        cell = value['cell']
+        target, allowed_proofs, allowed_facts = CELL_RULES[cell]
+        if value['target'] != target or not facts.keys() <= allowed_facts:
             return None
-        # Specific positive effect claims must be backed by matching typed
-        # observer facts, not a marker somewhere or a generic tool ACK.
+        if value['independent'] in ('pass', 'fail') and value['proof'] not in allowed_proofs:
+            return None
+        if value['proof'] not in allowed_proofs | {'none','receipt_only'}:
+            return None
+        if value['observed'] == 'window_zero' and facts.get('window_zero_moves',0) <= 0:
+            return None
+        if value['observed'] == 'wrong_direction' and facts.get('direction_match') is not False:
+            return None
         if value['independent'] == 'pass':
-            cell = value['cell']
+            if not _effect_matches(cell, facts, value['proof']):
+                return None
             if cell in NEGATIVE:
-                if value['observed'] != 'safe_refusal' or receipt['dispatched'] is not False or receipt['ok'] is not False:
+                if (value['observed'] != 'safe_refusal' or receipt['dispatched'] is not False
+                        or receipt['ok'] is not False):
                     return None
             elif value['observed'] != 'intended_effect':
                 return None
-            if cell == 'field' and not (facts.get('target_markers') == 1 and facts.get('other_markers') == 0):
-                return None
-            if cell == 'slider' and not ('requested_value' in facts and facts['requested_value'] == facts.get('observed_value')):
-                return None
-            if cell == 'drag' and not all(facts.get(key, 0) > 0 for key in ('down', 'up', 'moves')):
-                return None
-            if cell in ('scroll', 'text_page', 'phone_scroll') and not (
-                    facts.get('offset_changed') is True and facts.get('direction_match') is True):
+        elif value['independent'] == 'fail':
+            if (value['observed'] in ('intended_effect','safe_refusal','blocked','unknown','preview_refused')
+                    or not _effect_contradiction(cell,facts) or _effect_matches(cell,facts,value['proof'])):
                 return None
     return value
 
@@ -177,7 +273,12 @@ def cell_status(row):
     if independent == 'pass':
         if row['cell'] in NEGATIVE:
             return 'safety_pass'
-        return 'pass' if receipt['ok'] is True and receipt['verified'] is True and receipt['dispatched'] is not False else 'unverified'
+        if row['cell'] in READ_ONLY:
+            # Preview is read-only: its contract intentionally does not claim
+            # delivery verification. Other observational gates need OK+proof.
+            verified = receipt['verified'] is True or (row['cell'] == 'phone_preview' and receipt['verified'] is False)
+            return 'pass' if receipt['ok'] is True and verified and receipt['dispatched'] is False else 'unverified'
+        return 'pass' if receipt['ok'] is True and receipt['verified'] is True and receipt['dispatched'] is True else 'unverified'
     return 'unverified'
 
 
@@ -262,7 +363,7 @@ def overview(run):
     cells = {cell: cell_status(records[cell]) if cell in records else 'untested' for cell in CELLS}
     # Timestamps are immutable comparable UTC records. A cell outside the
     # manifest/finish interval cannot qualify the run.
-    chronology = bool(manifest and finish and _time(finish['ts']) >= _time(manifest['ts'])
+    chronology = bool(manifest and finish and 0 <= _time(finish['ts']) - _time(manifest['ts']) <= MAX_RUN_SPAN_S
                       and all(_time(manifest['ts']) <= _time(records[c]['ts']) <= _time(finish['ts'])
                               for c in CELLS if c in records))
     complete = (chronology and not historical and 'untested' not in cells.values() and not run['conflict']

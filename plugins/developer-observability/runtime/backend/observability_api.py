@@ -235,6 +235,11 @@ class ObservabilityAPI:
             data['_qualification_index'] = collected.get('qualification_index') if collected else None
             data['_qualification_primary'] = primary.get('qualification_index') if primary else None
             data['_qualification_stamp'] = collected.get('generated_at') if collected else None
+            data['_qualification_coverage'] = {
+                field: collected.get(field, default) if collected else default
+                for field, default in (('coverage', {}), ('coverage_details', {}),
+                                       ('coverage_gaps', []), ('coverage_gap_scope', 'unknown'))
+            }
         return data, revision
 
     def _fallback_project(self, label):
@@ -1061,11 +1066,14 @@ class ObservabilityAPI:
             return {**base, 'gap': 'qualification_source_collision'}
         # Prepared source coverage, not a re-open of source logs. Source-age
         # uses the actual collected snapshot and never a newer primary stamp.
-        coverage = self._envelope({**data, 'generated_at': data['_qualification_stamp']}, revision, project_id, True)
+        coverage = self._envelope({**data, **data['_qualification_coverage'],
+                                   'generated_at': data['_qualification_stamp']}, revision, project_id, True)
         source_states = {}
         for source in declared:
             info = coverage.get('coverage_details', {}).get(source, {})
             state = info.get('status', 'unknown')
+            if state in ('collected', 'healthy_idle', 'fresh', 'quiet') and info.get('read_in_collect') is not True:
+                state = 'unknown'
             if state in ('collected', 'healthy_idle', 'fresh', 'quiet'):
                 last = info.get('last_event_at')
                 age = time.time() - qualification._time(last) if qualification._time(last) is not None else None
@@ -1104,9 +1112,11 @@ class ObservabilityAPI:
         if conflict or run['conflict']:
             return {**base, 'gap': 'qualification_receipt_conflict'}
         row = next(iter(run['records'].values()))
-        last_run_ts = max(qualification._time(r['ts']) for r in run['records'].values())
-        run_age = time.time() - last_run_ts
-        run_fresh = 'fresh' if 0 <= run_age <= FRESH_MAX_AGE_S else 'stale' if run_age > FRESH_MAX_AGE_S else 'unknown'
+        oldest_run_ts = min(qualification._time(r['ts']) for r in run['records'].values())
+        newest_run_ts = max(qualification._time(r['ts']) for r in run['records'].values())
+        run_age = time.time() - oldest_run_ts
+        run_fresh = ('fresh' if 0 <= run_age <= FRESH_MAX_AGE_S and newest_run_ts <= time.time()
+                      else 'stale' if run_age > FRESH_MAX_AGE_S else 'unknown')
         base.update(build=row['build'], version=row['version'], contract=row['contract'],
                     freshness='unknown' if row['origin'] == 'historical' else run_fresh)
         if row['origin'] == 'historical':
