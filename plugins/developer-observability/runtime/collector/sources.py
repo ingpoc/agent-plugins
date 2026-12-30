@@ -721,6 +721,17 @@ def iter_checklog(run_dir, project, source, stats):
     # Parse once, retaining only bounded event records, not raw log lines.
     rows, assertions, failed_phases, phase_counts = [], {}, set(), {}
     phase_outcomes, detail_markers = {}, {}
+    python_details, python_detail_counts = {}, {}
+    python_prior_exits, python_final_exits = {}, {}
+    python_current, python_lines, python_bad = None, [], False
+
+    def finish_python_detail():
+        nonlocal python_current, python_lines, python_bad
+        if python_current is not None:
+            python_details[python_current] = (None if python_bad else
+                                              ci_evidence.python_assertion(python_current, python_lines))
+        python_current, python_lines, python_bad = None, [], False
+
     malformed_phase_status = False
     overflowed_assertions = set()
     phase = None
@@ -732,6 +743,21 @@ def iter_checklog(run_dir, project, source, stats):
             stats[source]['skipped'] += 1
             break
         line = raw.strip()
+        if python_current is not None:
+            boundary = (line == 'failed-detail:' or line.startswith(('--- test ', 'failed: test ',
+                        'check: ran ', '$ ', 'exit ', 'integration: ', 'check ok')))
+            if boundary:
+                finish_python_detail()
+            elif re.fullmatch(r'(pr|head|attempt|run_id|check_id)=(.*)', line, re.I):
+                # Preserve existing conflicting run marker checks, but a
+                # purported unittest block with such a marker is not exact.
+                python_bad = True
+            else:
+                if len(python_lines) >= 40 or len(raw) > 4096:
+                    python_bad = True
+                elif not python_bad:
+                    python_lines.append((number, raw))
+                continue
         if marker := re.fullmatch(r'(pr|head|attempt|run_id|check_id)=(.*)', line, re.I):
             key, value = marker[1].lower(), marker[2]
             if identity and key != 'check_id':
@@ -749,6 +775,9 @@ def iter_checklog(run_dir, project, source, stats):
             if phase is not None:
                 phase_outcomes.setdefault(phase, set()).add('failure')
                 detail_markers.setdefault(phase, number)
+                if ci_evidence.python_phase(phase):
+                    python_detail_counts[phase] = python_detail_counts.get(phase, 0) + 1
+                    python_current = phase
             continue
         if line.startswith('failed: test '):
             phase = None
@@ -759,6 +788,8 @@ def iter_checklog(run_dir, project, source, stats):
                                            int(match[2]) > 255)
                 phase_outcomes.setdefault(label, set()).add('failure')
                 failed_phases.add(label)
+                if ci_evidence.python_phase(label):
+                    python_final_exits.setdefault(label, []).append(match[2])
                 rows.append(('check_failed', label, True, None, scrub(f'failed: test {label} (exit {match[2]})'), number))
             continue
         if match := _CHECK_TEST.fullmatch(line):
@@ -777,6 +808,8 @@ def iter_checklog(run_dir, project, source, stats):
             if valid_code:
                 phase_outcomes.setdefault(label, set()).add('failure' if error else 'success')
             phase_counts[label] = phase_counts.get(label, 0) + 1
+            if ci_evidence.python_phase(label):
+                python_prior_exits.setdefault(label, []).append(code)
             phase = label if error else None
             if error:
                 failed_phases.add(label)
@@ -802,6 +835,17 @@ def iter_checklog(run_dir, project, source, stats):
         # an assertion belongs to a previous parallel job.
         if line.startswith('test '):
             phase = None
+    finish_python_detail()
+    # Python receipts are deliberately stricter than legacy XCTest parsing.
+    # Exactly one failed-detail block and matching ordinary + terminal nonzero
+    # exits; any second/missing/malformed/unparsed test leaves the phase generic.
+    if identity and summary.get('conclusion') == 'failure':
+        for label, proof in python_details.items():
+            prior, final = python_prior_exits.get(label, []), python_final_exits.get(label, [])
+            if (proof is not None and python_detail_counts[label] == 1 and len(prior) == len(final) == 1
+                    and prior == final and re.fullmatch(r'[1-9][0-9]{0,2}', prior[0]) and int(prior[0]) <= 255
+                    and not any(phase == label for phase, _ in assertions)):
+                assertions[(label, proof['test'])] = [proof]
     represented = {row[1] for row in rows} | {label for label, _ in assertions}
     for label, number in detail_markers.items():
         if label not in represented:
