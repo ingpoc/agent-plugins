@@ -512,7 +512,7 @@ class CICauseTests(unittest.TestCase):
 
     def test_python_sensitive_source_not_retained_or_identifier_proven(self):
         sentinel = 'SENTINEL_PRIVATE_SOURCE_123456789'
-        valid = self.python_log(expression=f'self.assertTrue("{sentinel}")')
+        valid = self.python_log(expression=f'self.assertTrue(check("{sentinel}"))')
         events = self.runlog(valid)
         self.assertTrue(any(e.get('ci_proof') for e in events))
         self.assertNotIn(sentinel, json.dumps([events, self.findings()]))
@@ -532,6 +532,15 @@ class CICauseTests(unittest.TestCase):
         self.runlog(self.python_log(method='test_another_failure'))
         self.assertFalse(any(f.get('ci_evidence') for f in self.findings()))
         self.assertTrue(any(f.get('ci_evidence_gap') == 'conflicting_phase_receipts' for f in self.findings()))
+
+    def test_python_malformed_detail_cannot_launder_phase_contradiction(self):
+        phase = 'plugins/agent-computer-use/skills/macos-cua/tests/test_gate_hygiene.py'
+        body = BLOCK + self.python_log().replace('Traceback (most recent call last):',
+                                                 f'test {phase} (0.1s, exit 0)\nTraceback (most recent call last):')
+        events = self.runlog(body)
+        self.assertFalse(any(e.get('ci_proof') for e in events))
+        self.assertTrue(any(e.get('ci_identity_gap') == 'conflicting_phase_receipts' for e in events))
+        self.assertFalse(any(f.get('ci_evidence') for f in self.findings()))
 
     def test_python_mixed_failed_phase_remains_unresolved(self):
         phase = 'scripts/test_other.py'

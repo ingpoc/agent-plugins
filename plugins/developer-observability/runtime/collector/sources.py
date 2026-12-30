@@ -745,7 +745,7 @@ def iter_checklog(run_dir, project, source, stats):
         line = raw.strip()
         if python_current is not None:
             boundary = (line == 'failed-detail:' or line.startswith(('--- test ', 'failed: test ',
-                        'check: ran ', '$ ', 'exit ', 'integration: ', 'check ok')))
+                        'check: ran ', '$ ', 'exit ', 'integration: ', 'check ok', 'test ')))
             if boundary:
                 finish_python_detail()
             elif re.fullmatch(r'(pr|head|attempt|run_id|check_id)=(.*)', line, re.I):
