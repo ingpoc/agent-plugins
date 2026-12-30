@@ -720,12 +720,14 @@ def iter_checklog(run_dir, project, source, stats):
     identity = ci_evidence.identity(summary, project, source)
     # Parse once, retaining only bounded event records, not raw log lines.
     rows, assertions, failed_phases, phase_counts = [], {}, set(), {}
+    phase_outcomes, detail_markers = {}, {}
+    malformed_phase_status = False
     overflowed_assertions = set()
     phase = None
     in_detail = False
     conflict = log_info.st_size > 64_000_000
     for number, raw in _lines(log, 64_000_000):
-        if len(rows) + len(assertions) >= 10_000:
+        if len(rows) + len(assertions) + len(phase_outcomes) >= 10_000:
             conflict = True
             stats[source]['skipped'] += 1
             break
@@ -744,11 +746,18 @@ def iter_checklog(run_dir, project, source, stats):
             continue
         if detail := re.fullmatch(r'--- test (.+?) ---', line):
             phase = detail[1] if in_detail else None
+            if phase is not None:
+                phase_outcomes.setdefault(phase, set()).add('failure')
+                detail_markers.setdefault(phase, number)
             continue
         if line.startswith('failed: test '):
             phase = None
             for match in re.finditer(r'(?:^failed: |, )test (.+?) \(exit (\d+)\)', line):
                 label = match[1]
+                # "failed ... exit 0" is itself a contradictory receipt.
+                malformed_phase_status |= (not re.fullmatch(r'[1-9][0-9]{0,2}', match[2]) or
+                                           int(match[2]) > 255)
+                phase_outcomes.setdefault(label, set()).add('failure')
                 failed_phases.add(label)
                 rows.append(('check_failed', label, True, None, scrub(f'failed: test {label} (exit {match[2]})'), number))
             continue
@@ -762,7 +771,11 @@ def iter_checklog(run_dir, project, source, stats):
             if not math.isfinite(duration_ms):
                 phase = None
                 continue
+            valid_code = re.fullmatch(r'0|[1-9][0-9]{0,2}', code) is not None and int(code) <= 255
+            malformed_phase_status |= not valid_code
             error = code != '0'
+            if valid_code:
+                phase_outcomes.setdefault(label, set()).add('failure' if error else 'success')
             phase_counts[label] = phase_counts.get(label, 0) + 1
             phase = label if error else None
             if error:
@@ -789,6 +802,10 @@ def iter_checklog(run_dir, project, source, stats):
         # an assertion belongs to a previous parallel job.
         if line.startswith('test '):
             phase = None
+    represented = {row[1] for row in rows} | {label for label, _ in assertions}
+    for label, number in detail_markers.items():
+        if label not in represented:
+            rows.append(('check_failed', label, True, None, 'Failed-detail block has no retained assertion or exit.', number))
     end_info = log.stat()
     if summary_info is not None:
         try:
@@ -800,11 +817,13 @@ def iter_checklog(run_dir, project, source, stats):
             conflict = True
     conflict |= (log_info.st_dev, log_info.st_ino, log_info.st_size, log_info.st_mtime_ns) != (
         end_info.st_dev, end_info.st_ino, end_info.st_size, end_info.st_mtime_ns)
-    has_failure = bool(assertions) or any(row[2] for row in rows)
+    phase_conflict = malformed_phase_status or any(len(outcomes) > 1 for outcomes in phase_outcomes.values())
+    has_failure = bool(assertions) or any(row[2] for row in rows) or any(
+        'failure' in outcomes for outcomes in phase_outcomes.values())
     declared = summary.get('conclusion') if isinstance(summary, dict) and identity else None
     declared = declared if declared in ('success', 'failure') else None
     contradiction = declared == 'success' and has_failure
-    conflict |= contradiction
+    conflict |= contradiction or phase_conflict
     # Retain the validated composite solely as a conflict marker. It cannot
     # establish a run or cause, but another copy must not launder this one.
     conflicted_identity = identity if conflict else None
@@ -812,14 +831,19 @@ def iter_checklog(run_dir, project, source, stats):
         identity = None
     run_id = ci_evidence.run_ref(identity)
     outcome = ('verified_incomplete' if identity and declared == 'failure' else
-               'verified_success' if identity and declared == 'success' else None)
+               'verified_success' if identity and declared == 'success' and rows else None)
     request = f'CI PR #{identity["pr"]} @ {identity["head"][:12]}' if identity else None
 
-    def emit(kind, step, error, duration, message, where, proof=None, mirror=False):
-        event = _event(stats, project=project, source=source, kind=kind, step=step, error=error,
+    def emit(kind, step, error, duration, message, where, proof=None, mirror=False,
+             job_phase=None, job_outcome=None):
+        # Preserve ordinary exact test/job labels; unsafe or oversized labels
+        # remain linkable by a bounded opaque identifier, never raw text.
+        safe_step = step if isinstance(step, str) and scrub(step, 256) == step else (
+            'ci-step-' + ci_evidence.digest(['origin-ci-step/v1', step])[:10])
+        event = _event(stats, project=project, source=source, kind=kind, step=safe_step, error=error,
                        ts=ts, duration_ms=duration, metric='test_ms' if kind == 'check_test' else None,
                        message=message, where=where, run_ref=run_id,
-                       step_ref=_test_step_ref(step) if run_id else None, mirror=mirror,
+                       step_ref=_test_step_ref(safe_step) if run_id else None, mirror=mirror,
                        task_data={**({'request': request} if request else {}),
                                   **({'error_type': 'test_failure'} if error and kind == 'check_test' else {})},
                        build=identity['head'] if identity else None, task_outcome=outcome,
@@ -828,7 +852,8 @@ def iter_checklog(run_dir, project, source, stats):
         if identity:
             event['ci_identity'] = identity
         else:
-            event['ci_identity_gap'] = ('conflicting_summary_log' if contradiction else
+            event['ci_identity_gap'] = ('conflicting_phase_receipts' if phase_conflict else
+                                        'conflicting_summary_log' if contradiction else
                                         'conflicting_identity' if conflict else 'missing_or_invalid_identity')
         if conflicted_identity:
             event['ci_conflict_identity'] = conflicted_identity
@@ -836,11 +861,19 @@ def iter_checklog(run_dir, project, source, stats):
             event['ci_declared_conclusion'] = declared
         if proof:
             event['ci_proof'] = proof
+        if identity and isinstance(job_phase, str) and job_outcome in ('success', 'failure'):
+            # Opaque phase identity, not a new raw log-derived text field.
+            event['ci_job_phase_ref'] = ci_evidence.digest(['origin-ci-phase/v1', job_phase])
+            event['ci_job_outcome'] = job_outcome
         return event
 
     if conflicted_identity and not rows and not assertions:
         yield emit('ci_identity_conflict', 'checklog', True, None,
                    'Conflicting checklog identity or summary.', ref(summary_path, 0))
+    if identity and not rows and not assertions and declared:
+        # Even an empty/rotated log retains its declared conclusion solely for
+        # same-tuple conflict detection, not a named passing execution.
+        yield emit('ci_run_receipt', 'checklog', False, None, '', ref(summary_path, 0))
     if identity and isinstance(summary.get('phases'), dict):
         for phase_name, duration in summary['phases'].items():
             if isinstance(phase_name, str) and type(duration) in (int, float) and 0 <= duration <= 864000000:
@@ -859,7 +892,8 @@ def iter_checklog(run_dir, project, source, stats):
                  if proven else None)
         if proven:
             linked.add(phase)
-        event = emit('test', name, True, None, chosen['observed'], ref(log, chosen['log_line']), proof)
+        event = emit('test', name, True, None, chosen['observed'], ref(log, chosen['log_line']), proof,
+                     job_phase=phase, job_outcome='failure' if phase in phase_outcomes else None)
         if not proven:
             event['ci_phase_gap'] = 'unproven_job_boundary'
         yield event
@@ -870,7 +904,8 @@ def iter_checklog(run_dir, project, source, stats):
             continue
         seen_summaries.add(key)
         yield emit(kind, label, error, duration, message, ref(log, number),
-                   mirror=error and label in linked)
+                   mirror=error and label in linked, job_phase=label,
+                   job_outcome='failure' if error else 'success')
 
 
 def _git(repo, *args):

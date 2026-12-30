@@ -323,6 +323,101 @@ class CICauseTests(unittest.TestCase):
         self.assertEqual(api.cause(PROJECT, issue_ids=[cause['issue']])['gap'],
                          'collector_provenance_missing')
 
+    def test_phase_status_conflicts_within_and_across_copies(self):
+        passed = f'test {PHASE} (1.0s, exit 0)\n'
+        detail = f'failed-detail:\n--- test {PHASE} ---\n' + ASSERTION + f'failed: test {PHASE} (exit 1)\n'
+        for body in (passed + detail, detail + passed,
+                     BLOCK + passed, f'failed: test {PHASE} (exit 0)\n' + detail,
+                     f'failed: test {PHASE} (exit 00)\n' + detail,
+                     f'test {PHASE} (1.0s, exit 999)\n' + detail):
+            with self.subTest(body=body[:80]):
+                self.events.clear()
+                events = self.runlog(body)
+                self.assertTrue(all(not e.get('ci_identity') and not e.get('ci_proof') for e in events))
+                self.assertTrue(any(e.get('ci_identity_gap') == 'conflicting_phase_receipts' for e in events))
+                self.assertFalse(any(f.get('ci_evidence') for f in self.findings()))
+        # Same declared overall failure but contradictory exact phase receipts
+        # across copies. No summary-conclusion mismatch is needed to catch it.
+        for first, second in ((passed, detail), (detail, passed), (BLOCK, passed),
+                              (passed, f'failed-detail:\n--- test {PHASE} ---\n')):
+            with self.subTest(first=first[:40], second=second[:40]):
+                self.events.clear()
+                self.runlog(first)
+                self.runlog(second)
+                findings = self.findings()
+                self.assertFalse(any(f.get('ci_evidence') for f in findings))
+                self.assertTrue(any(f.get('ci_evidence_gap') == 'conflicting_phase_receipts'
+                                    for f in findings))
+                self.assertEqual(self.api().tasks(PROJECT)['total'], 0)
+        # A different phase, source, head or immutable attempt is not a conflict.
+        for extra, summary, source in (
+            ('test other.py (1.0s, exit 0)\n', SUMMARY, SOURCE),
+            (passed, {**SUMMARY, 'head': 'b' * 40}, SOURCE),
+            (passed, {**SUMMARY, 'attempt': 'different-attempt'}, SOURCE),
+            (passed, SUMMARY, PROJECT + ':another-ci')):
+            self.events.clear()
+            self.runlog(BLOCK, {**SUMMARY, 'phases': {PHASE: 100}})
+            self.runlog(extra, summary, source)
+            self.assertTrue(any(f.get('ci_evidence') for f in self.findings()))
+        # An empty receipt cannot verify a task, but its declared conclusion
+        # still conflicts with a failed copy of the very same run.
+        self.events.clear()
+        self.runlog('', {**SUMMARY, 'conclusion': 'success'})
+        self.assertEqual(self.api().tasks(PROJECT)['tasks'][0]['outcome'], 'unknown')
+        self.runlog(BLOCK)
+        self.assertFalse(any(f.get('ci_evidence') for f in self.findings()))
+        self.assertEqual(self.api().tasks(PROJECT)['total'], 0)
+
+    def test_persisted_proof_and_event_privacy_adversarial_matrix(self):
+        # Inspect normalized events AND prepared findings, before MCP projection.
+        for digits in ('12345678901234567890', '4294967296', '000000001', '0', '9' * 5000):
+            with self.subTest(window_length=len(digits), prefix=digits[:10]):
+                self.events.clear()
+                events = self.runlog(f'test {PHASE} (1.0s, exit 1)\n' + ASSERTION.replace('44369', digits))
+                proof = next(e['ci_proof'] for e in events if e.get('ci_proof'))
+                self.assertNotIn('Pinned AX window ' + digits + ' not found', proof['observed'])
+                blob = json.dumps([events, self.findings()])
+                self.assertNotIn('Pinned AX window ' + digits + ' not found', blob)
+                if len(digits) >= 10:
+                    self.assertNotIn(digits, blob)
+        for digits in ('1', '4294967295'):
+            self.events.clear()
+            events = self.runlog(f'test {PHASE} (1.0s, exit 1)\n' + ASSERTION.replace('44369', digits))
+            proof = next(e['ci_proof'] for e in events if e.get('ci_proof'))
+            self.assertIn('Pinned AX window ' + digits + ' not found', proof['observed'])
+        sentinel = 'SENTINEL_SECRET_PATH_private7492'
+        bodies = [
+            (f'test {PHASE} (1.0s, exit 1)\n' +
+             ASSERTION.replace('Optional(-32002)', 'Optional(123456789012)'), '123456789012'),
+            (f'test {PHASE} (1.0s, exit 1)\n' + ASSERTION.replace('testMethodRouterRefusesForcedHitTestMiss', sentinel),
+             sentinel),
+            (f'test {PHASE} (1.0s, exit 1)\n' + ASSERTION.replace('plugins/', 'plugins/' + sentinel + '/'),
+             sentinel),
+            (f'test swift plugins/{sentinel} (1.0s, exit 1)\n' + ASSERTION, sentinel),
+            (f'test {PHASE} (1.0s, exit 1)\n' + ASSERTION.replace('Pinned AX window 44369 not found; refusing fallback to focused/first window',
+              'Bearer sk-privateBearer123456789 user@example.invalid ' + sentinel), 'sk-privateBearer123456789'),
+            (f'test swift plugins/{"漢" * 400} (1.0s, exit 1)\n' + ASSERTION, '漢' * 100),
+        ]
+        for body, private in bodies:
+            with self.subTest(private_length=len(private)):
+                self.events.clear()
+                events = self.runlog(body)
+                blob = json.dumps([events, self.findings()], ensure_ascii=False)
+                self.assertNotIn(private, blob)
+                for event in events:
+                    if proof := event.get('ci_proof'):
+                        self.assertLessEqual(len(proof['observed']), 160)
+                        self.assertLessEqual(len(proof['test']), 256)
+                        self.assertLessEqual(len(proof['phase']), 256)
+                        self.assertRegex(proof['fingerprint'], r'^[0-9a-f]{64}$')
+        self.events.clear()
+        private_attempt = 'sk-secretAttempt123456789'
+        events = self.runlog(summary={**SUMMARY, 'attempt': private_attempt})
+        self.assertNotIn(private_attempt, json.dumps([events, self.findings()]))
+        self.assertTrue(any(e.get('ci_identity', {}).get('attempt') == 'unknown' for e in events))
+        events = self.runlog(source=PROJECT + ':' + sentinel)
+        self.assertTrue(all(not e.get('ci_identity') and not e.get('ci_proof') for e in events))
+
     def test_old_or_oversized_payload_and_redaction(self):
         self.runlog()
         api = self.api()

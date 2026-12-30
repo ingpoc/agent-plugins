@@ -1099,7 +1099,7 @@ class ObservabilityAPI:
         if not candidates:
             detail = findings[0].get('ci_evidence_gap') if issue_ids and len(findings) == 1 else None
             gap = detail if detail in ('missing_or_invalid_identity', 'conflicting_identity',
-                                      'conflicting_run_receipts', 'conflicting_summary_log', 'unproven_job_boundary',
+                                      'conflicting_run_receipts', 'conflicting_summary_log', 'conflicting_phase_receipts', 'unproven_job_boundary',
                                       'exact_assertion_unavailable') else 'exact_ci_evidence_unavailable'
             coverage_gaps = envelope.get('coverage_gaps', [])
             coverage_gap = next((item for item in coverage_gaps if isinstance(item, dict)), None)

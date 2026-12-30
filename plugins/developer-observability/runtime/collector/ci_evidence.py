@@ -96,6 +96,10 @@ def assertion(line, test, message, phase, log_line):
     location = f'{relative}:{match[2]}' if relative else UNKNOWN
     got = expected = UNKNOWN
     operands = None
+    oversized = len(message) > 4096
+    if oversized:
+        # Don't treat a truncated assertion as grammar or persist raw detail.
+        message = 'Assertion detail exceeds bounded evidence.'
     if equal := _EQUAL.fullmatch(message):
         left, right, detail = equal.groups()
         operands = [scalar(value[9:-1] if value.startswith('Optional(') else value)
@@ -116,10 +120,18 @@ def assertion(line, test, message, phase, log_line):
     # Remove changing window IDs only from grouping hints, never evidence identity.
     clean = scrub(message, 480)
     normalized = re.sub(r'(?i)(\bwindow\s+)\d+', r'\1<id>', clean)
-    pinned = re.search(r'Pinned AX window [0-9]+ not found; refusing fallback to focused/first window', message)
+    pinned = re.search(r'Pinned AX window ([0-9]+) not found; refusing fallback to focused/first window', message)
     condition = 'pinned_ax_window_missing' if pinned else normalized
     fingerprint = digest(['xctest-assertion/v1', test, expected, got, operands, condition])
-    fact = pinned.group(0) if pinned else scrub(message, 160)
+    if pinned:
+        # CGWindowID is a nonzero unsigned 32-bit value, not an arbitrary
+        # decimal string. Never persist an unbounded/raw special-case match.
+        digits = pinned[1]
+        window_id = (digits if re.fullmatch(r'[1-9][0-9]{0,9}', digits) and
+                     int(digits) <= 2**32 - 1 and scrub(digits, 32) == digits else '[redacted]')
+        fact = scrub(f'Pinned AX window {window_id} not found; refusing fallback to focused/first window', 160)
+    else:
+        fact = scrub(message, 160)
     return {'test': test, 'phase': phase, 'location': location, 'expected': expected, 'got': got,
             'fingerprint': fingerprint, 'observed': fact or UNKNOWN, 'log_line': log_line,
             **({'operands': operands} if operands is not None else {})}

@@ -1107,13 +1107,20 @@ def build(events, stats, now=None, include_tests=False, window_h=ACTIVE_WINDOW_H
     session_events = list(events)
     ci_outcomes, ci_assertions, ci_unresolved = defaultdict(set), defaultdict(set), defaultdict(set)
     ci_refs, unknown_ref_counts = defaultdict(set), set()
-    conflicting = set()
+    ci_phase_outcomes = defaultdict(set)
+    conflicting, phase_conflicts = set(), set()
     for event in session_events:
         if key := ci_evidence.identity_key(event.get('ci_conflict_identity')):
             conflicting.add(key)
+            if event.get('ci_identity_gap') == 'conflicting_phase_receipts':
+                phase_conflicts.add(key)
         if key := ci_evidence.identity_key(event.get('ci_identity')):
             if event.get('ci_declared_conclusion'):
                 ci_outcomes[key].add(event['ci_declared_conclusion'])
+            phase_ref, job_outcome = event.get('ci_job_phase_ref'), event.get('ci_job_outcome')
+            if (isinstance(phase_ref, str) and re.fullmatch(r'[0-9a-f]{64}', phase_ref) and
+                    job_outcome in ('success', 'failure')):
+                ci_phase_outcomes[(key, phase_ref)].add(job_outcome)
             if isinstance(proof := event.get('ci_proof'), dict):
                 test_key = (key, proof['phase'], proof['test'])
                 ci_assertions[test_key].add(proof['fingerprint'])
@@ -1132,12 +1139,16 @@ def build(events, stats, now=None, include_tests=False, window_h=ACTIVE_WINDOW_H
                 ci_unresolved[key].add(('phase' if event['kind'] in ('check_failed', 'check_test') else 'test',
                                         event['step']))
     conflicting.update(key for key, outcomes in ci_outcomes.items() if len(outcomes) > 1)
+    phase_conflicts.update(key for (key, _), outcomes in ci_phase_outcomes.items() if len(outcomes) > 1)
+    conflicting.update(phase_conflicts)
     conflicting.update(key for (key, _, _), assertions in ci_assertions.items() if len(assertions) > 1)
     for index, event in enumerate(session_events):
         key = ci_evidence.identity_key(event.get('ci_identity'))
         if key in conflicting:
             session_events[index] = {**event, 'ci_identity': None, 'ci_proof': None, 'run_ref': None,
-                                     'build': None, 'task_outcome': None, 'ci_identity_gap': 'conflicting_run_receipts'}
+                                     'build': None, 'task_outcome': None,
+                                     'ci_identity_gap': ('conflicting_phase_receipts' if key in phase_conflicts else
+                                                         'conflicting_run_receipts')}
         elif key and isinstance(proof := event.get('ci_proof'), dict):
             test_key = (key, proof['phase'], proof['test'])
             updated = {**proof}
