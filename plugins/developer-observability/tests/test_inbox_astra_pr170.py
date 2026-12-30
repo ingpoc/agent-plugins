@@ -75,7 +75,7 @@ class F1ConservationContradictoryOwnership(unittest.TestCase):
             ]
             p.write_text(json.dumps(data, indent=2))
             disk_n = _disk_issue_count(root)
-            inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root))
+            inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root, findings_path=root / "none.json"))
             self.assertEqual(disk_n, inv.issue_ledger.discovered, inv.issue_ledger)
             self.assertTrue(inv.issue_ledger.balanced, inv.issue_ledger)
             self.assertTrue(inv.evidence_ledger.balanced, inv.evidence_ledger)
@@ -371,7 +371,7 @@ class F1IdlessFindingEvidence(unittest.TestCase):
                 }],
                 written="2026-12-13T00:00:00Z",
             )
-            inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root))
+            inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root, findings_path=root / "none.json"))
             # Named production output: evidence ledger must discover the two
             # timeline rows even though the finding is idless/rejected.
             self.assertGreaterEqual(
@@ -479,7 +479,7 @@ class F4IndependentBuildRoundFresh(unittest.TestCase):
                 written="2026-12-13T00:00:00Z",
             )
             path = root / "agent-plugins" / "7.json"
-            ingest.load_inventory(ingest.SourcePaths(state_dir=root))
+            ingest.load_inventory(ingest.SourcePaths(state_dir=root, findings_path=root / "none.json"))
             data = json.loads(path.read_text())
             data["findings"][0]["status"] = "blocked"
             path.write_text(json.dumps(data))
