@@ -1,0 +1,252 @@
+"""Disposable evidence ingestion and bounded cause/v1 projection contracts."""
+import hashlib
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+RUNTIME = Path(__file__).resolve().parents[1] / 'runtime'
+sys.path.insert(0, str(RUNTIME))
+from collector import ci_evidence
+from collector.sources import iter_checklog
+from collector.analyze import build
+from backend.observability_api import ObservabilityAPI
+from server import cause_result
+
+PHASE = 'swift plugins/agent-computer-use/skills/macos-cua/service'
+TEST = 'CUAServiceTests.CursorOverlayVisibilityTests.testMethodRouterRefusesForcedHitTestMiss'
+FILE = 'plugins/agent-computer-use/skills/macos-cua/service/Tests/CUAServiceTests/CursorOverlayTests.swift'
+HEAD = '5905e49a8135e538db1adaf070705e12407068f4'
+SOURCE = 'agent-plugins:origin-ci'
+PROJECT = 'agent-plugins'
+SUMMARY = {'pr': 210, 'head': HEAD, 'attempt': 'reuse-attempt', 'conclusion': 'failure'}
+ASSERTION = (f'/fixture/{FILE}:269: error: -[CUAServiceTests.CursorOverlayVisibilityTests '
+             'testMethodRouterRefusesForcedHitTestMiss] : XCTAssertEqual failed: ("Optional(-32002)") '
+             'is not equal to ("Optional(-32010)") - Pinned AX window 44369 not found; refusing fallback to focused/first window\n')
+ASSERTION2 = (f'/fixture/{FILE}:270: error: -[CUAServiceTests.CursorOverlayVisibilityTests '
+              'testMethodRouterRefusesForcedHitTestMiss] : XCTAssertTrue failed - Pinned AX window 44369 not found; '
+              'refusing fallback to focused/first window\n')
+BLOCK = f'test {PHASE} (116.2s, exit 1)\n' + ASSERTION + ASSERTION2
+MIRROR = BLOCK + f'check: ran 2 test processes\nfailed-detail:\n--- test {PHASE} ---\n' + ASSERTION + ASSERTION2 + f'failed: test {PHASE} (exit 1)\n'
+
+
+class CICauseTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.stats = {}
+        self.events = []
+        self.n = 0
+
+    def runlog(self, body=MIRROR, summary=SUMMARY, source=SOURCE):
+        self.n += 1
+        path = self.root / f'run-{self.n}'
+        path.mkdir()
+        (path / 'check.log').write_text(body)
+        if summary is not None:
+            (path / 'summary.json').write_text(json.dumps(summary))
+        events = list(iter_checklog(path, PROJECT, source, self.stats))
+        self.events.extend(events)
+        return events
+
+    def findings(self):
+        return build(self.events, self.stats)['findings']
+
+    def api(self):
+        out = self.root / 'collected'
+        out.mkdir(exist_ok=True)
+
+        def write_sidecar(kind, key, data):
+            name = f'{kind}-{key}.json'
+            (out / name).write_text(json.dumps(data))
+            return name
+
+        doc = build(self.events, self.stats, snapshot_id='fixture', sidecar_writer=write_sidecar)
+        (out / 'findings.json').write_text(json.dumps(doc))
+        return ObservabilityAPI(self.root / 'runtime', {PROJECT: {'owners': ['owner:' + PROJECT]},
+                                                        'other': {'owners': ['owner:other']}}, None, collected=out)
+
+    def test_exact_mirrored_assertions_one_execution(self):
+        events = self.runlog()
+        tests = [e for e in events if e.get('ci_proof')]
+        self.assertEqual(len(tests), 1)
+        proof = tests[0]['ci_proof']
+        self.assertEqual((proof['expected'], proof['got'], proof['test'], proof['location']),
+                         ('-32010', '-32002', TEST, FILE + ':269'))
+        self.assertEqual(proof['assertion_count'], 2)
+        self.assertEqual(sum(e['mirror'] for e in events), 2)
+        failures = [f for f in self.findings() if f['kind'] == 'failure']
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(failures[0]['failed_attempt_count'], 1)
+        self.assertEqual(failures[0]['ci_evidence'][0]['identity']['head'], HEAD)
+
+    def test_cross_head_same_attempt_never_merges_or_recovers(self):
+        failed = self.runlog()
+        passed = self.runlog(f'test {PHASE} (1.0s, exit 0)\n',
+                             {**SUMMARY, 'pr': 211, 'head': 'b' * 40, 'conclusion': 'success'})
+        refs = {e['run_ref'] for e in self.events}
+        self.assertEqual(len(refs), 2)
+        api = self.api()
+        rows = api.tasks(PROJECT)['tasks']
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({r['outcome'] for r in rows}, {'failure', 'success'})
+        failure = api.cause(PROJECT, run_ref=failed[0]['run_ref'])
+        self.assertEqual(failure['run']['head'], HEAD)
+        self.assertEqual(failure['verification'], 'not_assessed')
+        self.assertEqual(api.cause(PROJECT, run_ref=passed[0]['run_ref'])['status'], 'gap')
+        old = hashlib.sha256(SUMMARY['attempt'].encode()).hexdigest()[:24]
+        self.assertEqual(api.cause(PROJECT, run_ref=old)['gap'], 'ambiguous_run_ref')
+        self.assertEqual(api.task(PROJECT, old)['gap']['code'], 'ambiguous_run_ref')
+
+    def test_legacy_alias_one_exact_tuple_is_compatible(self):
+        e = self.runlog()[0]
+        old = hashlib.sha256(SUMMARY['attempt'].encode()).hexdigest()[:24]
+        api = self.api()
+        self.assertEqual(api.cause(PROJECT, run_ref=old)['run']['ref'], e['run_ref'])
+        legacy_issue = next(f['ci_legacy_issue_ids'][0] for f in self.findings() if f.get('ci_evidence'))
+        self.assertEqual(api.cause(PROJECT, issue_ids=[legacy_issue])['run']['ref'], e['run_ref'])
+
+    def test_producer_attempt_exposed_only_when_typed_and_safe(self):
+        typed = 'ci-' + HEAD[:12] + '-1234567890123'
+        event = self.runlog(summary={**SUMMARY, 'attempt': typed})[0]
+        self.assertEqual(event['ci_identity']['attempt'], typed)
+        self.assertEqual(self.api().cause(PROJECT)['run']['attempt'], typed)
+        other = 'ci-' + 'a' * 12 + '-1234567890123'
+        event = self.runlog(summary={**SUMMARY, 'attempt': other})[0]
+        self.assertEqual(event['ci_identity']['attempt'], 'unknown')
+        self.assertNotIn(other, json.dumps(event['ci_identity']))
+
+    def test_distinct_attempt_and_source(self):
+        self.runlog()
+        self.runlog(summary={**SUMMARY, 'attempt': 'another-attempt'})
+        self.runlog(source=PROJECT + ':another-ci')
+        self.assertEqual(len({e['run_ref'] for e in self.events}), 3)
+        failure = [f for f in self.findings() if f['kind'] == 'failure']
+        self.assertEqual(sorted(f['failed_attempt_count'] for f in failure), [1, 2])
+
+    def test_missing_invalid_or_conflicting_identity_fails_closed(self):
+        cases = [None, {**SUMMARY, 'pr': True}, {**SUMMARY, 'pr': 0},
+                 {**SUMMARY, 'pr': -1}, {**SUMMARY, 'pr': '210'},
+                 {**SUMMARY, 'head': 'a' * 39}, {**SUMMARY, 'head': 'a' * 41},
+                 {**SUMMARY, 'head': 'z' * 40}, {**SUMMARY, 'attempt': ''},
+                 {**SUMMARY, 'attempt': 17}, {**SUMMARY, 'attempt': 'a' * 513}]
+        for summary in cases:
+            with self.subTest(summary=summary):
+                events = self.runlog(summary=summary)
+                self.assertTrue(all(not e.get('ci_identity') and not e.get('run_ref') and not e.get('ci_proof')
+                                    for e in events))
+        for marker in ('pr=211', 'head=' + 'b' * 40, 'attempt=another', 'run_id=another'):
+            events = self.runlog(marker + '\n' + MIRROR)
+            self.assertTrue(all(not e.get('ci_identity') and not e.get('build') for e in events))
+        events = self.runlog('check_id=distinct-check\n' + MIRROR)
+        self.assertTrue(any(e.get('ci_proof') for e in events))
+
+    def test_phase_boundary_not_inferred(self):
+        for body in (ASSERTION + f'test {PHASE} (1.0s, exit 1)\n',
+                     BLOCK.split(ASSERTION)[0] + 'test another.py (1.0s, exit 0)\n' + ASSERTION,
+                     f'--- test {PHASE} ---\n' + ASSERTION + f'failed: test {PHASE} (exit 1)\n'):
+            self.assertFalse(any(e.get('ci_proof') for e in self.runlog(body)))
+        # Tail retains explicit failed-detail runner block and final phase status.
+        events = self.runlog(f'failed-detail:\n--- test {PHASE} ---\n' + ASSERTION +
+                             f'failed: test {PHASE} (exit 1)\n')
+        self.assertTrue(any(e.get('ci_proof') for e in events))
+
+    def test_distinct_tests_ambiguous_run(self):
+        second = ASSERTION.replace('testMethodRouterRefusesForcedHitTestMiss', 'testOther')
+        events = self.runlog(BLOCK + second)
+        api = self.api()
+        result = api.cause(PROJECT, run_ref=events[0]['run_ref'])
+        self.assertEqual(result['gap'], 'ambiguous_run')
+        self.assertEqual(result['choices'], 2)
+        precise = api.cause(PROJECT, issue_ids=[next(f['finding_key'] for f in self.findings()
+            if f.get('ci_evidence') and f['ci_evidence'][0]['proof']['test'] == TEST)])
+        self.assertEqual(precise['test'], TEST)
+
+    def test_same_identity_contradictory_copies_not_verified(self):
+        self.runlog()
+        self.runlog(f'test {PHASE} (1.0s, exit 0)\n', {**SUMMARY, 'conclusion': 'success'})
+        self.assertFalse(any(f.get('ci_evidence') for f in self.findings()))
+        self.assertEqual(self.api().tasks(PROJECT)['total'], 0)
+
+    def test_scope_snapshot_and_exact_wire(self):
+        self.runlog()
+        api = self.api()
+        data = api.cause(PROJECT)
+        self.assertEqual(data['test'], TEST)
+        self.assertEqual(data['expected'], '-32010')
+        self.assertEqual(data['got'], '-32002')
+        self.assertEqual(data['cause'], 'not_proven')
+        with self.assertRaisesRegex(ValueError, 'issue_not_in_project'):
+            api.cause('other', issue_ids=[data['issue']])
+        with self.assertRaisesRegex(ValueError, 'snapshot_changed'):
+            api.cause(PROJECT, snapshot_id='stale')
+        for delivery in ('structured', 'text'):
+            result = cause_result(data, delivery)
+            wire = json.dumps({'jsonrpc': '2.0', 'id': 3, 'result': json.loads(
+                result.model_dump_json(by_alias=True, exclude_none=True))},
+                ensure_ascii=False, separators=(',', ':')).encode()
+            self.assertLessEqual(len(wire), 1500)
+            projection = result.structured_content if delivery == 'structured' else json.loads(result.content[0].text)
+            self.assertEqual(projection['run']['head'], HEAD)
+            self.assertEqual(projection['test'], TEST)
+            self.assertEqual(projection['expected'], '-32010')
+            self.assertEqual(projection['got'], '-32002')
+            self.assertIn('Pinned AX window', projection['observed'])
+            self.assertIn('exact', projection['verify'].lower())
+            self.assertEqual(wire.count(HEAD.encode()), 1)
+
+    def test_old_snapshot_gap_and_ambiguous_legacy_issue(self):
+        self.runlog(summary=None)
+        api = self.api()
+        self.assertEqual(api.cause(PROJECT)['gap'], 'exact_ci_evidence_unavailable')
+        self.assertIn('brief', api.diagnose(PROJECT))
+        self.events.clear()
+        self.runlog()
+        self.runlog(summary={**SUMMARY, 'pr': 211, 'head': 'b' * 40})
+        api = self.api()
+        legacy_issue = next(f['ci_legacy_issue_ids'][0] for f in self.findings() if f.get('ci_evidence'))
+        self.assertEqual(api.cause(PROJECT, issue_ids=[legacy_issue])['gap'], 'ambiguous_run')
+
+    def test_duplicate_tuple_copy_and_changed_assertion(self):
+        self.runlog()
+        self.runlog(MIRROR.replace('44369', '49300'))
+        failures = [f for f in self.findings() if f.get('ci_evidence')]
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(failures[0]['failed_attempt_count'], 1)
+        self.assertEqual(len(failures[0]['ci_evidence']), 1)
+        self.runlog(MIRROR.replace('-32002', '-32003'))
+        self.assertFalse(any(f.get('ci_evidence') for f in self.findings()))
+
+    def test_invalid_json_and_long_assertions(self):
+        self.n += 1
+        path = self.root / f'run-{self.n}'
+        path.mkdir()
+        (path / 'summary.json').write_text('{bad JSON')
+        (path / 'check.log').write_text(MIRROR)
+        self.assertTrue(all(not e.get('ci_identity') for e in iter_checklog(path, PROJECT, SOURCE, self.stats)))
+        body = f'test {PHASE} (1.0s, exit 1)\n' + ''.join(
+            ASSERTION.replace('-32002', str(-30000 - i)) for i in range(20))
+        proof = next(e['ci_proof'] for e in self.runlog(body) if e.get('ci_proof'))
+        self.assertIsNone(proof['assertion_count'])
+
+    def test_old_or_oversized_payload_and_redaction(self):
+        self.runlog()
+        api = self.api()
+        data = api.cause(PROJECT)
+        for variant in ({**data, 'test': '漢🧠"' * 1000}, {**data, 'run': {'head': 'x' * 2000}}):
+            for profile in ('structured', 'text'):
+                result = cause_result(variant, profile)
+                payload = result.structured_content if profile == 'structured' else json.loads(result.content[0].text)
+                self.assertEqual(payload['gap'], 'identity_overflow')
+                self.assertLess(len(result.model_dump_json(exclude_none=True).encode()), 1421)
+        events = self.runlog(f'test {PHASE} (1.0s, exit 1)\n' +
+                             ASSERTION.replace('Optional(-32002)', 'token=fixture-secret-1234567'))
+        proof = next(e['ci_proof'] for e in events if e.get('ci_proof'))
+        self.assertEqual(proof['got'], 'unknown')
+        self.assertNotIn('fixture-secret-1234567', json.dumps(proof))
+
+
+if __name__ == '__main__':
+    unittest.main()

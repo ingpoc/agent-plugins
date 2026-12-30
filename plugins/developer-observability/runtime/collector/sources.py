@@ -6,6 +6,7 @@ import errno
 import gzip
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -16,6 +17,7 @@ from datetime import datetime, timezone
 import xml.etree.ElementTree as ET
 
 from .scrub import DENY_KEYS, TEXT_KINDS, scrub, scrub_detail
+from . import ci_evidence
 
 # Real step durations, in priority order. `step_ms` is a gap since the previous row, so it only
 # counts for successful rows that are not an end, close, failure or idle phase (see END_PHASE).
@@ -705,68 +707,149 @@ def iter_checklog(run_dir, project, source, stats):
         stats[source]['skipped'] += 1
         stats[source]['missing'] = True
         return
-    ts = log.stat().st_mtime
-    run_id = None
-    context = {}
+    log_info = log.stat()
+    ts = log_info.st_mtime
+    summary_path = Path(run_dir) / 'summary.json'
+    summary_info = None
     try:
-        summary = json.loads((Path(run_dir) / 'summary.json').read_text())
-        attempt = summary.get('attempt') if isinstance(summary, dict) else None
-        head, pr = (summary.get('head'), summary.get('pr')) if isinstance(summary, dict) else (None, None)
-        if isinstance(attempt, str) and 0 < len(attempt) <= 512:
-            run_id = attempt
-            valid_head = isinstance(head, str) and re.fullmatch(r'[0-9a-fA-F]{40}', head)
-            context = {'request': f'CI PR #{pr} @ {head[:12]}' if type(pr) is int and valid_head else None,
-                       'build': head if valid_head else None,
-                       'task_outcome': {'success': 'verified_success', 'failure': 'verified_incomplete'}.get(
-                           summary.get('conclusion'))}
-            phases = summary.get('phases')
-            if isinstance(phases, dict):
-                for index, (phase, duration) in enumerate(phases.items()):
-                    if isinstance(phase, str) and type(duration) in (int, float) and duration >= 0:
-                        yield _event(stats, project=project, source=source, kind='ci_phase', step=phase,
-                                     error=False, ts=ts - len(phases) + index, duration_ms=duration,
-                                     message='', where=ref(Path(run_dir) / 'summary.json', 0),
-                                     run_ref=_run_ref(run_id), step_ref=_test_step_ref(f'phase-{phase}'),
-                                     task_data={'request': context['request']} if context['request'] else {},
-                                     build=context['build'], task_outcome=context['task_outcome'], outcome='success')
+        with _open_regular(summary_path) as (handle, summary_info):
+            contents = handle.read(65537)
+            summary = json.loads(contents) if len(contents) <= 65536 else None
     except (OSError, ValueError, TypeError):
-        pass
-    for number, line in _lines(log, 64_000_000):
-        line = line.strip()
-        if match := _CHECK_ID.fullmatch(line):
-            run_id = run_id or match.group(1)
+        summary = None
+    identity = ci_evidence.identity(summary, project, source)
+    # Parse once, retaining only bounded event records, not raw log lines.
+    rows, assertions, failed_phases, phase_counts = [], {}, set(), {}
+    overflowed_assertions = set()
+    phase = None
+    in_detail = False
+    conflict = log_info.st_size > 64_000_000
+    for number, raw in _lines(log, 64_000_000):
+        if len(rows) + len(assertions) >= 10_000:
+            conflict = True
+            stats[source]['skipped'] += 1
+            break
+        line = raw.strip()
+        if marker := re.fullmatch(r'(pr|head|attempt|run_id|check_id)=(.*)', line, re.I):
+            key, value = marker[1].lower(), marker[2]
+            if identity and key != 'check_id':
+                expected = summary.get('attempt' if key == 'run_id' else key)
+                conflict |= (value.lower() != str(expected).lower() if key == 'head' else value != str(expected))
             continue
-        step_match = re.search(r'\bstep_ref=([A-Za-z0-9_.:/-]{1,128})(?:\s|$)', line)
-        step_ref = _task_id(step_match.group(1)) if step_match else None
-        where = ref(log, number)
-        if match := _CHECK_FAILED.match(line):
-            yield _event(stats, project=project, source=source, kind='check_failed', step=match.group(1), error=True,
-                         ts=ts, duration_ms=None, message=scrub(line), where=where,
-                         run_ref=_run_ref(run_id),
-                         step_ref=step_ref or (_test_step_ref(match.group(1)) if run_id else None),
-                         task_data={'request': context['request']} if context.get('request') else {},
-                         build=context.get('build'), task_outcome=context.get('task_outcome'))
-        elif match := _XCTEST.search(line):
-            test_name = f'{match.group(1)}.{match.group(2)}'
-            event = _event(stats, project=project, source=source, kind='test', step=test_name,
-                           error=True, ts=ts, duration_ms=None, message=scrub(match.group(3)), where=where,
-                           run_ref=_run_ref(run_id),
-                           step_ref=step_ref or (_test_step_ref(test_name) if run_id else None),
-                           task_data={'request': context['request']} if context.get('request') else {},
-                           build=context.get('build'), task_outcome=context.get('task_outcome'))
-            event['ci_check'] = True
-            yield event
-        elif match := _CHECK_TEST.match(line):
-            event = _event(stats, project=project, source=source, kind='check_test', step=match.group(1),
-                           error=match.group(3) != '0', ts=ts, duration_ms=float(match.group(2)) * 1000, metric='test_ms',
-                           message='', where=where, run_ref=_run_ref(run_id),
-                           step_ref=step_ref or (_test_step_ref(match.group(1)) if run_id else None),
-                           task_data={**({'request': context['request']} if context.get('request') else {}),
-                                      **({'error_type': 'test_failure'} if match.group(3) != '0' else {})},
-                           build=context.get('build'), task_outcome=context.get('task_outcome'),
-                           outcome='failure' if match.group(3) != '0' else 'success')
-            event['ci_check'] = True
-            yield event
+        if line == 'failed-detail:':
+            in_detail, phase = True, None
+            continue
+        if line.startswith(('check: ran ', '$ ', 'exit ', 'integration: ', 'check ok')):
+            phase = None
+            continue
+        if detail := re.fullmatch(r'--- test (.+?) ---', line):
+            phase = detail[1] if in_detail else None
+            continue
+        if line.startswith('failed: test '):
+            phase = None
+            for match in re.finditer(r'(?:^failed: |, )test (.+?) \(exit (\d+)\)', line):
+                label = match[1]
+                failed_phases.add(label)
+                rows.append(('check_failed', label, True, None, scrub(f'failed: test {label} (exit {match[2]})'), number))
+            continue
+        if match := _CHECK_TEST.fullmatch(line):
+            label, duration, code = match.groups()
+            try:
+                duration_ms = float(duration) * 1000
+            except ValueError:
+                phase = None
+                continue
+            if not math.isfinite(duration_ms):
+                phase = None
+                continue
+            error = code != '0'
+            phase_counts[label] = phase_counts.get(label, 0) + 1
+            phase = label if error else None
+            if error:
+                failed_phases.add(label)
+            rows.append(('check_test', label, error, duration_ms, '', number))
+            continue
+        if match := _XCTEST.search(line):
+            name = f'{match[1]}.{match[2]}'
+            proof = ci_evidence.assertion(line, name, match[3], phase, number)
+            key = (phase, name)
+            group = assertions.setdefault(key, [])
+            if not any(p['fingerprint'] == proof['fingerprint'] for p in group):
+                # Retain the concrete first assertions, not every mirrored echo.
+                if len(group) < 16:
+                    group.append(proof)
+                else:
+                    overflowed_assertions.add(key)
+            continue
+        # Sequential runner labels are not bounded exit receipts; never infer
+        # an assertion belongs to a previous parallel job.
+        if line.startswith('test '):
+            phase = None
+    end_info = log.stat()
+    if summary_info is not None:
+        try:
+            end_summary = summary_path.stat()
+            conflict |= (summary_info.st_dev, summary_info.st_ino, summary_info.st_size,
+                         summary_info.st_mtime_ns) != (end_summary.st_dev, end_summary.st_ino,
+                                                       end_summary.st_size, end_summary.st_mtime_ns)
+        except OSError:
+            conflict = True
+    conflict |= (log_info.st_dev, log_info.st_ino, log_info.st_size, log_info.st_mtime_ns) != (
+        end_info.st_dev, end_info.st_ino, end_info.st_size, end_info.st_mtime_ns)
+    if conflict:
+        identity = None
+    run_id = ci_evidence.run_ref(identity)
+    has_failure = bool(assertions) or any(row[2] for row in rows)
+    conclusion = summary.get('conclusion') if isinstance(summary, dict) and identity else None
+    outcome = ('verified_incomplete' if conclusion == 'failure' else
+               'verified_success' if conclusion == 'success' and not has_failure else None)
+    request = f'CI PR #{identity["pr"]} @ {identity["head"][:12]}' if identity else None
+
+    def emit(kind, step, error, duration, message, where, proof=None, mirror=False):
+        event = _event(stats, project=project, source=source, kind=kind, step=step, error=error,
+                       ts=ts, duration_ms=duration, metric='test_ms' if kind == 'check_test' else None,
+                       message=message, where=where, run_ref=run_id,
+                       step_ref=_test_step_ref(step) if run_id else None, mirror=mirror,
+                       task_data={**({'request': request} if request else {}),
+                                  **({'error_type': 'test_failure'} if error and kind == 'check_test' else {})},
+                       build=identity['head'] if identity else None, task_outcome=outcome,
+                       outcome='failure' if error else 'success')
+        event['ci_check'] = True
+        if identity:
+            event['ci_identity'] = identity
+        else:
+            event['ci_identity_gap'] = 'conflicting_identity' if conflict else 'missing_or_invalid_identity'
+        if proof:
+            event['ci_proof'] = proof
+        return event
+
+    if identity and isinstance(summary.get('phases'), dict):
+        for phase_name, duration in summary['phases'].items():
+            if isinstance(phase_name, str) and type(duration) in (int, float) and 0 <= duration <= 864000000:
+                yield emit('ci_phase', phase_name, False, duration, '', ref(Path(run_dir) / 'summary.json', 0))
+    linked = set()
+    for (phase, name), group in assertions.items():
+        if not group:
+            continue
+        proven = bool(identity and phase in failed_phases and phase_counts.get(phase, 0) <= 1
+                      and isinstance(phase, str) and scrub(phase, 256) == phase and name == group[0]['test'])
+        chosen = next((p for p in group if p['expected'] != ci_evidence.UNKNOWN and p['got'] != ci_evidence.UNKNOWN),
+                      group[0])
+        proof = {**chosen, 'assertion_count': len(group) if (phase, name) not in overflowed_assertions else None} if proven else None
+        if proven:
+            linked.add(phase)
+        event = emit('test', name, True, None, chosen['observed'], ref(log, chosen['log_line']), proof)
+        if not proven:
+            event['ci_phase_gap'] = 'unproven_job_boundary'
+        yield event
+    seen_summaries = set()
+    for kind, label, error, duration, message, number in rows:
+        key = (kind, label, error)
+        if kind == 'check_failed' and key in seen_summaries:
+            continue
+        seen_summaries.add(key)
+        yield emit(kind, label, error, duration, message, ref(log, number),
+                   mirror=error and label in linked)
 
 
 def _git(repo, *args):

@@ -27,6 +27,7 @@ from datetime import datetime
 from . import VERSION
 from .scrub import scrub, signature
 from .sources import iso
+from . import ci_evidence
 
 HOTSPOT_MS = 1000
 TEST_HOTSPOT_MS = 60_000
@@ -329,6 +330,36 @@ def _finding(ctx, kind, error_class, parts, events, headline, count, extra=None,
                            for e in list(reversed(plain))[:20]],
         'event_timeline_total': len(plain), 'event_timeline_truncated': len(plain) > 20,
     }
+    if kind == 'failure':
+        # Prepared, typed evidence only. Existing views keep their redacted
+        # excerpts; the opt-in cause view selects an exact receipt from here.
+        receipts, receipt_keys, legacy_ids = [], set(), set()
+        for event in reversed(plain):
+            identity = event.get('ci_identity')
+            proof = event.get('ci_proof')
+            if (isinstance(proof, dict) and ci_evidence.identity_key(identity) and
+                    ci_evidence.run_ref(identity) == event.get('run_ref')):
+                execution = (ci_evidence.identity_key(identity), proof['phase'], proof['test'])
+                if execution in receipt_keys:
+                    continue
+                receipt_keys.add(execution)
+                # Old checklog finding IDs used only the attempt token. Keep a
+                # snapshot-local migration hint; never treat it as run proof.
+                legacy_id = _key([project, f'test:{proof["test"]}:{identity["legacy_ref"]}', '', 'failure'])
+                legacy_ids.add(legacy_id)
+                receipts.append({'identity': identity, 'run_ref': event['run_ref'],
+                                 'proof': proof, 'event_at': iso(event.get('ts')), 'legacy_issue': legacy_id})
+            if len(receipts) == 20:
+                break
+        if receipts:
+            finding['ci_evidence'] = receipts
+            finding['ci_legacy_issue_ids'] = sorted(legacy_ids)
+            finding['failure_attempt_times'] = sorted(r['event_at'] for r in receipts if r['event_at'])
+            finding['failure_attempt_times_complete'] = len(receipts) == count
+        elif any(e.get('ci_check') for e in events):
+            finding['ci_evidence_gap'] = next((e.get('ci_identity_gap') or e.get('ci_phase_gap')
+                                               for e in events if e.get('ci_identity_gap') or e.get('ci_phase_gap')),
+                                              'exact_assertion_unavailable')
     if kind == 'failure' and (latest.get('exception_type') or latest.get('classification') or not raw_message):
         finding['what_happened'] = message
     if by_version and set(by_version) != {'unknown'}:
@@ -349,6 +380,13 @@ def _occurrences(items):
     """Within a source, a session counts the largest number any one kind/step logged for this cause
     (startup step + realtime_error for the same failure = 1). Across sources, the largest source wins
     (voice.log repeating the activity log adds nothing)."""
+    if items and all(e.get('ci_proof') and ci_evidence.identity_key(e.get('ci_identity')) for e in items):
+        # Repeated copies of the same immutable run/test are one execution.
+        unique = {}
+        for event in items:
+            proof = event['ci_proof']
+            unique.setdefault((ci_evidence.identity_key(event['ci_identity']), proof['phase'], proof['test']), event)
+        return len(unique), Counter({'unknown': len(unique)}), list(unique.values())
     best = (0, Counter(), None)
     by_source = defaultdict(list)
     for e in items:
@@ -463,6 +501,9 @@ def failures(ctx, events, roll):
         cause = f"test:{test}:{test_scope}" if test else (
             signature(e['message']) or f"{e['kind']}/{e['step']}"
         )
+        if e.get('ci_proof') and ci_evidence.identity_key(e.get('ci_identity')):
+            proof = e['ci_proof']
+            cause = f'ci-test:{e["source"]}:{proof["phase"]}:{proof["test"]}'
         if dependency:
             cause = f'api_test_dependencies:{dependency[1]}:{dependency[2]}'
         key = (e['project'], cause, tool)
@@ -791,6 +832,13 @@ def _task_records(events, snapshot_id, sidecar_writer):
 
     index = []
     for (project, run_ref), rows in groups.items():
+        ci_rows = [event for _, event in rows if event.get('ci_identity') is not None]
+        if ci_rows:
+            identities = {ci_evidence.identity_key(event['ci_identity']) for event in ci_rows}
+            if (len(ci_rows) != len(rows) or len(identities) != 1 or None in identities or
+                    any(ci_evidence.run_ref(event['ci_identity']) != run_ref for event in ci_rows)):
+                gap_sources[(project, ci_rows[0].get('source') or 'unknown')]['run_identity_conflict'] += 1
+                continue
         rows.sort(key=lambda row: (row[1].get('ts') if row[1].get('ts') is not None else float('inf'),
                                    str(row[1].get('ref') or '')))
         by_step = defaultdict(list)
@@ -861,6 +909,8 @@ def _task_records(events, snapshot_id, sidecar_writer):
                                  if event.get('task_outcome')), None)
         first_failure = next((step for step in visible_steps if step['status'] == 'failure'), None)
         observed = explicit_outcome or ('failure' if first_failure else 'unknown')
+        if ci_rows and first_failure and observed in ('success', 'verified_success'):
+            observed = 'unknown'
         typed_build = next((event.get('build') for event in reversed(all_events) if event.get('build')), None)
         version_event = next((event for event in reversed(all_events) if event.get('version')), None)
         first_ts = next((event.get('ts') for event in all_events if event.get('ts') is not None), None)
@@ -949,7 +999,8 @@ def _task_records(events, snapshot_id, sidecar_writer):
         index.append({'project': project, 'run_ref': run_ref, 'request': request_summary,
                       'outcome': index_outcome, 'first_error_type': first_error_type, 'duration_ms': duration,
                       'step_count': len(by_step), 'last_seen': iso(last_ts) if last_ts is not None else None,
-                      'source': source, 'file': file_ref})
+                      'source': source, 'file': file_ref,
+                      **({'ci_identity': ci_rows[0]['ci_identity']} if ci_rows else {})})
     index.sort(key=lambda item: (item.get('last_seen') or '', item['run_ref']), reverse=True)
     for (project, source), counts in gap_sources.items():
         for code, count in counts.items():
@@ -1054,6 +1105,20 @@ def build(events, stats, now=None, include_tests=False, window_h=ACTIVE_WINDOW_H
           include_sessions=True):
     now = time.time() if now is None else now
     session_events = list(events)
+    ci_outcomes, ci_assertions = defaultdict(set), defaultdict(set)
+    for event in session_events:
+        if key := ci_evidence.identity_key(event.get('ci_identity')):
+            if event.get('task_outcome'):
+                ci_outcomes[key].add(event['task_outcome'])
+            if isinstance(proof := event.get('ci_proof'), dict):
+                ci_assertions[(key, proof['phase'], proof['test'])].add(proof['fingerprint'])
+    conflicting = {key for key, outcomes in ci_outcomes.items() if len(outcomes) > 1}
+    conflicting.update(key for (key, _, _), assertions in ci_assertions.items() if len(assertions) > 1)
+    if conflicting:
+        session_events = [({**e, 'ci_identity': None, 'ci_proof': None, 'run_ref': None,
+                            'build': None, 'task_outcome': None, 'ci_identity_gap': 'conflicting_run_receipts'}
+                           if ci_evidence.identity_key(e.get('ci_identity')) in conflicting else e)
+                          for e in session_events]
     events, excluded = prepare(session_events, include_tests)
     events = _junit_owns_pytest_failures(events)
     roll = rollup(events)

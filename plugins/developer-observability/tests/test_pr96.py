@@ -359,6 +359,11 @@ class PR96Tests(unittest.TestCase):
 
         run_dir = self.root / 'checklog-run'
         run_dir.mkdir()
+        # A checklog task needs the immutable CI identity, not just an attempt
+        # token that can repeat across PRs. Its previous opaque ref still works
+        # when exactly one validated tuple owns it.
+        (run_dir / 'summary.json').write_text(json.dumps({'pr': 96, 'head': 'a' * 40,
+                                                         'attempt': 'ci-check-96', 'conclusion': 'failure'}))
         (run_dir / 'check.log').write_text('run_id=ci-check-96\n'
                                            'test Suite.Pass (0.01s, exit 0)\n'
                                            'failed: test Suite.Fail (exit 1)\n')

@@ -1,0 +1,104 @@
+"""Exact, privacy-bounded Origin check receipts. No command or log reads here."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from .scrub import scrub
+
+UNKNOWN = 'unknown'
+MAX_ATTEMPT_BYTES = 512
+_HEAD = re.compile(r'[0-9a-fA-F]{40}')
+_TOKEN = re.compile(r'[A-Za-z0-9_.:-]{1,512}')
+# Only relative repository paths rooted in the check runner's known folders.
+_PATH = re.compile(r'(?:^|/)((?:plugins|scripts)/[A-Za-z0-9_.+/-]+):([1-9][0-9]{0,7}): error:')
+_EQUAL = re.compile(r'^XCTAssertEqual failed: \("(?:Optional\()?(-?[0-9]{1,12}|true|false|nil)\)?"\) is not equal to \("(?:Optional\()?(-?[0-9]{1,12}|true|false|nil)\)?"\)')
+_TRUTH = re.compile(r'^XCTAssert(True|False) failed\b')
+
+
+def digest(parts):
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def _public_attempt(attempt, head):
+    # Origin emits ci-<12 SHA digits>-<13 digit timestamp>. Its head
+    # prefix must match the separately validated head; arbitrary tokens
+    # never get this exception to generic scrub.
+    return (scrub(attempt, MAX_ATTEMPT_BYTES) == attempt or
+            re.fullmatch(r'ci-' + re.escape(head[:12].lower()) + r'-[0-9]{13}', attempt) is not None)
+
+
+def identity(summary, project, source):
+    if not isinstance(summary, dict):
+        return None
+    pr, head, attempt = (summary.get(key) for key in ('pr', 'head', 'attempt'))
+    if (type(pr) is not int or not 0 < pr <= 2**53 - 1 or
+            not isinstance(head, str) or not _HEAD.fullmatch(head) or
+            not isinstance(attempt, str) or not _TOKEN.fullmatch(attempt) or
+            len(attempt.encode()) > MAX_ATTEMPT_BYTES or
+            not all(isinstance(x, str) and x and scrub(x, 256) == x for x in (project, source))):
+        return None
+    # Commit to the full attempt (including any opaque/secret-like token)
+    # without publishing that token. Only scrub-preserved labels are exposed.
+    return {'project': project, 'source': source, 'pr': pr, 'head': head.lower(),
+            'attempt_hash': digest(['origin-ci-attempt/v1', attempt]),
+            'legacy_ref': (attempt.lower() if re.fullmatch(r'[0-9a-fA-F]{24}', attempt) else
+                           hashlib.sha256(attempt.encode()).hexdigest()[:24]),
+            'attempt': attempt if _public_attempt(attempt, head) else UNKNOWN}
+
+
+def identity_key(value):
+    if not isinstance(value, dict):
+        return None
+    project, source, pr, head, attempt_hash = (value.get(x) for x in
+                                               ('project', 'source', 'pr', 'head', 'attempt_hash'))
+    if (not all(isinstance(x, str) and x and scrub(x, 256) == x for x in (project, source)) or
+            type(pr) is not int or not 0 < pr <= 2**53 - 1 or not isinstance(head, str) or
+            not re.fullmatch(r'[0-9a-f]{40}', head) or not isinstance(attempt_hash, str) or
+            not re.fullmatch(r'[0-9a-f]{64}', attempt_hash)):
+        return None
+    legacy_ref = value.get('legacy_ref')
+    if not isinstance(legacy_ref, str) or not re.fullmatch(r'[0-9a-f]{24}', legacy_ref):
+        return None
+    attempt = value.get('attempt')
+    if attempt != UNKNOWN and (not isinstance(attempt, str) or not _TOKEN.fullmatch(attempt) or
+                                not _public_attempt(attempt, head) or
+                                digest(['origin-ci-attempt/v1', attempt]) != attempt_hash or
+                                (attempt.lower() if re.fullmatch(r'[0-9a-fA-F]{24}', attempt) else
+                                 hashlib.sha256(attempt.encode()).hexdigest()[:24]) != legacy_ref):
+        return None
+    return (project, source, pr, head, attempt_hash)
+
+
+def run_ref(value):
+    key = identity_key(value)
+    return digest(['origin-ci-run/v1', *key])[:24] if key else None
+
+
+def scalar(value):
+    return value if isinstance(value, str) and re.fullmatch(r'-?[0-9]{1,12}|true|false|nil', value) else UNKNOWN
+
+
+def assertion(line, test, message, phase, log_line):
+    test = test if scrub(test, 256) == test else UNKNOWN
+    match = _PATH.search(line)
+    relative = match[1] if match else None
+    if relative and ('..' in relative.split('/') or '.' in relative.split('/') or
+                     scrub(relative, 512) != relative):
+        relative = None
+    location = f'{relative}:{match[2]}' if relative else UNKNOWN
+    got = expected = UNKNOWN
+    if equal := _EQUAL.match(message):
+        got, expected = equal.groups()
+    elif truth := _TRUTH.match(message):
+        expected = truth[1].lower()
+        got = 'false' if expected == 'true' else 'true'
+    # Remove changing window IDs only from grouping hints, never evidence identity.
+    clean = scrub(message, 480)
+    normalized = re.sub(r'(?i)(\bwindow\s+)\d+', r'\1<id>', clean)
+    pinned = re.search(r'Pinned AX window [0-9]+ not found; refusing fallback to focused/first window', message)
+    condition = 'pinned_ax_window_missing' if pinned else normalized
+    fingerprint = digest(['xctest-assertion/v1', test, expected, got, condition])
+    fact = pinned.group(0) if pinned else scrub(message, 160)
+    return {'test': test, 'phase': phase, 'location': location, 'expected': expected, 'got': got,
+            'fingerprint': fingerprint, 'observed': fact or UNKNOWN, 'log_line': log_line}
