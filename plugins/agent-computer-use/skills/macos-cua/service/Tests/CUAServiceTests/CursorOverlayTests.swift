@@ -216,6 +216,26 @@ final class CursorOverlayVisibilityTests: XCTestCase {
         }
     }
 
+    func testHitIdentityRequiresProofOfExactWindow() {
+        let target: CGWindowID = 7
+        // Known ID wins over fallback metadata, including a foreign window.
+        XCTAssertTrue(DispatchGate.hitAllowsPress(targetWindowID: target,
+            resolvedWindowID: target, elementBelongsToTarget: nil))
+        XCTAssertFalse(DispatchGate.hitAllowsPress(targetWindowID: target,
+            resolvedWindowID: 8, elementBelongsToTarget: true))
+        // Unknown/zero IDs need a positive, bounded AX-parent match.
+        for unresolved: CGWindowID? in [nil, 0] {
+            XCTAssertFalse(DispatchGate.hitAllowsPress(targetWindowID: target,
+                resolvedWindowID: unresolved, elementBelongsToTarget: nil))
+            XCTAssertFalse(DispatchGate.hitAllowsPress(targetWindowID: target,
+                resolvedWindowID: unresolved, elementBelongsToTarget: false))
+            XCTAssertTrue(DispatchGate.hitAllowsPress(targetWindowID: target,
+                resolvedWindowID: unresolved, elementBelongsToTarget: true))
+        }
+        XCTAssertFalse(DispatchGate.hitAllowsPress(targetWindowID: 0,
+            resolvedWindowID: 0, elementBelongsToTarget: true))
+    }
+
     func testDispatchGateRefusesUnsafeTargets() {
         let window = CGRect(x: 100, y: 100, width: 200, height: 120)
         XCTAssertNil(DispatchGate.refusal(
