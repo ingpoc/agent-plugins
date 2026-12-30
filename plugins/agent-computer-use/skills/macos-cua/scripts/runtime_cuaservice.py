@@ -65,19 +65,19 @@ def _cuaservice_rpc(pid, method, params=None):
     """One CUAService call for the app owning ``pid``. Errors come back as dicts."""
     selector, app, error = _cuaservice_target(pid)
     if error:
-        return error
+        return {**error, "dispatched": False}
     payload = {"app": selector, **(params or {})}
     if method in _INPUT_METHODS and os.environ.get("MACOS_CUA_ALLOW_UNLANDED") == "1":
         payload["allow_unlanded"] = True  # caller opted in to a blind press
     try:
         client = _cuaservice_client()
     except Exception as exc:  # CUAServiceUnavailable names the recovery command
-        return _cuaservice_error(f"CUAService unavailable: {exc}")
+        return _cuaservice_error(f"CUAService unavailable: {exc}", dispatched=False)
     try:
         result = client.call(method, payload, retry=method == "get_app_state")
     except Exception as exc:
         code = getattr(exc, "code", None)
-        extra = {"error_code": "CURSOR_NOT_LANDED"} if code == CURSOR_NOT_LANDED_CODE else {}
+        extra = {"error_code": "CURSOR_NOT_LANDED", "dispatched": False} if code == CURSOR_NOT_LANDED_CODE else {}
         return _cuaservice_error(f"CUAService {method} failed: {getattr(exc, 'message', exc)}", **extra)
     finally:
         client.close()

@@ -161,9 +161,13 @@ def scroll(
 
 
 def no_effect(result, attempts, landing):
+    unknown = not result.get("ok") and result.get("dispatched") is None
+    error = result.get("error") or "page scroll did not move the visible range"
+    if unknown:
+        error += "; dispatch outcome unknown; do not retry automatically"
     out = {"ok": False, "accepted": bool(result.get("ok") or result.get("accepted")),
-           "dispatched": True if result.get("ok") or result.get("dispatched") else result.get("dispatched"),
-           "error": result.get("error") or "page scroll did not move the visible range",
+           "dispatched": bool(result.get("ok") or result.get("dispatched") is not False),
+           "error": error,
            "error_code": result.get("error_code") or "scroll_no_effect", "path": None, "attempts": attempts,
            "moved": False, "cursor_landing": landing, "engine": "CUAService"}
     _log_scroll_path(out)

@@ -161,6 +161,14 @@ class PageScrollTests(unittest.TestCase):
                 macos_cua.cua_scroll.assert_not_called()
                 mock.patch.stopall()
 
+    def test_dropped_wheel_response_preserves_possible_dispatch(self):
+        result = self._scroll([("range", 0)], {"ok": False, "dispatched": False},
+                              wheel={"ok": False, "error": "connection dropped"})
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["dispatched"])
+        self.assertIn("outcome unknown", result["error"])
+        macos_cua.press_key.assert_not_called()
+
     def test_nothing_moved_is_not_ok(self):
         result = self._scroll([("range", 0)] * 8, {"ok": True})
         self.assertFalse(result["ok"])
