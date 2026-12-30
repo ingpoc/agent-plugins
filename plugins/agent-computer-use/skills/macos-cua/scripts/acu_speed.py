@@ -98,6 +98,7 @@ def wait_for_ui_change(
     baseline: str,
     speed: str,
     poll_s: float = 0.05,
+    window_id: int | None = None,
 ) -> dict[str, Any] | None:
     """Ask the service to return as soon as the AX tree changes.
 
@@ -117,6 +118,7 @@ def wait_for_ui_change(
                     "baseline": baseline,
                     "includeElements": True,
                     "speed": speed,
+                    **({"windowId": window_id} if window_id is not None else {}),
                 },
                 retry=False,
             )

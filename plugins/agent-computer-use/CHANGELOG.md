@@ -2,6 +2,8 @@
 
 - Integrate the persistent cursor and strict hit identity with event-driven verification and the faster scroll ladder. Every input in every speed profile and plan step still resolves and checks its target; balanced/fast animate asynchronously, never claim a confirmed draw before one occurs, and never skip the landing safety gate. Deliberate retains confirmed landing and dwell. No unverified speed shortcut. Native AX scrolls acknowledge one overlay cue after measured movement (no duplicate input). Visual verification captures the focused target window before dispatch and refuses cross-window comparisons; exact named control values must be newly observed.
 
+- Stable review hardening: scope verification waits to the same window; stop on unknown or partial AX scroll dispatch; use native page semantics instead of percentages; preserve unverified dispatch receipts. Release staged overlay only after hiding it. All speed profiles reject an unlandable raw point before clamping.
+
 ## 0.2.178
 
 - MCP `act` accepts `speed` (`deliberate` | `balanced` | `fast`) and env `ACU_SPEED` (default `balanced`). The value is passed through to CUAService request params as `speed`. Fast shortens settle and verify timeouts and still verifies.

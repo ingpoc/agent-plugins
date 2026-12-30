@@ -46,18 +46,15 @@ final class OverlayOwner {
     @discardableResult
     func refresh() -> Bool {
         if !isDefault && defaultIsRunning() {
-            if owns { release() }
+            if owns {
+                // Order out the stale overlay before another service acquires the lock.
+                onLost?()
+                relinquish()
+            }
             noteSuppressed(ownerPID: readOwner()?.pid)
             return false
         }
-        if owns {
-            if !isDefault && defaultIsRunning() {
-                release()
-                noteSuppressed(ownerPID: readOwner()?.pid)
-                return false
-            }
-            return true
-        }
+        if owns { return true }
         return acquire()
     }
 
@@ -65,8 +62,7 @@ final class OverlayOwner {
         guard timer == nil else { return }
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             guard let self else { return }
-            let held = self.owns
-            if !self.refresh(), held { self.onLost?() }
+            _ = self.refresh()
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
@@ -75,6 +71,10 @@ final class OverlayOwner {
     func release() {
         timer?.invalidate()
         timer = nil
+        relinquish()
+    }
+
+    private func relinquish() {
         guard fd >= 0 else {
             owns = false
             return

@@ -139,15 +139,16 @@ class McpScrollVerifyTests(unittest.TestCase):
         self.assertFalse(payload.get("ok"), payload)
         self.assertEqual(payload.get("error_code"), "scroll_no_effect", payload)
 
-    def test_ax_without_effect_falls_back_to_wheel_then_page_key(self):
+    def test_accepted_ax_without_effect_does_not_send_second_input(self):
         payload, _, facade = self._act(
             {"op": "scroll", "direction": "down", "element": 1},
             _Screen("key", moved_marker=("range", 9)),
         )
-        self.assertTrue(payload["ok"], payload)
-        facade.press_key.assert_called_once()
-        facade._ax_scroll.assert_called()
-        facade.cua_scroll.assert_called()
+        self.assertFalse(payload["ok"], payload)
+        self.assertFalse(payload["verified"], payload)
+        self.assertTrue(payload["dispatched"], payload)
+        facade.press_key.assert_not_called()
+        facade.cua_scroll.assert_not_called()
 
     def test_horizontal_scroll_moves_and_is_measured(self):
         payload, _, facade = self._act(
@@ -178,7 +179,7 @@ class McpScrollVerifyTests(unittest.TestCase):
             patch.object(facade, "cua_snapshot", return_value={"elements": STATE["elements"], "window_id": 77}),
             patch.object(facade, "_visible_marker", return_value=("range", 0)),
             patch.object(facade, "_wait_for_scroll_change", return_value=None),
-            patch.object(facade, "_ax_scroll", return_value={"ok": False, "error": "no AX scroll bar"}),
+            patch.object(facade, "_ax_scroll", return_value={"ok": False, "dispatched": False, "error": "no AX scroll bar"}),
             patch.object(facade, "cua_scroll", return_value={"ok": True}),
             patch.object(facade, "_frontmost_pid", return_value=1),
             patch.object(facade, "press_key", side_effect=lambda *a, **k: pressed.append(a) or {"ok": True}),

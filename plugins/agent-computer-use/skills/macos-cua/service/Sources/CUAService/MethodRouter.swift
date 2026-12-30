@@ -485,10 +485,11 @@ final class MethodRouter: @unchecked Sendable {
         }
         let timeout = min(max(req.paramDouble("timeout") ?? 2.0, 0), 5)
         let pollMs = min(max(req.paramInt("poll_ms") ?? 50, 10), 50)
-        let baseline = (req.param("baseline") as String?) ?? ""
+        let baseline: String? = req.param("baseline")
         let resolved = try appResolver.resolve(
             app, raiseForInput: false, windowID: pinnedWindowID(req), launchIfMissing: false
         )
+        try requirePinnedAXWindow(resolved)
         func snapshot() -> AXSnapshot {
             axTree.walk(
                 axApp: resolved.axApp,
@@ -500,6 +501,7 @@ final class MethodRouter: @unchecked Sendable {
             )
         }
         var current = snapshot()
+        let initial = baseline ?? current.markdown
         let start = ProcessInfo.processInfo.systemUptime
         let waited = await settleEngine.waitForChange(
             app: resolved.axApp,
@@ -508,11 +510,13 @@ final class MethodRouter: @unchecked Sendable {
             pollInterval: Double(pollMs) / 1000.0
         ) {
             current = snapshot()
-            return current.markdown != baseline
+            return current.markdown != initial
         }
+        try requirePinnedAXWindow(resolved)
         var result: [String: Any] = [
             "ok": true,
             "changed": waited.changed,
+            "windowId": Int(resolved.windowID),
             "text": current.markdown,
             "elementCount": current.elements.count,
             "elapsed_ms": Int(((ProcessInfo.processInfo.systemUptime - start) * 1000).rounded()),
@@ -724,6 +728,7 @@ final class MethodRouter: @unchecked Sendable {
     private var allowUnlanded = false
     /// Test hook: force the pre-dispatch hit-test to miss.
     var testForceHitTestMiss = false
+    var testWindowOnscreen: Bool?
     /// Test hook: window-ID lookup failed. `axBelongs` nil means the AX parent walk is unknown.
     var testHitLookupFailed = false
     var testHitAXBelongs: Bool?
@@ -793,7 +798,7 @@ final class MethodRouter: @unchecked Sendable {
     }
 
     @MainActor
-    private func requireSafeTarget(
+    func requireSafeTarget(
         point: CGPoint,
         windowID: CGWindowID,
         axBounds: CGRect?,
@@ -801,7 +806,7 @@ final class MethodRouter: @unchecked Sendable {
     ) throws {
         if allowUnlanded { return }
         let window = axBounds ?? cursorOverlay.windowBounds(windowID)
-        let onscreen = cursorOverlay.windowIsOnscreen(windowID)
+        let onscreen = testWindowOnscreen ?? cursorOverlay.windowIsOnscreen(windowID)
         let hit = !testForceHitTestMiss && (hitTestMatchesProbe(windowID: windowID) ?? hitTestMatches(point: point, windowID: windowID))
         if let reason = DispatchGate.refusal(
             window: window, point: point, element: elementFrame,
@@ -1117,12 +1122,10 @@ final class MethodRouter: @unchecked Sendable {
 
         // Deliberate waits for the tip. Balanced/fast press as soon as the
         // target is resolved; the overlay trails the real event.
-        if !ActTiming.waitsForOverlay(cursorOverlay.speedProfile) {
-            try requireSafeTarget(
-                point: clickPoint, windowID: resolved.windowID,
-                axBounds: snapshot.windowFrame, elementFrame: target?.frame
-            )
-        }
+        try requireSafeTarget(
+            point: clickPoint, windowID: resolved.windowID,
+            axBounds: snapshot.windowFrame, elementFrame: target?.frame
+        )
         let aimPoint = try await syncCursorToPoint(
             clickPoint,
             windowID: resolved.windowID,

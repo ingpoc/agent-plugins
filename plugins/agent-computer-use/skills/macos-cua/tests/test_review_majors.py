@@ -79,11 +79,11 @@ class OutlineLabelTests(unittest.TestCase):
 
 
 class PageScrollTests(unittest.TestCase):
-    def _scroll(self, markers, ax, key=None, cue=None):
+    def _scroll(self, markers, ax, key=None, cue=None, wheel=None):
         getattr(macos_cua, "_WHEEL_MISS", set()).clear()
         patches = [
             mock.patch.object(macos_cua, "cua_snapshot", return_value={"elements": []}),
-            mock.patch.object(macos_cua, "cua_scroll", return_value={"ok": True, "cursor_landing": {"landed": True}}),
+            mock.patch.object(macos_cua, "cua_scroll", return_value=wheel if wheel is not None else {"ok": True, "cursor_landing": {"landed": True}}),
             mock.patch.object(macos_cua, "_visible_marker", side_effect=markers),
             mock.patch.object(macos_cua, "_wait_for_scroll_change", return_value=None),
             mock.patch.object(macos_cua, "_ax_scroll", return_value=ax),
@@ -112,19 +112,54 @@ class PageScrollTests(unittest.TestCase):
         macos_cua.cua_scroll.assert_not_called()
         macos_cua._ax_scroll.assert_called_once()
 
-    def test_unavailable_ax_falls_back_to_page_key(self):
-        result = self._scroll([("range", 0), ("range", 0), ("range", 0), ("range", 50)],
-                              {"ok": False, "error": "native AX page scroll is unavailable"})
-        self.assertEqual((result["ok"], result["path"]), (True, "page-key"))
+    def test_unavailable_ax_and_undispatched_wheel_refuse_without_keys(self):
+        result = self._scroll([("range", 0)],
+                              {"ok": False, "dispatched": False, "error": "native AX page scroll is unavailable"},
+                              wheel={"ok": False, "dispatched": False, "error": "no input"})
+        self.assertFalse(result["ok"])
         self.assertEqual([a["path"] for a in result["attempts"]],
-                         ["native_ax_scroll", "service_scroll", "page-key"])
+                         ["native_ax_scroll", "service_scroll"])
+        macos_cua.press_key.assert_not_called()
 
-    def test_accepted_ax_that_does_not_move_falls_back_to_page_key(self):
-        result = self._scroll(
-            [("range", 0)] * 6 + [("range", 9)],
-            {"ok": True},
-        )
-        self.assertEqual(result["path"], "page-key")
+    def test_accepted_ax_without_observed_effect_never_dispatches_again(self):
+        result = self._scroll([("range", 0)] * 3, {"ok": True})
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["dispatched"])
+        macos_cua.cua_scroll.assert_not_called()
+        macos_cua.press_key.assert_not_called()
+
+    def test_unmeasurable_no_action_is_not_success(self):
+        result = self._scroll([None], {"ok": False, "dispatched": False},
+                              wheel={"ok": False, "dispatched": False, "error": "no wheel"},
+                              key={"ok": False, "dispatched": False})
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["dispatched"])
+
+    def test_wheel_safety_refusal_never_falls_through_to_keys(self):
+        result = self._scroll([("range", 0)], {"ok": False, "dispatched": False},
+                              wheel={"ok": False, "dispatched": False,
+                                     "error_code": "CURSOR_NOT_LANDED"})
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error_code"], "CURSOR_NOT_LANDED")
+        macos_cua.press_key.assert_not_called()
+
+    def test_ambiguous_or_partial_ax_dispatch_never_repeats_input(self):
+        for completed in (0, 1):
+            with self.subTest(completed=completed):
+                services = mock.Mock()
+                services.AXUIElementCopyActionNames.return_value = (0, ["AXScrollDownByPage"])
+                services.AXUIElementPerformAction.side_effect = [0] * completed + [-25204]
+                with mock.patch.object(macos_cua, "_resolve_native_ax_element",
+                                       return_value=((mock.Mock(), services), None)):
+                    out = macos_cua._page_scroll_ax(10, 20, 3, "down", 2,
+                                                    observation={"window_id": 20})
+                self.assertFalse(out["ok"])
+                self.assertTrue(out["dispatched"])
+                self.assertEqual(out["completed_pages"], completed)
+                result = self._scroll([("range", 0)], out)
+                self.assertFalse(result["ok"])
+                macos_cua.cua_scroll.assert_not_called()
+                mock.patch.stopall()
 
     def test_nothing_moved_is_not_ok(self):
         result = self._scroll([("range", 0)] * 8, {"ok": True})

@@ -750,25 +750,28 @@ class CUABackend:
                     "results": results,
                 }
             before_text = str(before.get("text") or "") if isinstance(before, dict) else ""
-            dispatched = all(item.get("ok") is True for item in results) and bool(results)
-            # A later step refused before dispatch must not hide earlier steps that ran.
-            partial = (
-                not dispatched
-                and any(item.get("ok") is True for item in results[:-1])
-                and bool(results)
-                and results[-1].get("ok") is not True
-            )
-            if partial:
-                dispatched = True
+            all_success = all(item.get("ok") is True for item in results) and bool(results)
+            # A failed receipt can still have posted input. Keep completion
+            # separate from dispatch; never authorize automatic replay.
+            dispatched = bool(all_success or any(
+                item.get("dispatched") is True or item.get("ok") is True for item in results
+            ))
+            partial = not all_success and any(item.get("ok") is True for item in results[:-1])
             verify_started = time.perf_counter()
-            self._verify_ran = bool(dispatched and not partial and effectful and ax_supported)
-            if dispatched and not partial and effectful and ax_supported:
+            verification_window_invalid = False
+            self._verify_ran = bool(all_success and effectful and ax_supported)
+            if all_success and effectful and ax_supported:
                 # AX trees can lag shell and TextEdit updates. Wait on the
                 # service AX observer / changed-signal, with a <=50 ms fallback
                 # poll, and return as soon as the expected change is observed.
+                verify_window = plan_window or observed_window_id(after) or observed_window_id(before)
                 deadline = time.monotonic() + pace["verify_timeout_s"]
                 while True:
                     text = str(after.get("text") or "") if isinstance(after, dict) else ""
+                    if verify_window is not None and observed_window_id(after) not in (None, verify_window):
+                        verification_window_invalid = True
+                        after = {}
+                        break
                     if expectation_is_new(ax_expect, before_text, text, results, after if isinstance(after, dict) else {}):
                         break
                     remaining = deadline - time.monotonic()
@@ -780,11 +783,16 @@ class CUABackend:
                         baseline=text,
                         speed=self._act_speed,
                         poll_s=pace["poll_s"],
+                        window_id=verify_window,
                     )
                     if isinstance(waited, dict) and waited.get("running") is False:
                         after = waited
                         break
                     if isinstance(waited, dict) and waited.get("text") is not None:
+                        if verify_window is None or observed_window_id(waited) != verify_window:
+                            verification_window_invalid = True
+                            after = {}
+                            break
                         after = waited
                         # Service already waited the remaining timeout with no change.
                         if waited.get("changed") is False:
@@ -794,7 +802,12 @@ class CUABackend:
                         after = self._get_app_state(
                             client, app, disableDiff=True, includeScreenshot=False, includeElements=True,
                             maxElements=1000,
+                            **({"windowId": verify_window} if verify_window is not None else {}),
                         )
+                        if verify_window is None or observed_window_id(after) != verify_window:
+                            verification_window_invalid = True
+                            after = {}
+                            break
                     except Exception as exc:
                         if getattr(exc, "code", None) == -32001:
                             after = {"running": False}
@@ -802,7 +815,7 @@ class CUABackend:
             elapsed_verify = (time.perf_counter() - verify_started) * 1000
             self._verify_ms = max(1, int(round(elapsed_verify))) if self._verify_ran else 0
             text = str(after.get("text") or "") if isinstance(after, dict) else ""
-            if partial:
+            if not all_success or verification_window_invalid:
                 verified = False
             elif effectful and visual is None and expectation_is_supported(expect):
                 verified = expectation_is_new(expect, before_text, text, results)
@@ -845,7 +858,7 @@ class CUABackend:
                                hint="Tell the user the app is not running or not installed; do not retry by bundle ID.",
                                retryable=False)
             if check is not None:
-                if dispatched and not partial and payload.get("app_running") is not False:
+                if all_success and payload.get("app_running") is not False:
                     visual_started = time.perf_counter()
                     payload = apply_visual_result(payload, check.compare_after(shot), ax_ok=bool(verified))
                     self._verify_ran = True
@@ -891,8 +904,8 @@ class CUABackend:
                     )
             if payload.get("app_running") is False:
                 policy["fetch"] = None
-            if not ok and last.get("error_code") == "scroll_no_effect":
-                payload["error_code"] = "scroll_no_effect"
+            if not ok and last.get("error_code"):
+                payload["error_code"] = last["error_code"]
             payload = apply_screenshot_policy(payload, **policy)
             if check is not None:
                 attached = {visual_diff._shot_path({"screenshot": payload.get(k)})
@@ -1124,8 +1137,8 @@ class CUABackend:
     def _verified_scroll(self, client: Any, app: str, step: dict[str, Any]) -> dict[str, Any]:
         """MCP scroll through the CLI's verified ladder (runtime_scroll.scroll).
 
-        Wheel, then AX page action, then Page key; each judged by the content
-        moving. Nothing moved -> ok False, error_code scroll_no_effect.
+        Native AX page action, then wheel only if AX did not dispatch.
+        Accepted but unobserved movement fails closed without replay.
         """
         state = self._get_app_state(client, app, includeElements=True, disableDiff=True)
         pid, wid = state.get("pid"), observed_window_id(state)
@@ -1169,8 +1182,8 @@ class CUABackend:
             result["scroll_after"] = after_marker
             result["scroll_direction"] = str(step.get("direction") or "down")
         if result.get("ok") is True and result.get("moved") is not True:
-            # The ladder accepts an unmeasurable scroll; MCP must not report ok unmeasured.
-            result = {**result, "ok": False, "moved": result.get("moved"),
+            # MCP must not report ok unmeasured.
+            result = {**result, "ok": False, "dispatched": True, "moved": result.get("moved"),
                       "error": "scroll movement could not be measured",
                       "error_code": "scroll_no_effect"}
         return result

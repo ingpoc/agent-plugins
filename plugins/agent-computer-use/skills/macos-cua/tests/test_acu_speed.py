@@ -93,6 +93,7 @@ class _PlanClient:
                 "ok": True,
                 "changed": changed,
                 "text": self.after_text,
+                "windowId": 9,
                 "elements": ELEMENTS_AFTER,
             }
         if method == "execute_plan" and params.get("validate_only"):
@@ -104,8 +105,8 @@ class _PlanClient:
         self.call("execute_plan", {"app": app, "steps": steps, **kwargs})
         return {
             "ok": True,
-            "before": {"text": BEFORE},
-            "after": {"text": BEFORE},
+            "before": {"text": BEFORE, "windowId": 9},
+            "after": {"text": BEFORE, "windowId": 9},
             "results": [{"ok": True, "method": "ax-press"} for _ in steps],
         }
 
@@ -172,6 +173,23 @@ class SpeedActTests(unittest.TestCase):
         self.assertTrue(waits, client.calls)
         self.assertLessEqual(waits[0].get("poll_ms"), 50)
         self.assertLess(elapsed, 0.5, elapsed)
+
+    def test_waited_sibling_or_unknown_window_cannot_verify(self):
+        for wid in (10, None):
+            class Sibling(_PlanClient):
+                def call(self, method, params=None, *args, **kwargs):
+                    result = super().call(method, params, *args, **kwargs)
+                    if method == "wait_for_ui_change":
+                        result["windowId"] = wid
+                    return result
+            client = Sibling(delay_reads=100)
+            payload = self._backend(client).act("Form", {
+                "steps": [{"text": "Ada"}], "expect": "Ada", "speed": "fast",
+            })
+            self.assertFalse(payload.get("verified"), payload)
+            self.assertFalse(payload.get("ok"), payload)
+            waits = [params for method, params in client.calls if method == "wait_for_ui_change"]
+            self.assertEqual(waits[0].get("windowId"), 9)
 
     def test_fast_mode_still_verifies(self):
         client = _PlanClient()
@@ -255,11 +273,11 @@ class SpeedActTests(unittest.TestCase):
 
 
 class ScrollFallbackBudgetTests(unittest.TestCase):
-    def test_wheel_no_effect_falls_back_within_150ms_budget(self):
+    def test_accepted_wheel_no_effect_fails_closed_within_150ms_budget(self):
         facade = compact_backend._cli_facade()
         fallback_at = {}
 
-        def wait(pid, window_id=None, timeout_s=0.15):
+        def wait(pid, window_id=None, timeout_s=0.15, *, baseline=None, max_elements=80):
             time.sleep(min(float(timeout_s), 0.15))
 
         def wheel(*_a, **_k):
@@ -275,7 +293,7 @@ class ScrollFallbackBudgetTests(unittest.TestCase):
             mock.patch.object(facade, "cua_scroll", side_effect=wheel),
             mock.patch.object(facade, "_visible_marker", return_value=("range", 0)),
             mock.patch.object(facade, "_wait_for_scroll_change", side_effect=wait),
-            mock.patch.object(facade, "_ax_scroll", return_value={"ok": False, "error": "no AX scroll bar"}),
+            mock.patch.object(facade, "_ax_scroll", return_value={"ok": False, "dispatched": False, "error": "no AX scroll bar"}),
             mock.patch.object(facade, "_page_scroll_ax", return_value={"ok": False, "error": "unavailable"}),
             mock.patch.object(facade, "_frontmost_pid", return_value=10),
             mock.patch.object(facade, "press_key", side_effect=key),
@@ -287,6 +305,8 @@ class ScrollFallbackBudgetTests(unittest.TestCase):
         result = facade.scroll(10, 20, "down", 1, by="page", element_index=3, visible_set=True)
         decided = fallback_at.get("t", time.monotonic()) - fallback_at.get("wheel", started)
         self.assertLessEqual(decided, 0.20, decided)
+        self.assertFalse(result["ok"])
+        self.assertNotIn("t", fallback_at)
         self.assertEqual(result.get("attempts", [{}])[0].get("path"), "native_ax_scroll")
         self.assertFalse(result["attempts"][0]["moved"])
         source = (SCRIPTS / "runtime_scroll.py").read_text()

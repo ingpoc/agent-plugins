@@ -150,10 +150,10 @@ class CompactMcpDispatchTests(unittest.TestCase):
         class Backend(compact_mcp.CUABackend):
             def __init__(self):
                 self.observations = iter([
-                    {"text": '[0] AXWindow "Terminal"'},
-                    {"text": '[0] AXWindow "Terminal"\n[1] AXTextArea value=""'},
-                    {"text": '[0] AXWindow "Terminal"\n[1] AXTextArea value=""'},
-                    {"text": '[0] AXWindow "Terminal"\n[1] AXTextArea value="command output"'},
+                    {"windowId": 11, "text": '[0] AXWindow "Terminal"'},
+                    {"windowId": 11, "text": '[0] AXWindow "Terminal"\n[1] AXTextArea value=""'},
+                    {"windowId": 11, "text": '[0] AXWindow "Terminal"\n[1] AXTextArea value=""'},
+                    {"windowId": 11, "text": '[0] AXWindow "Terminal"\n[1] AXTextArea value="command output"'},
                 ])
 
             def _rpc(self, fn, *, retry=True):
@@ -171,7 +171,7 @@ class CompactMcpDispatchTests(unittest.TestCase):
 
                 return fn(Client(self))
 
-        result = Backend().act("Terminal", {"text": "command", "expect": "command output"})
+        result = Backend().act("Terminal", {"windowId": 11, "text": "command", "expect": "command output"})
         self.assertTrue(result["ok"])
         self.assertTrue(result["verified"])
         self.assertIn("command output", result["text"])
@@ -505,7 +505,7 @@ class CompactMcpDispatchTests(unittest.TestCase):
             def _rpc(self, fn, *, retry=True):
                 class Client(PlanRPCFixture):
                     def get_app_state(self, app, **kwargs):
-                        return {"text": '[1] AXStaticText value="Applications"'}
+                        return {"windowId": 11, "text": '[1] AXStaticText value="Applications"'}
 
                     def click(self, app, **kwargs):
                         return {"ok": True, "method": "ax-press"}

@@ -1057,7 +1057,10 @@ def lint_source(skill: Path | None = None) -> list[dict[str, Any]]:
         and "landed: false, method: \"async\"" in router_src
         and "if landing.landed || allowUnlanded { return }" in gate
         and "throw RPCMethodError" in gate
-        and router_src.count("gate: false") == 2  # observe-raise + drag end only
+        and router_src.count("gate: false") == 3  # observe-raise, display-only scroll cue, drag end
+        and router_src.split('if (req.param("feedback_only") as Bool?) == true {', 1)[-1]
+            .split('        if let element {', 1)[0].count("gate: false") == 1
+        and '"feedback_only": true, "dispatched": false' in router_src
         and 'method: "no_window_frame"' in router_src,  # opted-in blind press still reports landed:false
         "a failed landing must not click; allow_unlanded is the only blind-press opt-in",
     )

@@ -69,9 +69,12 @@ final class OverlayOwnershipTests: XCTestCase {
             defaultIsRunning: { defaultRunning }
         )
         XCTAssertTrue(staged.refresh(), "staged may own the overlay while the default service is down")
+        var losses = 0
+        staged.onLost = { losses += 1 }
         defaultRunning = true
         XCTAssertFalse(staged.refresh(), "staged must drop ownership once the default service is running")
         XCTAssertFalse(staged.owns)
+        XCTAssertEqual(losses, 1, "direct refresh hides the previous overlay")
 
         let installed = OverlayOwner(
             socketPath: OverlayOwner.defaultSocket,
@@ -80,6 +83,7 @@ final class OverlayOwnershipTests: XCTestCase {
         )
         XCTAssertTrue(installed.refresh(), "the default service takes the overlay lock")
         XCTAssertFalse(staged.refresh(), "staged never takes ownership while the default service runs")
+        XCTAssertEqual(losses, 1, "no duplicate ownership-loss callbacks")
         installed.release()
         staged.release()
     }

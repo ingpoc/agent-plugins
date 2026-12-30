@@ -253,46 +253,20 @@ final class CursorOverlayVisibilityTests: XCTestCase {
         ))
     }
 
-    func testMethodRouterRefusesForcedHitTestMiss() async throws {
-        let logger = Logger(label: "MethodRouterGateTests")
-        let overlay = try makeOverlay()
-        overlay.applySpeed("balanced")
-        let router = MethodRouter(
-            appResolver: AppResolver(logger: logger),
-            axTree: AXTreeWalker(logger: logger),
-            screenshotCapture: ScreenshotCapture(logger: logger),
-            settleEngine: SettleEngine(logger: logger),
-            cursorOverlay: overlay,
-            inputActions: InputActions(logger: logger),
-            logger: logger
-        )
-        router.testSkipRuntimeContract = true
-        // Host Accessibility is forced off. The router seam still reports trusted,
-        // so this test reaches the hit-test gate either way.
-        PermissionCenter.override = [.accessibility: .missing]
-        router.missingPermission = { _ in nil }
-        router.screenFailureCheck = { nil }
+    func testMethodRouterRefusesForcedHitTestMiss() throws {
+        let (router, _) = try clickRouter(probeLookupFailed: false, axBelongs: nil, pid: 1)
+        defer { PermissionCenter.override = nil }
         router.testForceHitTestMiss = true
-        NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app"))
-        try await Task.sleep(nanoseconds: 400_000_000)
-        let request = JSONRPCRequest(
-            jsonrpc: "2.0", method: "click",
-            params: [
-                "app": AnyCodable("Finder"),
-                "x": AnyCodable(240.0),
-                "y": AnyCodable(240.0),
-                "speed": AnyCodable("balanced"),
-            ],
-            id: AnyCodable(1)
-        )
-        let response = await router.handle(request)
-        XCTAssertEqual(response.error?.code, MethodRouter.cursorNotLandedCode, "\(response)")
-        XCTAssertTrue(
-            (response.error?.message ?? "").contains("CURSOR_NOT_LANDED"),
-            response.error?.message ?? "missing refusal"
-        )
-        overlay.hide(reason: "explicit")
-        PermissionCenter.override = nil
+        router.testWindowOnscreen = true
+        // Exercise the exact production pre-dispatch gate before any input
+        // resolution/dispatch. No host Finder window or AX grant is needed.
+        XCTAssertThrowsError(try router.requireSafeTarget(
+            point: CGPoint(x: 140, y: 140), windowID: 99,
+            axBounds: CGRect(x: 100, y: 100, width: 200, height: 120), elementFrame: nil
+        )) { error in
+            XCTAssertEqual((error as? RPCMethodError)?.code, MethodRouter.cursorNotLandedCode)
+            XCTAssertTrue((error as? RPCMethodError)?.message.contains("CURSOR_NOT_LANDED") == true)
+        }
     }
 
     private func clickRouter(probeLookupFailed: Bool, axBelongs: Bool?, pid: pid_t) throws -> (MethodRouter, CursorOverlay) {
@@ -315,12 +289,11 @@ final class CursorOverlayVisibilityTests: XCTestCase {
         router.testHitLookupFailed = probeLookupFailed
         router.testHitAXBelongs = axBelongs
         router.testHitPID = pid
+        router.testWindowOnscreen = true
         return (router, overlay)
     }
 
     private func clickFinder(_ router: MethodRouter) async -> JSONRPCResponse {
-        NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app"))
-        try? await Task.sleep(nanoseconds: 400_000_000)
         let request = JSONRPCRequest(
             jsonrpc: "2.0", method: "click",
             params: [
@@ -334,30 +307,40 @@ final class CursorOverlayVisibilityTests: XCTestCase {
         return await router.handle(request)
     }
 
-    func testLookupFailureOverForeignWindowRefusesPress() async throws {
-        let (router, overlay) = try clickRouter(probeLookupFailed: true, axBelongs: false, pid: 4242)
-        let response = await clickFinder(router)
-        XCTAssertEqual(response.error?.code, MethodRouter.cursorNotLandedCode, "\(response)")
-        XCTAssertTrue((response.error?.message ?? "").contains("CURSOR_NOT_LANDED"))
-        overlay.hide(reason: "explicit")
-        PermissionCenter.override = nil
+    private func gate(_ router: MethodRouter, point: CGPoint = CGPoint(x: 140, y: 140)) throws {
+        try router.requireSafeTarget(
+            point: point, windowID: 99,
+            axBounds: CGRect(x: 100, y: 100, width: 200, height: 120), elementFrame: nil
+        )
     }
 
-    func testLookupFailureWithTargetAXParentAllowsGate() async throws {
+    func testLookupFailureOverForeignWindowRefusesPress() throws {
+        let (router, _) = try clickRouter(probeLookupFailed: true, axBelongs: false, pid: 4242)
+        defer { PermissionCenter.override = nil }
+        XCTAssertThrowsError(try gate(router)) { error in
+            XCTAssertEqual((error as? RPCMethodError)?.code, MethodRouter.cursorNotLandedCode)
+        }
+    }
+
+    func testLookupFailureWithTargetAXParentAllowsGate() throws {
+        let (router, _) = try clickRouter(probeLookupFailed: true, axBelongs: true, pid: 4242)
+        defer { PermissionCenter.override = nil }
+        XCTAssertNoThrow(try gate(router))
+    }
+
+    func testLookupFailureWithUnknownAXParentRefusesPress() throws {
+        let (router, _) = try clickRouter(probeLookupFailed: true, axBelongs: nil, pid: 4242)
+        defer { PermissionCenter.override = nil }
+        XCTAssertThrowsError(try gate(router)) { error in
+            XCTAssertEqual((error as? RPCMethodError)?.code, MethodRouter.cursorNotLandedCode)
+        }
+    }
+
+    func testDeliberateCannotClampAnOutsidePointIntoWindow() throws {
         let (router, overlay) = try clickRouter(probeLookupFailed: true, axBelongs: true, pid: 4242)
-        let response = await clickFinder(router)
-        XCTAssertNotEqual(response.error?.code, MethodRouter.cursorNotLandedCode, "\(response)")
-        overlay.hide(reason: "explicit")
-        PermissionCenter.override = nil
-    }
-
-    func testLookupFailureWithUnknownAXParentRefusesPress() async throws {
-        let (router, overlay) = try clickRouter(probeLookupFailed: true, axBelongs: nil, pid: 4242)
-        let response = await clickFinder(router)
-        XCTAssertEqual(response.error?.code, MethodRouter.cursorNotLandedCode, "\(response)")
-        XCTAssertTrue((response.error?.message ?? "").contains("CURSOR_NOT_LANDED"))
-        overlay.hide(reason: "explicit")
-        PermissionCenter.override = nil
+        defer { PermissionCenter.override = nil }
+        overlay.applySpeed("deliberate")
+        XCTAssertThrowsError(try gate(router, point: CGPoint(x: 999999, y: 999999)))
     }
 
     func testMissingAccessibilityStillReturnsPermissionMissing() async throws {

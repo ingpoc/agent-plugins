@@ -647,8 +647,10 @@ final class InputActions: @unchecked Sendable {
 
         // Element center, else the target window's center; never a fixed
         // screen point that may be over another app.
-        guard let point = element.map({ CGPoint(x: $0.frame.midX, y: $0.frame.midY) })
-            ?? windowFrame.map({ CGPoint(x: $0.midX, y: $0.midY) })
+        guard let point = element.map({ el in
+            windowFrame.map { DispatchGate.visibleAim(window: $0, element: el.frame) }
+                ?? CGPoint(x: el.frame.midX, y: el.frame.midY)
+        }) ?? windowFrame.map({ CGPoint(x: $0.midX, y: $0.midY) })
         else {
             return ["ok": false, "error": "scroll has no element and no window frame to target"]
         }
