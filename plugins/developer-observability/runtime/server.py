@@ -130,7 +130,7 @@ def invoke(method, *args, _cause_delivery=None, **kwargs):
         # Never surface filesystem paths, service response bodies or user-supplied data.
         code = str(error).split(':', 1)[0]
         allowed = ('backend_unavailable', 'unknown_project', 'invalid_limit', 'invalid_status', 'snapshot_changed',
-                   'issue_not_in_project', 'unsupported_recommendation_scope', 'invalid_operation',
+                   'issue_not_in_project', 'ambiguous_issue_ref', 'unsupported_recommendation_scope', 'invalid_operation',
                    'recommendation_failed', 'snapshot_changed_or_stale', 'invalid_state', 'invalid_question', 'decider_unavailable',
                    'invalid_kind', 'invalid_change_class', 'invalid_since', 'invalid_until', 'invalid_time_window',
                    'invalid_issue_ids', 'invalid_diagnosis', 'invalid_version_scope', 'version_scope_unavailable',

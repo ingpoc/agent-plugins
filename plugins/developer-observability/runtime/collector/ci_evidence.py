@@ -12,7 +12,13 @@ _HEAD = re.compile(r'[0-9a-fA-F]{40}')
 _TOKEN = re.compile(r'[A-Za-z0-9_.:-]{1,512}')
 # Only relative repository paths rooted in the check runner's known folders.
 _PATH = re.compile(r'(?:^|/)((?:plugins|scripts)/[A-Za-z0-9_.+/-]+):([1-9][0-9]{0,7}): error:')
-_EQUAL = re.compile(r'^XCTAssertEqual failed: \("(?:Optional\()?(-?[0-9]{1,12}|true|false|nil)\)?"\) is not equal to \("(?:Optional\()?(-?[0-9]{1,12}|true|false|nil)\)?"\)')
+_SCALAR = r'-?[0-9]{1,12}|true|false|nil'
+_OPERAND = rf'(?:Optional\((?:{_SCALAR})\)|(?:{_SCALAR}))'
+_EQUAL = re.compile(rf'^XCTAssertEqual failed: \("({_OPERAND})"\) is not equal to \("({_OPERAND})"\)(?: - (.*))?$')
+_RPC_CODE = re.compile(r'\berror: Optional\(CUAService\.RPCError\(code: (-?[0-9]{1,12}), message: ')
+_ACU_HIT_TEST = 'CUAServiceTests.CursorOverlayVisibilityTests.testMethodRouterRefusesForcedHitTestMiss'
+_ACU_HIT_FILE = 'plugins/agent-computer-use/skills/macos-cua/service/Tests/CUAServiceTests/CursorOverlayTests.swift'
+_ACU_PHASE = 'swift plugins/agent-computer-use/skills/macos-cua/service'
 _TRUTH = re.compile(r'^XCTAssert(True|False) failed\b')
 
 
@@ -76,7 +82,8 @@ def run_ref(value):
 
 
 def scalar(value):
-    return value if isinstance(value, str) and re.fullmatch(r'-?[0-9]{1,12}|true|false|nil', value) else UNKNOWN
+    return value if (isinstance(value, str) and re.fullmatch(r'-?[0-9]{1,12}|true|false|nil', value)
+                     and scrub(value, 32) == value) else UNKNOWN
 
 
 def assertion(line, test, message, phase, log_line):
@@ -88,8 +95,21 @@ def assertion(line, test, message, phase, log_line):
         relative = None
     location = f'{relative}:{match[2]}' if relative else UNKNOWN
     got = expected = UNKNOWN
-    if equal := _EQUAL.match(message):
-        got, expected = equal.groups()
+    operands = None
+    if equal := _EQUAL.fullmatch(message):
+        left, right, detail = equal.groups()
+        operands = [scalar(value[9:-1] if value.startswith('Optional(') else value)
+                    for value in (left, right)]
+        # Equality itself is symmetric: no universal XCTest actual/expected
+        # order exists. The known ACU hit-test assertion includes the actual
+        # typed RPC response. Only that named check, relative source, phase
+        # and a unique response code matching one operand justify roles.
+        if (test == _ACU_HIT_TEST and relative == _ACU_HIT_FILE and phase == _ACU_PHASE and
+                detail and detail.startswith('JSONRPCResponse(')):
+            codes = _RPC_CODE.findall(detail)
+            if len(codes) == 1 and UNKNOWN not in operands and operands.count(codes[0]) == 1:
+                got = codes[0]
+                expected = operands[1 - operands.index(got)]
     elif truth := _TRUTH.match(message):
         expected = truth[1].lower()
         got = 'false' if expected == 'true' else 'true'
@@ -98,7 +118,8 @@ def assertion(line, test, message, phase, log_line):
     normalized = re.sub(r'(?i)(\bwindow\s+)\d+', r'\1<id>', clean)
     pinned = re.search(r'Pinned AX window [0-9]+ not found; refusing fallback to focused/first window', message)
     condition = 'pinned_ax_window_missing' if pinned else normalized
-    fingerprint = digest(['xctest-assertion/v1', test, expected, got, condition])
+    fingerprint = digest(['xctest-assertion/v1', test, expected, got, operands, condition])
     fact = pinned.group(0) if pinned else scrub(message, 160)
     return {'test': test, 'phase': phase, 'location': location, 'expected': expected, 'got': got,
-            'fingerprint': fingerprint, 'observed': fact or UNKNOWN, 'log_line': log_line}
+            'fingerprint': fingerprint, 'observed': fact or UNKNOWN, 'log_line': log_line,
+            **({'operands': operands} if operands is not None else {})}

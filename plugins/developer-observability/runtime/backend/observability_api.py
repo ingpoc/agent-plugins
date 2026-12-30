@@ -55,6 +55,7 @@ NEXT_STEPS = {
     'invalid_kind': 'Use kind all, failure, latency_hotspot, redundancy, turn_latency, island_layout or storage.',
     'unknown_project': 'Call observability_projects and use a returned project_id.',
     'snapshot_changed': 'Fetch a fresh diagnosis or restart the query without a cursor.',
+    'ambiguous_issue_ref': 'Select the current replacement issue from observability_diagnose; the legacy reference is ambiguous.',
     'issue_not_in_project': 'Use a full issue_id returned by observability_issues for this project.',
 }
 def _slug(value):
@@ -146,7 +147,7 @@ class ObservabilityAPI:
             raise ValueError('snapshot_changed: detail belongs to another snapshot')
         return detail
 
-    def _read(self, project_id=None, version=None, attribution=None):
+    def _read(self, project_id=None, version=None, attribution=None, *, ci_provenance=False):
         paths = self._paths()
         primary, primary_raw = self._load(paths[0])
         collected, collected_raw = self._load(paths[1]) if len(paths) > 1 else (None, b'')
@@ -210,6 +211,26 @@ class ObservabilityAPI:
                                       'deployment_verified': False,
                                       'coverage_note': 'Other attribution scopes, collector health findings and legacy primary data are excluded; version-specific coverage is unknown. No findings does not prove success.'}}
             revision = hashlib.sha256((revision + json.dumps([project_id, version, attribution])).encode()).hexdigest()
+        if ci_provenance:
+            # The opt-in cause view must never inherit primary's override of
+            # a collected issue. Scope sidecars are collected-only already.
+            scoped = version is not None or attribution is not None
+            ci_rows = (data['findings'] if scoped else collected['findings'] if collected else [])
+            primary_rows = [] if scoped or not primary else primary['findings']
+            ci_proofs, conflicts = {}, set()
+            for row in ci_rows:
+                if not isinstance(row, dict) or not isinstance(row.get('finding_key'), str):
+                    continue
+                key, proof = row['finding_key'], row.get('ci_evidence')
+                if key in ci_proofs and ci_proofs[key] != proof:
+                    conflicts.add(key)
+                ci_proofs[key] = proof
+            for row in primary_rows:
+                if isinstance(row, dict) and isinstance(key := row.get('finding_key'), str) and key in ci_proofs:
+                    if 'ci_evidence' in row and row.get('ci_evidence') != ci_proofs[key]:
+                        conflicts.add(key)
+            data['_ci_rows'] = ci_rows
+            data['_ci_conflicts'] = conflicts
         return data, revision
 
     def _fallback_project(self, label):
@@ -1019,7 +1040,7 @@ class ObservabilityAPI:
             raise ValueError('invalid_issue_ids: select exactly one issue')
         if run_ref is not None and (not isinstance(run_ref, str) or not re.fullmatch(r'[0-9a-f]{24}', run_ref)):
             raise ValueError('invalid_task_ref: select the exact cause run reference')
-        data, revision = self._read(project_id, version, attribution)
+        data, revision = self._read(project_id, version, attribution, ci_provenance=True)
         self._project(project_id)
         if snapshot_id is not None and snapshot_id != revision:
             raise ValueError('snapshot_changed: select from the current snapshot')
@@ -1034,7 +1055,8 @@ class ObservabilityAPI:
             except ValueError:
                 return {**base, 'status': 'gap', 'gap': 'ambiguous_run_ref', 'verification': 'not_assessed',
                         'next': 'Select the exact run from observability_tasks.'}
-        findings = [f for f in data['findings'] if self._matches(f, project_id)]
+        all_findings = [f for f in data['findings'] if self._matches(f, project_id)]
+        findings = [f for f in data['_ci_rows'] if isinstance(f, dict) and self._matches(f, project_id)]
         legacy_issue = None
         if issue_ids is not None:
             requested = issue_ids[0]
@@ -1044,8 +1066,12 @@ class ObservabilityAPI:
                 legacy_issue = requested
             findings = exact
             if not findings:
+                if any(f.get('finding_key') == requested for f in all_findings):
+                    return {**base, 'status': 'gap', 'gap': 'collector_provenance_missing',
+                            'verification': 'not_assessed', 'next': 'Use prepared collector CI evidence.'}
                 raise ValueError('issue_not_in_project: select a project issue')
         candidates = []
+        relevant_conflict = False
         for finding in findings:
             if issue_ids is None and run_ref is None and finding.get('status') != 'active':
                 continue
@@ -1063,11 +1089,17 @@ class ObservabilityAPI:
                         not isinstance(proof, dict) or not isinstance(proof.get('fingerprint'), str) or
                         not re.fullmatch(r'[0-9a-f]{64}', proof['fingerprint'])):
                     continue
+                if finding['finding_key'] in data['_ci_conflicts']:
+                    relevant_conflict = True
+                    continue
                 candidates.append((finding, receipt))
+        if relevant_conflict:
+            return {**base, 'status': 'gap', 'gap': 'conflicting_collector_provenance',
+                    'verification': 'not_assessed', 'next': 'Inspect the originating collector receipt.'}
         if not candidates:
             detail = findings[0].get('ci_evidence_gap') if issue_ids and len(findings) == 1 else None
             gap = detail if detail in ('missing_or_invalid_identity', 'conflicting_identity',
-                                      'conflicting_run_receipts', 'unproven_job_boundary',
+                                      'conflicting_run_receipts', 'conflicting_summary_log', 'unproven_job_boundary',
                                       'exact_assertion_unavailable') else 'exact_ci_evidence_unavailable'
             coverage_gaps = envelope.get('coverage_gaps', [])
             coverage_gap = next((item for item in coverage_gaps if isinstance(item, dict)), None)
@@ -1083,6 +1115,13 @@ class ObservabilityAPI:
         finding, receipt = max(candidates, key=lambda item: (item[1].get('event_at') or '',
                                                              item[0].get('finding_key') or ''))
         identity, proof = receipt['identity'], receipt['proof']
+        unresolved = proof.get('unresolved_failures', 0)
+        unresolved = unresolved if type(unresolved) is int and 0 < unresolved <= 10000 else 0
+        if run_ref is not None and issue_ids is None and unresolved:
+            return {**base, 'status': 'gap', 'gap': 'run_failure_coverage_incomplete',
+                    'issue': finding['finding_key'], 'run_ref': receipt['run_ref'],
+                    'known_tests': 1, 'unresolved_failures': unresolved, 'verification': 'not_assessed',
+                    'next': 'Select the exact issue; other failed jobs or tests lack an exact assertion.'}
 
         def exact_text(value, limit):
             return value if isinstance(value, str) and len(value) <= limit and scrub(value, limit) == value else 'unknown'
@@ -1105,6 +1144,13 @@ class ObservabilityAPI:
                   'evidence_ref': f'check.log:{proof["log_line"]}' if type(proof.get('log_line')) is int and proof['log_line'] > 0 else 'unknown',
                   'observed': exact_text(proof.get('observed'), 160),
                   'cause': 'not_proven', 'verification': 'not_assessed'}
+        operands = proof.get('operands')
+        if (result['expected'] == 'unknown' and result['got'] == 'unknown' and
+                isinstance(operands, list) and len(operands) == 2 and
+                all(ci_evidence.scalar(x) != 'unknown' for x in operands)):
+            result['operands'] = [ci_evidence.scalar(x) for x in operands]
+        if unresolved:
+            result['unresolved_failures'] = unresolved
         # No executable command from a log. One static, known runner mapping.
         if result['phase'] == 'swift plugins/agent-computer-use/skills/macos-cua/service':
             result['verify'] = 'At exact disposable HEAD: swift test --package-path plugins/agent-computer-use/skills/macos-cua/service -q'
@@ -1619,11 +1665,23 @@ class ObservabilityAPI:
             raise ValueError('invalid_limit: evidence pages are 1–10')
         if type(include_diagnostics) is not bool:
             raise ValueError('invalid_diagnostics: pass true or false')
-        data, revision = self._read(project_id, version, attribution)
+        data, revision = self._read(project_id, version, attribution, ci_provenance=True)
         self._project(project_id)
         finding = next((f for f in data['findings'] if f['finding_key'] == issue_id and self._matches(f, project_id)), None)
         if finding is None:
-            raise ValueError('issue_not_in_project: use a full issue_id returned by observability_issues')
+            aliases = [f for f in data['_ci_rows'] if isinstance(f, dict) and self._matches(f, project_id)
+                       and issue_id in f.get('ci_legacy_issue_ids', [])]
+            receipts = [(f, r) for f in aliases for r in f.get('ci_evidence', [])
+                        if isinstance(r, dict) and r.get('legacy_issue') == issue_id and
+                        ci_evidence.identity_key(r.get('identity')) and
+                        ci_evidence.run_ref(r['identity']) == r.get('run_ref')]
+            choices = {(f['finding_key'], ci_evidence.identity_key(r['identity'])) for f, r in receipts}
+            if len(choices) > 1 or any(f['finding_key'] in data['_ci_conflicts'] for f, _ in receipts):
+                raise ValueError('ambiguous_issue_ref: select the replacement issue from current diagnosis')
+            if len(choices) == 1:
+                finding = receipts[0][0]
+            else:
+                raise ValueError('issue_not_in_project: use a full issue_id returned by observability_issues')
         events = finding.get('evidence_event_ids', [])
         page, next_cursor = self._page(events, cursor, revision, f'{project_id}:{issue_id}', limit)
         evidence = finding.get('latest_evidence', {})
@@ -1779,7 +1837,7 @@ class ObservabilityAPI:
                                     version=version, attribution=attribution, include_coverage=include_coverage)
             except ValueError as error:
                 code = str(error).split(':', 1)[0]
-                if code != 'issue_not_in_project':
+                if code not in ('issue_not_in_project', 'ambiguous_issue_ref'):
                     raise
                 errors.append({'issue_id': issue_id, 'error': code})
                 continue

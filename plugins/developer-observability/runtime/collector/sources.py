@@ -774,8 +774,12 @@ def iter_checklog(run_dir, project, source, stats):
             proof = ci_evidence.assertion(line, name, match[3], phase, number)
             key = (phase, name)
             group = assertions.setdefault(key, [])
-            if not any(p['fingerprint'] == proof['fingerprint'] for p in group):
-                # Retain the concrete first assertions, not every mirrored echo.
+            if proof['location'] == ci_evidence.UNKNOWN:
+                # Without a source line, echoes versus distinct assertions are unknown.
+                overflowed_assertions.add(key)
+            if not any((p['fingerprint'], p['location']) == (proof['fingerprint'], proof['location']) for p in group):
+                # Same assertion at a distinct source line is distinct evidence.
+                # Mirror echoes retain the same source file:line + fingerprint.
                 if len(group) < 16:
                     group.append(proof)
                 else:
@@ -796,13 +800,19 @@ def iter_checklog(run_dir, project, source, stats):
             conflict = True
     conflict |= (log_info.st_dev, log_info.st_ino, log_info.st_size, log_info.st_mtime_ns) != (
         end_info.st_dev, end_info.st_ino, end_info.st_size, end_info.st_mtime_ns)
+    has_failure = bool(assertions) or any(row[2] for row in rows)
+    declared = summary.get('conclusion') if isinstance(summary, dict) and identity else None
+    declared = declared if declared in ('success', 'failure') else None
+    contradiction = declared == 'success' and has_failure
+    conflict |= contradiction
+    # Retain the validated composite solely as a conflict marker. It cannot
+    # establish a run or cause, but another copy must not launder this one.
+    conflicted_identity = identity if conflict else None
     if conflict:
         identity = None
     run_id = ci_evidence.run_ref(identity)
-    has_failure = bool(assertions) or any(row[2] for row in rows)
-    conclusion = summary.get('conclusion') if isinstance(summary, dict) and identity else None
-    outcome = ('verified_incomplete' if conclusion == 'failure' else
-               'verified_success' if conclusion == 'success' and not has_failure else None)
+    outcome = ('verified_incomplete' if identity and declared == 'failure' else
+               'verified_success' if identity and declared == 'success' else None)
     request = f'CI PR #{identity["pr"]} @ {identity["head"][:12]}' if identity else None
 
     def emit(kind, step, error, duration, message, where, proof=None, mirror=False):
@@ -818,11 +828,19 @@ def iter_checklog(run_dir, project, source, stats):
         if identity:
             event['ci_identity'] = identity
         else:
-            event['ci_identity_gap'] = 'conflicting_identity' if conflict else 'missing_or_invalid_identity'
+            event['ci_identity_gap'] = ('conflicting_summary_log' if contradiction else
+                                        'conflicting_identity' if conflict else 'missing_or_invalid_identity')
+        if conflicted_identity:
+            event['ci_conflict_identity'] = conflicted_identity
+        if declared:
+            event['ci_declared_conclusion'] = declared
         if proof:
             event['ci_proof'] = proof
         return event
 
+    if conflicted_identity and not rows and not assertions:
+        yield emit('ci_identity_conflict', 'checklog', True, None,
+                   'Conflicting checklog identity or summary.', ref(summary_path, 0))
     if identity and isinstance(summary.get('phases'), dict):
         for phase_name, duration in summary['phases'].items():
             if isinstance(phase_name, str) and type(duration) in (int, float) and 0 <= duration <= 864000000:
@@ -835,7 +853,10 @@ def iter_checklog(run_dir, project, source, stats):
                       and isinstance(phase, str) and scrub(phase, 256) == phase and name == group[0]['test'])
         chosen = next((p for p in group if p['expected'] != ci_evidence.UNKNOWN and p['got'] != ci_evidence.UNKNOWN),
                       group[0])
-        proof = {**chosen, 'assertion_count': len(group) if (phase, name) not in overflowed_assertions else None} if proven else None
+        proof = ({**chosen, 'assertion_count': len(group) if (phase, name) not in overflowed_assertions else None,
+                  'assertion_refs': [{'file': p['location'], 'log_line': p['log_line'],
+                                      'fingerprint': p['fingerprint']} for p in group]}
+                 if proven else None)
         if proven:
             linked.add(phase)
         event = emit('test', name, True, None, chosen['observed'], ref(log, chosen['log_line']), proof)

@@ -1105,20 +1105,47 @@ def build(events, stats, now=None, include_tests=False, window_h=ACTIVE_WINDOW_H
           include_sessions=True):
     now = time.time() if now is None else now
     session_events = list(events)
-    ci_outcomes, ci_assertions = defaultdict(set), defaultdict(set)
+    ci_outcomes, ci_assertions, ci_unresolved = defaultdict(set), defaultdict(set), defaultdict(set)
+    ci_refs, unknown_ref_counts = defaultdict(set), set()
+    conflicting = set()
     for event in session_events:
+        if key := ci_evidence.identity_key(event.get('ci_conflict_identity')):
+            conflicting.add(key)
         if key := ci_evidence.identity_key(event.get('ci_identity')):
-            if event.get('task_outcome'):
-                ci_outcomes[key].add(event['task_outcome'])
+            if event.get('ci_declared_conclusion'):
+                ci_outcomes[key].add(event['ci_declared_conclusion'])
             if isinstance(proof := event.get('ci_proof'), dict):
-                ci_assertions[(key, proof['phase'], proof['test'])].add(proof['fingerprint'])
-    conflicting = {key for key, outcomes in ci_outcomes.items() if len(outcomes) > 1}
+                test_key = (key, proof['phase'], proof['test'])
+                ci_assertions[test_key].add(proof['fingerprint'])
+                if proof.get('assertion_count') is None:
+                    unknown_ref_counts.add(test_key)
+                for reference in proof.get('assertion_refs', []):
+                    if reference.get('file') == ci_evidence.UNKNOWN or not reference.get('fingerprint'):
+                        unknown_ref_counts.add(test_key)
+                    elif len(ci_refs[test_key]) >= 16 and (reference['file'], reference['fingerprint']) not in ci_refs[test_key]:
+                        unknown_ref_counts.add(test_key)
+                    else:
+                        ci_refs[test_key].add((reference['file'], reference['fingerprint']))
+            elif event.get('error') and not event.get('mirror'):
+                # Generic phase summary and exit are one uncovered failed job.
+                # An unproven named assertion is a separate unknown failure.
+                ci_unresolved[key].add(('phase' if event['kind'] in ('check_failed', 'check_test') else 'test',
+                                        event['step']))
+    conflicting.update(key for key, outcomes in ci_outcomes.items() if len(outcomes) > 1)
     conflicting.update(key for (key, _, _), assertions in ci_assertions.items() if len(assertions) > 1)
-    if conflicting:
-        session_events = [({**e, 'ci_identity': None, 'ci_proof': None, 'run_ref': None,
-                            'build': None, 'task_outcome': None, 'ci_identity_gap': 'conflicting_run_receipts'}
-                           if ci_evidence.identity_key(e.get('ci_identity')) in conflicting else e)
-                          for e in session_events]
+    for index, event in enumerate(session_events):
+        key = ci_evidence.identity_key(event.get('ci_identity'))
+        if key in conflicting:
+            session_events[index] = {**event, 'ci_identity': None, 'ci_proof': None, 'run_ref': None,
+                                     'build': None, 'task_outcome': None, 'ci_identity_gap': 'conflicting_run_receipts'}
+        elif key and isinstance(proof := event.get('ci_proof'), dict):
+            test_key = (key, proof['phase'], proof['test'])
+            updated = {**proof}
+            if ci_refs.get(test_key) or test_key in unknown_ref_counts:
+                updated['assertion_count'] = (None if test_key in unknown_ref_counts else len(ci_refs[test_key]))
+            if ci_unresolved.get(key):
+                updated['unresolved_failures'] = len(ci_unresolved[key])
+            session_events[index] = {**event, 'ci_proof': updated}
     events, excluded = prepare(session_events, include_tests)
     events = _junit_owns_pytest_failures(events)
     roll = rollup(events)

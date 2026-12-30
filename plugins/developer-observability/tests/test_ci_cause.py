@@ -23,7 +23,8 @@ PROJECT = 'agent-plugins'
 SUMMARY = {'pr': 210, 'head': HEAD, 'attempt': 'reuse-attempt', 'conclusion': 'failure'}
 ASSERTION = (f'/fixture/{FILE}:269: error: -[CUAServiceTests.CursorOverlayVisibilityTests '
              'testMethodRouterRefusesForcedHitTestMiss] : XCTAssertEqual failed: ("Optional(-32002)") '
-             'is not equal to ("Optional(-32010)") - Pinned AX window 44369 not found; refusing fallback to focused/first window\n')
+             'is not equal to ("Optional(-32010)") - JSONRPCResponse(error: Optional(CUAService.RPCError(code: -32002, '
+             'message: "Pinned AX window 44369 not found; refusing fallback to focused/first window")))\n')
 ASSERTION2 = (f'/fixture/{FILE}:270: error: -[CUAServiceTests.CursorOverlayVisibilityTests '
               'testMethodRouterRefusesForcedHitTestMiss] : XCTAssertTrue failed - Pinned AX window 44369 not found; '
               'refusing fallback to focused/first window\n')
@@ -107,6 +108,9 @@ class CICauseTests(unittest.TestCase):
         self.assertEqual(api.cause(PROJECT, run_ref=old)['run']['ref'], e['run_ref'])
         legacy_issue = next(f['ci_legacy_issue_ids'][0] for f in self.findings() if f.get('ci_evidence'))
         self.assertEqual(api.cause(PROJECT, issue_ids=[legacy_issue])['run']['ref'], e['run_ref'])
+        self.assertEqual(api.inspect(PROJECT, legacy_issue)['issue']['issue_id'],
+                         api.cause(PROJECT)['issue'])
+        self.assertEqual(api.diagnose(PROJECT, [legacy_issue], api.cause(PROJECT)['snapshot'])['count'], 1)
 
     def test_producer_attempt_exposed_only_when_typed_and_safe(self):
         typed = 'ci-' + HEAD[:12] + '-1234567890123'
@@ -208,6 +212,10 @@ class CICauseTests(unittest.TestCase):
         api = self.api()
         legacy_issue = next(f['ci_legacy_issue_ids'][0] for f in self.findings() if f.get('ci_evidence'))
         self.assertEqual(api.cause(PROJECT, issue_ids=[legacy_issue])['gap'], 'ambiguous_run')
+        with self.assertRaisesRegex(ValueError, 'ambiguous_issue_ref'):
+            api.inspect(PROJECT, legacy_issue)
+        with self.assertRaisesRegex(ValueError, 'ambiguous_issue_ref'):
+            api.diagnose(PROJECT, [legacy_issue], api.cause(PROJECT)['snapshot'])
 
     def test_duplicate_tuple_copy_and_changed_assertion(self):
         self.runlog()
@@ -230,6 +238,90 @@ class CICauseTests(unittest.TestCase):
             ASSERTION.replace('-32002', str(-30000 - i)) for i in range(20))
         proof = next(e['ci_proof'] for e in self.runlog(body) if e.get('ci_proof'))
         self.assertIsNone(proof['assertion_count'])
+
+    def test_success_summary_with_failed_log_conflicts_and_poisoned_copy(self):
+        contradictory = self.runlog(MIRROR, {**SUMMARY, 'conclusion': 'success'})
+        self.assertTrue(all(not e.get('ci_identity') and not e.get('ci_proof') for e in contradictory))
+        self.assertTrue(any(e.get('ci_identity_gap') == 'conflicting_summary_log' for e in contradictory))
+        self.assertFalse(any(f.get('ci_evidence') for f in self.findings()))
+        self.runlog(MIRROR, SUMMARY)
+        self.assertFalse(any(f.get('ci_evidence') for f in self.findings()))
+        self.assertEqual(self.api().tasks(PROJECT)['total'], 0)
+
+    def test_run_selector_reports_uncovered_generic_failure(self):
+        events = self.runlog(BLOCK + 'test scripts/other_runtime.py (1.0s, exit 1)\n'
+                             'failed: test scripts/other_runtime.py (exit 1)\n')
+        api = self.api()
+        result = api.cause(PROJECT, run_ref=events[0]['run_ref'])
+        self.assertEqual(result['gap'], 'run_failure_coverage_incomplete')
+        self.assertEqual(result['known_tests'], 1)
+        self.assertEqual(result['unresolved_failures'], 1)
+        issue = result['issue']
+        precise = api.cause(PROJECT, issue_ids=[issue], run_ref=events[0]['run_ref'])
+        self.assertEqual(precise['test'], TEST)
+        self.assertEqual(precise['unresolved_failures'], 1)
+        # Generic-only copy of a different failed phase on the same exact run.
+        self.events.clear()
+        self.runlog(BLOCK)
+        self.runlog('test scripts/other_runtime.py (1.0s, exit 1)\n')
+        self.assertEqual(self.api().cause(PROJECT, run_ref=events[0]['run_ref'])['gap'],
+                         'run_failure_coverage_incomplete')
+
+    def test_equality_grammar_roles_and_sensitive_scalars(self):
+        def proof(line):
+            events = self.runlog(f'test {PHASE} (1.0s, exit 1)\n' + line)
+            return next(e['ci_proof'] for e in events if e.get('ci_proof'))
+        generic = ASSERTION.replace(' - JSONRPCResponse', ' - arbitrary evidence JSONRPCResponse',
+                                    1)
+        g = proof(generic)
+        self.assertEqual((g['expected'], g['got']), ('unknown', 'unknown'))
+        self.assertEqual(g['operands'], ['-32002', '-32010'])
+        malformed = proof(ASSERTION.replace('Optional(-32002)', 'Optional(-32002'))
+        self.assertEqual((malformed['expected'], malformed['got']), ('unknown', 'unknown'))
+        self.assertNotIn('operands', malformed)
+        swapped = proof(ASSERTION.replace('Optional(-32002)', 'Optional(-32010)').replace(
+            'is not equal to ("Optional(-32010)")', 'is not equal to ("Optional(-32002)")'))
+        self.assertEqual((swapped['expected'], swapped['got']), ('-32010', '-32002'))
+        sensitive = proof(ASSERTION.replace('Optional(-32002)', 'Optional(123456789012)'))
+        self.assertEqual(sensitive['operands'][0], 'unknown')
+        self.assertNotIn('123456789012', json.dumps(sensitive))
+
+    def test_same_fingerprint_at_distinct_lines_is_distinct_assertion(self):
+        events = self.runlog(BLOCK + ASSERTION.replace(':269:', ':271:') +
+                             'failed-detail:\n--- test ' + PHASE + ' ---\n' +
+                             ASSERTION + ASSERTION.replace(':269:', ':271:'))
+        proof = next(e['ci_proof'] for e in events if e.get('ci_proof'))
+        self.assertEqual(proof['assertion_count'], 3)
+        # Two copies of one immutable execution may retain different source
+        # lines of the same assertion. Neither is an extra execution.
+        self.events.clear()
+        self.runlog(f'test {PHASE} (1.0s, exit 1)\n' + ASSERTION)
+        self.runlog(f'test {PHASE} (1.0s, exit 1)\n' + ASSERTION.replace(':269:', ':271:'))
+        f = next(f for f in self.findings() if f.get('ci_evidence'))
+        self.assertEqual(f['failed_attempt_count'], 1)
+        self.assertEqual(f['ci_evidence'][0]['proof']['assertion_count'], 2)
+
+    def test_primary_proof_cannot_supersede_collector_or_substitute(self):
+        self.runlog()
+        api = self.api()
+        cause = api.cause(PROJECT)
+        source = json.loads((self.root / 'collected' / 'findings.json').read_text())
+        original = next(f for f in source['findings'] if f.get('ci_evidence'))
+        forged = json.loads(json.dumps(original))
+        forged['ci_evidence'][0]['proof']['got'] = '-32099'
+        primary = self.root / 'runtime'
+        primary.mkdir()
+        doc = {**source, 'findings': [forged]}
+        (primary / 'findings.json').write_text(json.dumps(doc))
+        self.assertEqual(api.cause(PROJECT, issue_ids=[cause['issue']])['gap'],
+                         'conflicting_collector_provenance')
+        legacy = original['ci_legacy_issue_ids'][0]
+        with self.assertRaisesRegex(ValueError, 'ambiguous_issue_ref'):
+            api.inspect(PROJECT, legacy)
+        # Primary-only receipt cannot manufacture prepared collector proof.
+        (self.root / 'collected' / 'findings.json').unlink()
+        self.assertEqual(api.cause(PROJECT, issue_ids=[cause['issue']])['gap'],
+                         'collector_provenance_missing')
 
     def test_old_or_oversized_payload_and_redaction(self):
         self.runlog()
