@@ -337,7 +337,7 @@ def main(argv=None) -> int:
         return close_main(argv[1:])
     parser = argparse.ArgumentParser(prog='developer-observability collect', description=__doc__)
     parser.add_argument('--out')
-    parser.add_argument('--source', action='append', default=[], help='TYPE:PATH:PROJECT; TYPE jsonl|textlog|junit|checklog|git|hygiene')
+    parser.add_argument('--source', action='append', default=[], help='TYPE:PATH:PROJECT; TYPE jsonl|textlog|junit|checklog|git|hygiene|qualification')
     parser.add_argument('--project-dir', action='append', default=[])
     parser.add_argument('--no-known', action='store_true', help='skip the known local sources')
     parser.add_argument('--background', action='store_true',

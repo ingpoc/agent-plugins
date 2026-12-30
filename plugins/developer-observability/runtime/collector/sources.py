@@ -1092,8 +1092,52 @@ def known_sources(home=None, *, include_project_dirs=True):
     return specs
 
 
+def iter_qualification(path, project, source, stats):
+    """Explicit bounded schema only, never generic JSONL authority."""
+    from . import qualification
+    item = _stat(stats, source)
+    if (not isinstance(project, str) or not re.fullmatch(r'[a-z0-9_-]{1,30}', project)
+            or not isinstance(source, str)
+            or not re.fullmatch(re.escape(project) + r':acu-qualification(?:-[a-z0-9]{1,8})?', source)
+            or len(source) > 40):
+        item['skipped'] += 1
+        return
+    with _open_regular(path) as (handle, before):
+        if before.st_size > 8_000_000:
+            item['skipped'] += 1
+            return
+        for i in range(qualification.MAX_ROWS + 1):
+            raw = handle.readline(8193)
+            if not raw:
+                break
+            if i == qualification.MAX_ROWS or len(raw) > 8192 or not raw.endswith(b'\n'):
+                item['skipped'] += 1
+                break
+            try:
+                row = qualification.validate(qualification.strict_json(raw.decode('utf-8')))
+            except (ValueError, UnicodeError, RecursionError, TypeError):
+                row = None
+            if row is None:
+                item['skipped'] += 1
+                continue
+            ts = qualification._time(row['ts']) if row['origin'] == 'live' else None
+            if ts is not None and ts > time.time() + 5:
+                item['skipped'] += 1
+                continue
+            step = row.get('cell') or row['kind']
+            event = _event(stats, project=project, source=source, kind='qualification_record', step=step,
+                           error=False, ts=ts, duration_ms=None, message='',
+                           where='qualification:' + qualification.digest(row)[:24])
+            event['qualification_record'] = row
+            yield event
+        after = path.stat()
+        if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
+                after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
+            item['skipped'] += 1
+
+
 ADAPTERS = {'jsonl': iter_jsonl, 'textlog': iter_textlog, 'junit': iter_junit, 'checklog': iter_checklog,
-            'git': iter_git, 'hygiene': iter_hygiene}
+            'git': iter_git, 'hygiene': iter_hygiene, 'qualification': iter_qualification}
 
 
 def _io_error(stats, source):
@@ -1108,8 +1152,14 @@ def iter_spec(spec, stats):
         return
     if kind not in ADAPTERS or not project:
         raise ValueError(f'invalid source spec type {kind!r}')
-    source = spec.get('source') or f'{project}:{path.name}'
+    source = spec.get('source') or (f'{project}:acu-qualification' if kind == 'qualification' else f'{project}:{path.name}')
     item = _stat(stats, source)
+    kinds = item.setdefault('adapter_kinds', [])
+    if kind not in kinds:
+        kinds.append(kind)
+    if kind == 'qualification':
+        item['qualification_project'] = project
+        item['qualification_specs'] = item.get('qualification_specs', 0) + 1
     if kind == 'jsonl' and spec.get('on_demand') is True:
         item['on_demand'] = True
     stale_after = spec.get('stale_after_s', 86400)

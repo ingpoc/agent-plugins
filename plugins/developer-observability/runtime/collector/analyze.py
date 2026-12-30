@@ -27,7 +27,7 @@ from datetime import datetime
 from . import VERSION
 from .scrub import scrub, signature
 from .sources import iso
-from . import ci_evidence
+from . import ci_evidence, qualification
 
 HOTSPOT_MS = 1000
 TEST_HOTSPOT_MS = 60_000
@@ -1105,6 +1105,8 @@ def build(events, stats, now=None, include_tests=False, window_h=ACTIVE_WINDOW_H
           include_sessions=True):
     now = time.time() if now is None else now
     session_events = list(events)
+    qualification_index = qualification.index(session_events, stats)
+    session_events = [e for e in session_events if e.get('kind') != 'qualification_record']
     ci_outcomes, ci_assertions, ci_unresolved = defaultdict(set), defaultdict(set), defaultdict(set)
     ci_refs, unknown_ref_counts = defaultdict(set), set()
     ci_phase_outcomes = defaultdict(set)
@@ -1317,8 +1319,13 @@ def build(events, stats, now=None, include_tests=False, window_h=ACTIVE_WINDOW_H
                      'test_latency_threshold_ms': test_threshold_ms, 'turn_latency_threshold_ms': TURN_SLOW_MS},
         'latest_versions': dict(ctx.latest),
         'coverage': coverage, 'coverage_details': coverage_details,
-        'coverage_gaps': coverage_gaps, 'coverage_gap_scope': 'collector', 'collector_stats': stats,
+        'coverage_gaps': coverage_gaps, 'coverage_gap_scope': 'collector',
+        'collector_stats': {source: {k: v for k, v in item.items() if k not in
+                            ('adapter_kinds', 'qualification_project', 'qualification_specs')}
+                            for source, item in stats.items()},
     }
+    if qualification_index['sources']:
+        document['qualification_index'] = qualification_index
     if scoped:
         groups = defaultdict(list)
         for event in events:

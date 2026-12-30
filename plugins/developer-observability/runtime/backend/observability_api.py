@@ -19,7 +19,7 @@ from .contract import safe_session_ref
 from .finding_text import redact
 from . import recommendations
 from collector.scrub import scrub, scrub_detail
-from collector import ci_evidence
+from collector import ci_evidence, qualification
 
 
 NO_FINDINGS_HINT = (
@@ -147,7 +147,7 @@ class ObservabilityAPI:
             raise ValueError('snapshot_changed: detail belongs to another snapshot')
         return detail
 
-    def _read(self, project_id=None, version=None, attribution=None, *, ci_provenance=False):
+    def _read(self, project_id=None, version=None, attribution=None, *, ci_provenance=False, qualification_provenance=False):
         paths = self._paths()
         primary, primary_raw = self._load(paths[0])
         collected, collected_raw = self._load(paths[1]) if len(paths) > 1 else (None, b'')
@@ -231,6 +231,10 @@ class ObservabilityAPI:
                         conflicts.add(key)
             data['_ci_rows'] = ci_rows
             data['_ci_conflicts'] = conflicts
+        if qualification_provenance:
+            data['_qualification_index'] = collected.get('qualification_index') if collected else None
+            data['_qualification_primary'] = primary.get('qualification_index') if primary else None
+            data['_qualification_stamp'] = collected.get('generated_at') if collected else None
         return data, revision
 
     def _fallback_project(self, label):
@@ -1030,6 +1034,105 @@ class ObservabilityAPI:
         return self.inspect_many(project_id, issue_ids, limit=5, include_diagnostics=include_diagnostics,
                                  snapshot_id=snapshot_id, version=version, attribution=attribution,
                                  include_coverage=include_coverage)
+
+    def qualification(self, project_id, run_ref=None, cell=None, snapshot_id=None):
+        """One prepared opt-in qualification run, distinct from CI evidence."""
+        if not isinstance(project_id, str) or not project_id or scrub(project_id, 30) != project_id:
+            raise ValueError('invalid_diagnosis: project required')
+        if run_ref is not None and not (isinstance(run_ref, str) and re.fullmatch(r'[a-f0-9]{24}', run_ref)):
+            raise ValueError('invalid_task_ref: exact qualification run required')
+        if cell is not None and (not isinstance(cell, str) or cell not in qualification.CELLS or run_ref is None):
+            raise ValueError('invalid_diagnosis: select one cell and exact run')
+        data, revision = self._read(project_id, qualification_provenance=True)
+        self._project(project_id)
+        if snapshot_id is not None and snapshot_id != revision:
+            raise ValueError('snapshot_changed: select from current snapshot')
+        base = {'schema': 'qualification-run/v1', 'project': project_id, 'snapshot': revision,
+                'rebuild_gate': 'hold_incomplete', 'release_gate': 'hold', 'replay': False}
+        index = data['_qualification_index']
+        if not isinstance(index, dict) or not isinstance(index.get('sources'), dict) or not isinstance(index.get('runs'), dict):
+            return {**base, 'gap': 'qualification_source_unavailable'}
+        declared = {source: item for source, item in index['sources'].items()
+                    if isinstance(source, str) and len(source) <= 40 and scrub(source, 40) == source
+                    and isinstance(item, dict) and item.get('project') == project_id and source.startswith(project_id + ':')}
+        if not declared:
+            return {**base, 'gap': 'qualification_source_unavailable'}
+        if any(x.get('collision') is not False for x in declared.values()):
+            return {**base, 'gap': 'qualification_source_collision'}
+        # Prepared source coverage, not a re-open of source logs. Source-age
+        # uses the actual collected snapshot and never a newer primary stamp.
+        coverage = self._envelope({**data, 'generated_at': data['_qualification_stamp']}, revision, project_id, True)
+        source_states = {}
+        for source in declared:
+            info = coverage.get('coverage_details', {}).get(source, {})
+            state = info.get('status', 'unknown')
+            if state in ('collected', 'healthy_idle', 'fresh', 'quiet'):
+                last = info.get('last_event_at')
+                age = time.time() - qualification._time(last) if qualification._time(last) is not None else None
+                threshold = info.get('stale_after_s', 86400)
+                if age is None:
+                    state = 'quiet' if info.get('read_in_collect') is True else 'unknown'
+                elif age < 0:
+                    state = 'unknown'
+                elif type(threshold) in (int, float) and age > threshold:
+                    state = 'stale'
+                else:
+                    state = 'fresh'
+            if state not in ('missing', 'io_error', 'skipped', 'deferred', 'quiet', 'unknown', 'fresh', 'stale'):
+                state = 'unknown'
+            source_states[source] = state
+        if index.get('overflow') is not False:
+            return {**base, 'gap': 'qualification_index_overflow', 'source_states': source_states}
+        runs = {ref: run for ref, run in index['runs'].items()
+                if isinstance(run, dict) and run.get('project') == project_id and run.get('source') in declared
+                and qualification.validated_run(ref, run) is not None}
+        if run_ref is None:
+            if len(runs) != 1:
+                return {**base, 'gap': 'select_qualification_run' if runs else 'qualification_no_run',
+                        'run_count': len(runs), 'runs': sorted(runs)[:8], 'omitted_runs': max(0, len(runs) - 8),
+                        'source_states': source_states}
+            run_ref = next(iter(runs))
+        run = runs.get(run_ref)
+        if run is None:
+            return {**base, 'gap': 'qualification_run_unavailable', 'source_states': source_states}
+        source = run['source']
+        state = source_states[source]
+        base.update(run_ref=run_ref, source=source, source_state=state)
+        primary = data['_qualification_primary']
+        primary_rows = primary.get('runs') if isinstance(primary, dict) else None
+        conflict = isinstance(primary_rows, dict) and run_ref in primary_rows and primary_rows[run_ref] != run
+        if conflict or run['conflict']:
+            return {**base, 'gap': 'qualification_receipt_conflict'}
+        row = next(iter(run['records'].values()))
+        last_run_ts = max(qualification._time(r['ts']) for r in run['records'].values())
+        run_age = time.time() - last_run_ts
+        run_fresh = 'fresh' if 0 <= run_age <= FRESH_MAX_AGE_S else 'stale' if run_age > FRESH_MAX_AGE_S else 'unknown'
+        base.update(build=row['build'], version=row['version'], contract=row['contract'],
+                    freshness='unknown' if row['origin'] == 'historical' else run_fresh)
+        if row['origin'] == 'historical':
+            base.update(original_run='unknown', observed_time='unknown')
+        snapshot_freshness = coverage.get('freshness', 'unknown')
+        if snapshot_freshness != 'fresh':
+            base['snapshot_freshness'] = snapshot_freshness
+        if cell is not None:
+            return {**base, **qualification.detail(run_ref, run, cell)}
+        summary = qualification.overview(run)
+        if state != 'fresh' or base['freshness'] != 'fresh' or snapshot_freshness != 'fresh':
+            summary['rebuild_gate'] = 'hold_incomplete'
+            summary['release_gate'] = 'hold'
+        # Every cell remains explicitly classified; compact clues optional.
+        # The server may trim only clues to fit actual MCP wire cap.
+        clues = [[c, observation, qualification.clue(run['records'][c])] for c, _status, observation, _reason in sorted(
+            summary.pop('blockers'), key=lambda item: ({'false_success': 0, 'failure': 1, 'unverified': 2, 'blocked': 3}.get(item[1], 4), item[0]))]
+        cells = {key: qualification.cell_status(run['records'][key]) if key in run['records'] else 'untested'
+                 for key in qualification.CELLS}
+        groups = {state: [c for c, status in cells.items() if status == state]
+                  for state in sorted(set(cells.values()))}
+        summary.pop('untested'); summary.pop('passed')
+        summary['cells'] = groups
+        summary['clues'] = clues
+        summary['omitted_clues'] = 0
+        return {**base, **summary}
 
     def cause(self, project_id, issue_ids=None, snapshot_id=None, run_ref=None, version=None, attribution=None):
         """One bounded exact CI cause receipt from the prepared project snapshot."""

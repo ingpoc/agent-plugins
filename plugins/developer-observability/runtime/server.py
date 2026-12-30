@@ -88,15 +88,34 @@ def cause_result(payload, delivery='structured', *, error=False):
         return CallToolResult(isError=error, content=[TextContent(type='text', text='cause/v1')],
                               structuredContent=data)
 
+    # Run overview is the bounded all-cell matrix, not one cause receipt.
+    # Reserve a separate 3KB wire cap; selected cell/CI detail stays ≤1.5KB.
+    limit = 2820 if payload.get('schema') == 'qualification-run/v1' and isinstance(payload.get('cells'), dict) else 1420
     def fits(result):
         # Reserve 80 bytes for JSON-RPC envelope/id and newline. Count UTF-8
         # serialized result including the MCP content wrapper and text escaping.
-        return len(result.model_dump_json(by_alias=True, exclude_none=True).encode('utf-8')) <= 1420
+        return len(result.model_dump_json(by_alias=True, exclude_none=True).encode('utf-8')) <= limit
 
     result = render(payload)
     if fits(result):
         return result
     compact = dict(payload)
+    if compact.get('schema') == 'qualification-run/v1':
+        # All cell statuses and counts are mandatory, only optional clues
+        # may be elided; detail by exact run + cell retains typed evidence.
+        clues = compact.get('clues')
+        if isinstance(clues, list):
+            compact['clues'] = list(clues)
+            while compact['clues']:
+                compact['clues'].pop()
+                compact['omitted_clues'] += 1
+                result = render(compact)
+                if fits(result):
+                    return result
+        # Never substitute an apparently complete summary for overflow.
+        return render({'schema': 'qualification-run/v1', 'gap': 'overview_overflow',
+                       'run_ref': compact.get('run_ref'), 'rebuild_gate': 'hold_incomplete',
+                       'release_gate': 'hold', 'replay': False})
     # Only nonidentity prose can be elided, never SHA, test or expected/got.
     for key in ('source_reason', 'verify', 'observed'):
         if key in compact and compact[key] != 'unknown':
@@ -165,8 +184,16 @@ def observability_diagnose(project_id: str | None = None, issue_ids: list[str] |
                            include_diagnostics: bool = False, version: str | None = None,
                            attribution: str | None = None, include_coverage: bool = False,
                            format: str | None = None, run_ref: str | None = None,
-                           delivery: str = 'structured') -> CallToolResult:
-    """Return a triage brief or selected IDs. Opt in to format='cause' for one exact prepared CI receipt; delivery='text' sends it only once as text. Version scopes remain paired."""
+                           delivery: str = 'structured', qualification_cell: str | None = None) -> CallToolResult:
+    """Return a triage brief or selected IDs. Opt in to format='cause' for one exact prepared CI receipt; delivery='text' sends it only once as text. Version scopes remain paired.
+    Use format='qualification' for a full prepared ACU qualification run; select exact run_ref and optional qualification_cell.
+    """
+    if format == 'qualification':
+        if delivery not in ('structured', 'text') or include_diagnostics or issue_ids is not None or version is not None or attribution is not None:
+            return cause_result({'error': 'invalid_diagnosis'}, 'structured', error=True)
+        return invoke('qualification', project_id, run_ref, qualification_cell, snapshot_id, _cause_delivery=delivery)
+    if qualification_cell is not None:
+        return cause_result({'error': 'invalid_diagnosis'}, 'structured', error=True)
     if format == 'cause':
         if delivery not in ('structured', 'text') or include_diagnostics:
             return cause_result({'error': 'invalid_diagnosis'}, 'structured', error=True)
