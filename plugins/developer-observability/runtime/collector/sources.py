@@ -6,6 +6,7 @@ import errno
 import gzip
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -16,6 +17,7 @@ from datetime import datetime, timezone
 import xml.etree.ElementTree as ET
 
 from .scrub import DENY_KEYS, TEXT_KINDS, scrub, scrub_detail
+from . import ci_evidence
 
 # Real step durations, in priority order. `step_ms` is a gap since the previous row, so it only
 # counts for successful rows that are not an end, close, failure or idle phase (see END_PHASE).
@@ -705,68 +707,260 @@ def iter_checklog(run_dir, project, source, stats):
         stats[source]['skipped'] += 1
         stats[source]['missing'] = True
         return
-    ts = log.stat().st_mtime
-    run_id = None
-    context = {}
+    log_info = log.stat()
+    ts = log_info.st_mtime
+    summary_path = Path(run_dir) / 'summary.json'
+    summary_info = None
     try:
-        summary = json.loads((Path(run_dir) / 'summary.json').read_text())
-        attempt = summary.get('attempt') if isinstance(summary, dict) else None
-        head, pr = (summary.get('head'), summary.get('pr')) if isinstance(summary, dict) else (None, None)
-        if isinstance(attempt, str) and 0 < len(attempt) <= 512:
-            run_id = attempt
-            valid_head = isinstance(head, str) and re.fullmatch(r'[0-9a-fA-F]{40}', head)
-            context = {'request': f'CI PR #{pr} @ {head[:12]}' if type(pr) is int and valid_head else None,
-                       'build': head if valid_head else None,
-                       'task_outcome': {'success': 'verified_success', 'failure': 'verified_incomplete'}.get(
-                           summary.get('conclusion'))}
-            phases = summary.get('phases')
-            if isinstance(phases, dict):
-                for index, (phase, duration) in enumerate(phases.items()):
-                    if isinstance(phase, str) and type(duration) in (int, float) and duration >= 0:
-                        yield _event(stats, project=project, source=source, kind='ci_phase', step=phase,
-                                     error=False, ts=ts - len(phases) + index, duration_ms=duration,
-                                     message='', where=ref(Path(run_dir) / 'summary.json', 0),
-                                     run_ref=_run_ref(run_id), step_ref=_test_step_ref(f'phase-{phase}'),
-                                     task_data={'request': context['request']} if context['request'] else {},
-                                     build=context['build'], task_outcome=context['task_outcome'], outcome='success')
+        with _open_regular(summary_path) as (handle, summary_info):
+            contents = handle.read(65537)
+            summary = json.loads(contents) if len(contents) <= 65536 else None
     except (OSError, ValueError, TypeError):
-        pass
-    for number, line in _lines(log, 64_000_000):
-        line = line.strip()
-        if match := _CHECK_ID.fullmatch(line):
-            run_id = run_id or match.group(1)
+        summary = None
+    identity = ci_evidence.identity(summary, project, source)
+    # Parse once, retaining only bounded event records, not raw log lines.
+    rows, assertions, failed_phases, phase_counts = [], {}, set(), {}
+    phase_outcomes, detail_markers = {}, {}
+    python_details, python_detail_counts = {}, {}
+    python_prior_exits, python_final_exits = {}, {}
+    python_detail_ends, python_awaiting_terminal, python_post_detail_bad = {}, set(), set()
+    python_current, python_lines, python_bad = None, [], False
+
+    def finish_python_detail():
+        nonlocal python_current, python_lines, python_bad
+        if python_current is not None:
+            python_details[python_current] = (None if python_bad else
+                                              ci_evidence.python_assertion(python_current, python_lines))
+            if python_lines:
+                python_detail_ends[python_current] = python_lines[-1][0]
+            python_awaiting_terminal.add(python_current)
+        python_current, python_lines, python_bad = None, [], False
+
+    malformed_phase_status = False
+    overflowed_assertions = set()
+    phase = None
+    in_detail = False
+    conflict = log_info.st_size > 64_000_000
+    for number, raw in _lines(log, 64_000_000):
+        if len(rows) + len(assertions) + len(phase_outcomes) >= 10_000:
+            conflict = True
+            stats[source]['skipped'] += 1
+            break
+        line = raw.strip()
+        if python_current is not None:
+            boundary = (line == 'failed-detail:' or line.startswith(('--- test ', 'failed: test ',
+                        'check: ran ', '$ ', 'exit ', 'integration: ', 'check ok', 'test ')))
+            if boundary:
+                finish_python_detail()
+            elif re.fullmatch(r'(pr|head|attempt|run_id|check_id)=(.*)', line, re.I):
+                # Preserve existing conflicting run marker checks, but a
+                # purported unittest block with such a marker is not exact.
+                python_bad = True
+            else:
+                if len(python_lines) >= 40 or len(raw) > 4096:
+                    python_bad = True
+                elif not python_bad:
+                    python_lines.append((number, raw))
+                continue
+        if in_detail and re.match(r'^(?:FAIL:|ERROR:|FAILED\b)', line):
+            # An unexpected failure outside a finished exact block cannot be
+            # silently hidden by subsequently mirroring its phase summary.
+            python_post_detail_bad.update(python_awaiting_terminal)
+        if marker := re.fullmatch(r'(pr|head|attempt|run_id|check_id)=(.*)', line, re.I):
+            key, value = marker[1].lower(), marker[2]
+            if identity and key != 'check_id':
+                expected = summary.get('attempt' if key == 'run_id' else key)
+                conflict |= (value.lower() != str(expected).lower() if key == 'head' else value != str(expected))
             continue
-        step_match = re.search(r'\bstep_ref=([A-Za-z0-9_.:/-]{1,128})(?:\s|$)', line)
-        step_ref = _task_id(step_match.group(1)) if step_match else None
-        where = ref(log, number)
-        if match := _CHECK_FAILED.match(line):
-            yield _event(stats, project=project, source=source, kind='check_failed', step=match.group(1), error=True,
-                         ts=ts, duration_ms=None, message=scrub(line), where=where,
-                         run_ref=_run_ref(run_id),
-                         step_ref=step_ref or (_test_step_ref(match.group(1)) if run_id else None),
-                         task_data={'request': context['request']} if context.get('request') else {},
-                         build=context.get('build'), task_outcome=context.get('task_outcome'))
-        elif match := _XCTEST.search(line):
-            test_name = f'{match.group(1)}.{match.group(2)}'
-            event = _event(stats, project=project, source=source, kind='test', step=test_name,
-                           error=True, ts=ts, duration_ms=None, message=scrub(match.group(3)), where=where,
-                           run_ref=_run_ref(run_id),
-                           step_ref=step_ref or (_test_step_ref(test_name) if run_id else None),
-                           task_data={'request': context['request']} if context.get('request') else {},
-                           build=context.get('build'), task_outcome=context.get('task_outcome'))
-            event['ci_check'] = True
-            yield event
-        elif match := _CHECK_TEST.match(line):
-            event = _event(stats, project=project, source=source, kind='check_test', step=match.group(1),
-                           error=match.group(3) != '0', ts=ts, duration_ms=float(match.group(2)) * 1000, metric='test_ms',
-                           message='', where=where, run_ref=_run_ref(run_id),
-                           step_ref=step_ref or (_test_step_ref(match.group(1)) if run_id else None),
-                           task_data={**({'request': context['request']} if context.get('request') else {}),
-                                      **({'error_type': 'test_failure'} if match.group(3) != '0' else {})},
-                           build=context.get('build'), task_outcome=context.get('task_outcome'),
-                           outcome='failure' if match.group(3) != '0' else 'success')
-            event['ci_check'] = True
-            yield event
+        if line == 'failed-detail:':
+            in_detail, phase = True, None
+            continue
+        if line.startswith(('check: ran ', '$ ', 'exit ', 'integration: ', 'check ok')):
+            phase = None
+            continue
+        if detail := re.fullmatch(r'--- test (.+?) ---', line):
+            phase = detail[1] if in_detail else None
+            if phase is not None:
+                phase_outcomes.setdefault(phase, set()).add('failure')
+                detail_markers.setdefault(phase, number)
+                if ci_evidence.python_phase(phase):
+                    python_detail_counts[phase] = python_detail_counts.get(phase, 0) + 1
+                    python_current = phase
+            continue
+        if line.startswith('failed: test '):
+            phase = None
+            for match in re.finditer(r'(?:^failed: |, )test (.+?) \(exit (\d+)\)', line):
+                label = match[1]
+                # "failed ... exit 0" is itself a contradictory receipt.
+                malformed_phase_status |= (not re.fullmatch(r'[1-9][0-9]{0,2}', match[2]) or
+                                           int(match[2]) > 255)
+                phase_outcomes.setdefault(label, set()).add('failure')
+                failed_phases.add(label)
+                if ci_evidence.python_phase(label):
+                    python_final_exits.setdefault(label, []).append((match[2], number))
+                    python_awaiting_terminal.discard(label)
+                rows.append(('check_failed', label, True, None, scrub(f'failed: test {label} (exit {match[2]})'), number))
+            continue
+        if match := _CHECK_TEST.fullmatch(line):
+            label, duration, code = match.groups()
+            try:
+                duration_ms = float(duration) * 1000
+            except ValueError:
+                phase = None
+                continue
+            if not math.isfinite(duration_ms):
+                phase = None
+                continue
+            valid_code = re.fullmatch(r'0|[1-9][0-9]{0,2}', code) is not None and int(code) <= 255
+            malformed_phase_status |= not valid_code
+            error = code != '0'
+            if valid_code:
+                phase_outcomes.setdefault(label, set()).add('failure' if error else 'success')
+            phase_counts[label] = phase_counts.get(label, 0) + 1
+            if ci_evidence.python_phase(label):
+                python_prior_exits.setdefault(label, []).append((code, number))
+            phase = label if error else None
+            if error:
+                failed_phases.add(label)
+            rows.append(('check_test', label, error, duration_ms, '', number))
+            continue
+        if match := _XCTEST.search(line):
+            name = f'{match[1]}.{match[2]}'
+            proof = ci_evidence.assertion(line, name, match[3], phase, number)
+            key = (phase, name)
+            group = assertions.setdefault(key, [])
+            if proof['location'] == ci_evidence.UNKNOWN:
+                # Without a source line, echoes versus distinct assertions are unknown.
+                overflowed_assertions.add(key)
+            if not any((p['fingerprint'], p['location']) == (proof['fingerprint'], proof['location']) for p in group):
+                # Same assertion at a distinct source line is distinct evidence.
+                # Mirror echoes retain the same source file:line + fingerprint.
+                if len(group) < 16:
+                    group.append(proof)
+                else:
+                    overflowed_assertions.add(key)
+            continue
+        # Sequential runner labels are not bounded exit receipts; never infer
+        # an assertion belongs to a previous parallel job.
+        if line.startswith('test '):
+            phase = None
+    finish_python_detail()
+    # Python receipts are deliberately stricter than legacy XCTest parsing.
+    # Exactly one failed-detail block and matching ordinary + terminal nonzero
+    # exits; any second/missing/malformed/unparsed test leaves the phase generic.
+    if identity and summary.get('conclusion') == 'failure':
+        for label, proof in python_details.items():
+            prior, final = python_prior_exits.get(label, []), python_final_exits.get(label, [])
+            if (proof is not None and python_detail_counts[label] == 1 and len(prior) == len(final) == 1
+                    and prior[0][0] == final[0][0] and re.fullmatch(r'[1-9][0-9]{0,2}', prior[0][0])
+                    and int(prior[0][0]) <= 255 and label not in python_post_detail_bad
+                    and prior[0][1] < detail_markers[label] < python_detail_ends.get(label, -1) < final[0][1]
+                    and not any(phase == label for phase, _ in assertions)):
+                assertions[(label, proof['test'])] = [proof]
+    represented = {row[1] for row in rows} | {label for label, _ in assertions}
+    for label, number in detail_markers.items():
+        if label not in represented:
+            rows.append(('check_failed', label, True, None, 'Failed-detail block has no retained assertion or exit.', number))
+    end_info = log.stat()
+    if summary_info is not None:
+        try:
+            end_summary = summary_path.stat()
+            conflict |= (summary_info.st_dev, summary_info.st_ino, summary_info.st_size,
+                         summary_info.st_mtime_ns) != (end_summary.st_dev, end_summary.st_ino,
+                                                       end_summary.st_size, end_summary.st_mtime_ns)
+        except OSError:
+            conflict = True
+    conflict |= (log_info.st_dev, log_info.st_ino, log_info.st_size, log_info.st_mtime_ns) != (
+        end_info.st_dev, end_info.st_ino, end_info.st_size, end_info.st_mtime_ns)
+    phase_conflict = malformed_phase_status or any(len(outcomes) > 1 for outcomes in phase_outcomes.values())
+    has_failure = bool(assertions) or any(row[2] for row in rows) or any(
+        'failure' in outcomes for outcomes in phase_outcomes.values())
+    declared = summary.get('conclusion') if isinstance(summary, dict) and identity else None
+    declared = declared if declared in ('success', 'failure') else None
+    contradiction = declared == 'success' and has_failure
+    conflict |= contradiction or phase_conflict
+    # Retain the validated composite solely as a conflict marker. It cannot
+    # establish a run or cause, but another copy must not launder this one.
+    conflicted_identity = identity if conflict else None
+    if conflict:
+        identity = None
+    run_id = ci_evidence.run_ref(identity)
+    outcome = ('verified_incomplete' if identity and declared == 'failure' else
+               'verified_success' if identity and declared == 'success' and rows else None)
+    request = f'CI PR #{identity["pr"]} @ {identity["head"][:12]}' if identity else None
+
+    def emit(kind, step, error, duration, message, where, proof=None, mirror=False,
+             job_phase=None, job_outcome=None):
+        # Preserve ordinary exact test/job labels; unsafe or oversized labels
+        # remain linkable by a bounded opaque identifier, never raw text.
+        safe_step = step if isinstance(step, str) and scrub(step, 256) == step else (
+            'ci-step-' + ci_evidence.digest(['origin-ci-step/v1', step])[:10])
+        event = _event(stats, project=project, source=source, kind=kind, step=safe_step, error=error,
+                       ts=ts, duration_ms=duration, metric='test_ms' if kind == 'check_test' else None,
+                       message=message, where=where, run_ref=run_id,
+                       step_ref=_test_step_ref(safe_step) if run_id else None, mirror=mirror,
+                       task_data={**({'request': request} if request else {}),
+                                  **({'error_type': 'test_failure'} if error and kind == 'check_test' else {})},
+                       build=identity['head'] if identity else None, task_outcome=outcome,
+                       outcome='failure' if error else 'success')
+        event['ci_check'] = True
+        if identity:
+            event['ci_identity'] = identity
+        else:
+            event['ci_identity_gap'] = ('conflicting_phase_receipts' if phase_conflict else
+                                        'conflicting_summary_log' if contradiction else
+                                        'conflicting_identity' if conflict else 'missing_or_invalid_identity')
+        if conflicted_identity:
+            event['ci_conflict_identity'] = conflicted_identity
+        if declared:
+            event['ci_declared_conclusion'] = declared
+        if proof:
+            event['ci_proof'] = proof
+        if identity and isinstance(job_phase, str) and job_outcome in ('success', 'failure'):
+            # Opaque phase identity, not a new raw log-derived text field.
+            event['ci_job_phase_ref'] = ci_evidence.digest(['origin-ci-phase/v1', job_phase])
+            event['ci_job_outcome'] = job_outcome
+        return event
+
+    if conflicted_identity and not rows and not assertions:
+        yield emit('ci_identity_conflict', 'checklog', True, None,
+                   'Conflicting checklog identity or summary.', ref(summary_path, 0))
+    if identity and not rows and not assertions and declared:
+        # Even an empty/rotated log retains its declared conclusion solely for
+        # same-tuple conflict detection, not a named passing execution.
+        yield emit('ci_run_receipt', 'checklog', False, None, '', ref(summary_path, 0))
+    if identity and isinstance(summary.get('phases'), dict):
+        for phase_name, duration in summary['phases'].items():
+            if isinstance(phase_name, str) and type(duration) in (int, float) and 0 <= duration <= 864000000:
+                yield emit('ci_phase', phase_name, False, duration, '', ref(Path(run_dir) / 'summary.json', 0))
+    linked = set()
+    for (phase, name), group in assertions.items():
+        if not group:
+            continue
+        proven = bool(identity and phase in failed_phases and phase_counts.get(phase, 0) <= 1
+                      and isinstance(phase, str) and scrub(phase, 256) == phase and name == group[0]['test'])
+        chosen = next((p for p in group if p['expected'] != ci_evidence.UNKNOWN and p['got'] != ci_evidence.UNKNOWN),
+                      group[0])
+        proof = ({**chosen, 'assertion_count': len(group) if (phase, name) not in overflowed_assertions else None,
+                  'assertion_refs': [{'file': p['location'], 'log_line': p['log_line'],
+                                      'fingerprint': p['fingerprint']} for p in group]}
+                 if proven else None)
+        if proven:
+            linked.add(phase)
+        event = emit('test', name, True, None, chosen['observed'], ref(log, chosen['log_line']), proof,
+                     job_phase=phase, job_outcome='failure' if phase in phase_outcomes else None)
+        if not proven:
+            event['ci_phase_gap'] = 'unproven_job_boundary'
+        yield event
+    seen_summaries = set()
+    for kind, label, error, duration, message, number in rows:
+        key = (kind, label, error)
+        if kind == 'check_failed' and key in seen_summaries:
+            continue
+        seen_summaries.add(key)
+        yield emit(kind, label, error, duration, message, ref(log, number),
+                   mirror=error and label in linked, job_phase=label,
+                   job_outcome='failure' if error else 'success')
 
 
 def _git(repo, *args):
@@ -953,8 +1147,85 @@ def known_sources(home=None, *, include_project_dirs=True):
     return specs
 
 
+@contextmanager
+def _open_private_qualification(path):
+    """Explicit source permission and pinned private regular file."""
+    parent = Path(path).parent
+    dfd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        before_dir = os.fstat(dfd)
+        if before_dir.st_uid != os.getuid() or stat.S_IMODE(before_dir.st_mode) != 0o700:
+            raise OSError(errno.EACCES, 'qualification directory not private')
+        fd = os.open(Path(path).name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=dfd)
+        try:
+            before = os.fstat(fd)
+            if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid()
+                    or stat.S_IMODE(before.st_mode) != 0o600 or before.st_nlink != 1):
+                raise OSError(errno.EACCES, 'qualification source not private')
+            with os.fdopen(fd, 'rb', closefd=False) as handle:
+                yield handle, before
+            after = os.stat(Path(path).name, dir_fd=dfd, follow_symlinks=False)
+            after_dir = parent.lstat()
+            if ((before.st_dev, before.st_ino, before.st_mode, before.st_uid, before.st_nlink,
+                 before.st_size, before.st_mtime_ns) !=
+                (after.st_dev, after.st_ino, after.st_mode, after.st_uid, after.st_nlink,
+                 after.st_size, after.st_mtime_ns)
+                or (before_dir.st_dev, before_dir.st_ino, before_dir.st_mode, before_dir.st_uid) !=
+                (after_dir.st_dev, after_dir.st_ino, after_dir.st_mode, after_dir.st_uid)):
+                raise OSError(errno.EACCES, 'qualification source changed during read')
+        finally:
+            os.close(fd)
+    finally:
+        os.close(dfd)
+
+
+def iter_qualification(path, project, source, stats):
+    """Explicit bounded schema only, never generic JSONL authority."""
+    from . import qualification
+    item = _stat(stats, source)
+    if (not isinstance(project, str) or not re.fullmatch(r'[a-z0-9_-]{1,30}', project)
+            or not isinstance(source, str)
+            or not re.fullmatch(re.escape(project) + r':acu-qualification(?:-[a-z0-9]{1,8})?', source)
+            or len(source) > 40):
+        item['skipped'] += 1
+        return
+    # No trusted records leave the adapter until final owner/mode/inode
+    # checks pass. Bounded input cap keeps buffering finite.
+    validated = []
+    with _open_private_qualification(path) as (handle, before):
+        if before.st_size > 8_000_000:
+            item['skipped'] += 1
+            return
+        for i in range(qualification.MAX_ROWS + 1):
+            raw = handle.readline(8193)
+            if not raw:
+                break
+            if i == qualification.MAX_ROWS or len(raw) > 8192 or not raw.endswith(b'\n'):
+                item['skipped'] += 1
+                break
+            try:
+                row = qualification.validate(qualification.strict_json(raw.decode('utf-8')))
+            except (ValueError, UnicodeError, RecursionError, TypeError):
+                row = None
+            if row is None:
+                item['skipped'] += 1
+                continue
+            ts = qualification._time(row['ts']) if row['origin'] == 'live' else None
+            if ts is not None and ts > time.time() + 5:
+                item['skipped'] += 1
+                continue
+            step = row.get('cell') or row['kind']
+            validated.append((step, ts, row))
+    for step, ts, row in validated:
+        event = _event(stats, project=project, source=source, kind='qualification_record', step=step,
+                       error=False, ts=ts, duration_ms=None, message='',
+                       where='qualification:' + qualification.digest(row)[:24])
+        event['qualification_record'] = row
+        yield event
+
+
 ADAPTERS = {'jsonl': iter_jsonl, 'textlog': iter_textlog, 'junit': iter_junit, 'checklog': iter_checklog,
-            'git': iter_git, 'hygiene': iter_hygiene}
+            'git': iter_git, 'hygiene': iter_hygiene, 'qualification': iter_qualification}
 
 
 def _io_error(stats, source):
@@ -969,8 +1240,14 @@ def iter_spec(spec, stats):
         return
     if kind not in ADAPTERS or not project:
         raise ValueError(f'invalid source spec type {kind!r}')
-    source = spec.get('source') or f'{project}:{path.name}'
+    source = spec.get('source') or (f'{project}:acu-qualification' if kind == 'qualification' else f'{project}:{path.name}')
     item = _stat(stats, source)
+    kinds = item.setdefault('adapter_kinds', [])
+    if kind not in kinds:
+        kinds.append(kind)
+    if kind == 'qualification':
+        item['qualification_project'] = project
+        item['qualification_specs'] = item.get('qualification_specs', 0) + 1
     item['path'] = str(path)
     item['type'] = kind
     if kind == 'jsonl' and spec.get('on_demand') is True:

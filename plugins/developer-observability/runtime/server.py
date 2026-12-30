@@ -27,7 +27,7 @@ class AppsExtension(Extension):
         return {'mimeTypes': ['text/html;profile=mcp-app']}
 
 
-server = MCPServer('developer-observability', extensions=[AppsExtension()], version='0.1.71', instructions=(
+server = MCPServer('developer-observability', extensions=[AppsExtension()], version='0.1.73', instructions=(
     'Prefer compact, high-signal reads: diagnose for triage, tasks → one task → one needed step, '
     'and PR issues → one selected issue or evidence facet. '
     'Expand only for a named gap; do not relay full payloads or raw logs. '
@@ -81,18 +81,77 @@ def harness_name() -> str:
 track = island.tracked(harness_name)
 
 
-def invoke(method, *args, **kwargs):
+def cause_result(payload, delivery='structured', *, error=False):
+    """Serialize once, enforcing the actual MCP result budget before shipping."""
+    def render(data):
+        if delivery == 'text':
+            return CallToolResult(isError=error, content=[TextContent(type='text',
+                text=json.dumps(data, ensure_ascii=False, separators=(',', ':')))])
+        return CallToolResult(isError=error, content=[TextContent(type='text', text='cause/v1')],
+                              structuredContent=data)
+
+    # Run overview is the bounded all-cell matrix, not one cause receipt.
+    # Reserve a separate 3KB wire cap; selected cell/CI detail stays ≤1.5KB.
+    limit = 2820 if payload.get('schema') == 'qualification-run/v1' and isinstance(payload.get('cells'), dict) else 1420
+    def fits(result):
+        # Reserve 80 bytes for JSON-RPC envelope/id and newline. Count UTF-8
+        # serialized result including the MCP content wrapper and text escaping.
+        return len(result.model_dump_json(by_alias=True, exclude_none=True).encode('utf-8')) <= limit
+
+    result = render(payload)
+    if fits(result):
+        return result
+    compact = dict(payload)
+    if compact.get('schema') == 'qualification-run/v1':
+        # All cell statuses and counts are mandatory, only optional clues
+        # may be elided; detail by exact run + cell retains typed evidence.
+        clues = compact.get('clues')
+        if isinstance(clues, list):
+            compact['clues'] = list(clues)
+            while compact['clues']:
+                compact['clues'].pop()
+                compact['omitted_clues'] += 1
+                result = render(compact)
+                if fits(result):
+                    return result
+        # Never substitute an apparently complete summary for overflow.
+        return render({'schema': 'qualification-run/v1', 'gap': 'overview_overflow',
+                       'run_ref': compact.get('run_ref'), 'rebuild_gate': 'hold_incomplete',
+                       'release_gate': 'hold', 'replay': False})
+    # Only nonidentity prose can be elided, never SHA, test or expected/got.
+    for key in ('source_reason', 'verify', 'observed'):
+        if key in compact and compact[key] != 'unknown':
+            compact[key] = ('Run named phase on exact disposable head.' if key == 'verify' else 'unknown')
+            compact['truncated'] = True
+            result = render(compact)
+            if fits(result):
+                return result
+    gap = {'schema': 'cause/v1', 'status': 'gap', 'gap': 'identity_overflow',
+           'verification': 'not_assessed', 'next': 'Use the existing bounded issue inspection.'}
+    for key in ('project', 'snapshot', 'issue'):
+        if key in payload:
+            gap[key] = payload[key]
+    result = render(gap)
+    if fits(result):
+        return result
+    return render({'schema': 'cause/v1', 'status': 'gap', 'gap': 'identity_overflow',
+                   'verification': 'not_assessed'})
+
+
+def invoke(method, *args, _cause_delivery=None, **kwargs):
     # Local edit (0.1.7): error hints come from the backend's NEXT_STEPS map.
     from backend.observability_api import NEXT_STEPS
 
     try:
         result = getattr(backend(), method)(*args, **kwargs)
+        if _cause_delivery is not None:
+            return cause_result(result, _cause_delivery)
         return CallToolResult(content=[TextContent(type='text', text=json.dumps(result, separators=(',', ':')))], structuredContent=result)
     except Exception as error:
         # Never surface filesystem paths, service response bodies or user-supplied data.
         code = str(error).split(':', 1)[0]
         allowed = ('backend_unavailable', 'unknown_project', 'invalid_limit', 'invalid_status', 'snapshot_changed',
-                   'issue_not_in_project', 'unsupported_recommendation_scope', 'invalid_operation',
+                   'issue_not_in_project', 'ambiguous_issue_ref', 'unsupported_recommendation_scope', 'invalid_operation',
                    'recommendation_failed', 'snapshot_changed_or_stale', 'invalid_state', 'invalid_question', 'decider_unavailable',
                    'invalid_kind', 'invalid_change_class', 'invalid_since', 'invalid_until', 'invalid_time_window',
                    'invalid_issue_ids', 'invalid_diagnosis', 'invalid_version_scope', 'version_scope_unavailable',
@@ -101,6 +160,8 @@ def invoke(method, *args, **kwargs):
         message = code if code in allowed else 'backend_or_decision_failed'
         payload = {'error': message, 'next_step': NEXT_STEPS.get(
             code, 'Check configured backend and snapshot/Decider health; refresh projects before retrying. No fallback decision was made.')}
+        if _cause_delivery is not None:
+            return cause_result(payload, _cause_delivery, error=True)
         return CallToolResult(isError=True, content=[TextContent(type='text', text=json.dumps(payload))], structuredContent=payload)
 
 
@@ -143,8 +204,25 @@ def observability_version_scopes(project_id: str, include_coverage: bool = False
 def observability_diagnose(project_id: str | None = None, issue_ids: list[str] | None = None,
                            snapshot_id: str | None = None, top: int = 5,
                            include_diagnostics: bool = False, version: str | None = None,
-                           attribution: str | None = None, include_coverage: bool = False) -> CallToolResult:
-    """Return a compact triage brief, or expand up to five selected IDs from that snapshot. Keep diagnostics off unless one named gap requires them. Version filtering requires the same selected scope on every request."""
+                           attribution: str | None = None, include_coverage: bool = False,
+                           format: str | None = None, run_ref: str | None = None,
+                           delivery: str = 'structured', qualification_cell: str | None = None) -> CallToolResult:
+    """Return a triage brief or selected IDs. Opt in to format='cause' for one exact prepared CI receipt; delivery='text' sends it only once as text. Version scopes remain paired.
+    Use format='qualification' for a full prepared ACU qualification run; select exact run_ref and optional qualification_cell.
+    """
+    if format == 'qualification':
+        if delivery not in ('structured', 'text') or include_diagnostics or issue_ids is not None or version is not None or attribution is not None:
+            return cause_result({'error': 'invalid_diagnosis'}, 'structured', error=True)
+        return invoke('qualification', project_id, run_ref, qualification_cell, snapshot_id, _cause_delivery=delivery)
+    if qualification_cell is not None:
+        return cause_result({'error': 'invalid_diagnosis'}, 'structured', error=True)
+    if format == 'cause':
+        if delivery not in ('structured', 'text') or include_diagnostics:
+            return cause_result({'error': 'invalid_diagnosis'}, 'structured', error=True)
+        return invoke('cause', project_id, issue_ids, snapshot_id, run_ref, version, attribution,
+                      _cause_delivery=delivery)
+    if format is not None or run_ref is not None or delivery != 'structured':
+        return cause_result({'error': 'invalid_diagnosis'}, error=True)
     return invoke('diagnose', project_id, issue_ids, snapshot_id, top, include_diagnostics, version, attribution, include_coverage)
 
 

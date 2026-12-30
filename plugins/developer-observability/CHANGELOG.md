@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.73
+
+- Diagnose an exact CI execution with bounded, provenance-checked assertion evidence, explicit unknown/conflict states, and one compact opt-in response.
+- Add opt-in ACU qualification run and cell evidence with independent proof, freshness, and explicit incomplete/release gates. Historical receipts never constitute a qualified current run.
+
 ## 0.1.71
 
 - Separate service health from evidence freshness. `/api/health` and MCP `observability_health` report process liveness plus a freshness block (snapshot and per-source fresh, stale, or missing, with age). Health ok never means the data is fresh. A missing source finding names the source, the reason, and the exact restore-and-collect command.

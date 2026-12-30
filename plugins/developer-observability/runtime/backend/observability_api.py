@@ -18,7 +18,8 @@ from urllib.parse import urlsplit
 from .contract import safe_session_ref
 from .finding_text import redact
 from . import recommendations
-from collector.scrub import scrub_detail
+from collector.scrub import scrub, scrub_detail
+from collector import ci_evidence, qualification
 from health import FRESH_MAX_AGE_S, clock_now, evaluate_snapshot, evaluate_source, source_is_gap
 
 
@@ -54,6 +55,7 @@ NEXT_STEPS = {
     'invalid_kind': 'Use kind all, failure, latency_hotspot, redundancy, turn_latency, island_layout or storage.',
     'unknown_project': 'Call observability_projects and use a returned project_id.',
     'snapshot_changed': 'Fetch a fresh diagnosis or restart the query without a cursor.',
+    'ambiguous_issue_ref': 'Select the current replacement issue from observability_diagnose; the legacy reference is ambiguous.',
     'issue_not_in_project': 'Use a full issue_id returned by observability_issues for this project.',
 }
 def _slug(value):
@@ -145,7 +147,7 @@ class ObservabilityAPI:
             raise ValueError('snapshot_changed: detail belongs to another snapshot')
         return detail
 
-    def _read(self, project_id=None, version=None, attribution=None):
+    def _read(self, project_id=None, version=None, attribution=None, *, ci_provenance=False, qualification_provenance=False):
         paths = self._paths()
         primary, primary_raw = self._load(paths[0])
         collected, collected_raw = self._load(paths[1]) if len(paths) > 1 else (None, b'')
@@ -209,6 +211,35 @@ class ObservabilityAPI:
                                       'deployment_verified': False,
                                       'coverage_note': 'Other attribution scopes, collector health findings and legacy primary data are excluded; version-specific coverage is unknown. No findings does not prove success.'}}
             revision = hashlib.sha256((revision + json.dumps([project_id, version, attribution])).encode()).hexdigest()
+        if ci_provenance:
+            # The opt-in cause view must never inherit primary's override of
+            # a collected issue. Scope sidecars are collected-only already.
+            scoped = version is not None or attribution is not None
+            ci_rows = (data['findings'] if scoped else collected['findings'] if collected else [])
+            primary_rows = [] if scoped or not primary else primary['findings']
+            ci_proofs, conflicts = {}, set()
+            for row in ci_rows:
+                if not isinstance(row, dict) or not isinstance(row.get('finding_key'), str):
+                    continue
+                key, proof = row['finding_key'], row.get('ci_evidence')
+                if key in ci_proofs and ci_proofs[key] != proof:
+                    conflicts.add(key)
+                ci_proofs[key] = proof
+            for row in primary_rows:
+                if isinstance(row, dict) and isinstance(key := row.get('finding_key'), str) and key in ci_proofs:
+                    if 'ci_evidence' in row and row.get('ci_evidence') != ci_proofs[key]:
+                        conflicts.add(key)
+            data['_ci_rows'] = ci_rows
+            data['_ci_conflicts'] = conflicts
+        if qualification_provenance:
+            data['_qualification_index'] = collected.get('qualification_index') if collected else None
+            data['_qualification_primary'] = primary.get('qualification_index') if primary else None
+            data['_qualification_stamp'] = collected.get('generated_at') if collected else None
+            data['_qualification_coverage'] = {
+                field: collected.get(field, default) if collected else default
+                for field, default in (('coverage', {}), ('coverage_details', {}),
+                                       ('coverage_gaps', []), ('coverage_gap_scope', 'unknown'))
+            }
         return data, revision
 
     def _fallback_project(self, label):
@@ -636,6 +667,7 @@ class ObservabilityAPI:
             'snapshot_changed': 'Restart the task query from observability_tasks.',
             'invalid_cursor': 'Restart the task query without this cursor.',
             'run_ref_missing': 'Emit run_id and use its projected run_ref.',
+            'ambiguous_run_ref': 'Select an exact run reference from observability_tasks; the old attempt maps to multiple runs.',
             'step_ref_missing': 'Emit a stable step_ref for each task event.',
             'not_in_scope': 'Use a supported task facet or inspect the owning runtime.',
         }
@@ -1003,6 +1035,228 @@ class ObservabilityAPI:
                                  snapshot_id=snapshot_id, version=version, attribution=attribution,
                                  include_coverage=include_coverage)
 
+    def qualification(self, project_id, run_ref=None, cell=None, snapshot_id=None):
+        """One prepared opt-in qualification run, distinct from CI evidence."""
+        if not isinstance(project_id, str) or not project_id or scrub(project_id, 30) != project_id:
+            raise ValueError('invalid_diagnosis: project required')
+        if run_ref is not None and not (isinstance(run_ref, str) and re.fullmatch(r'[a-f0-9]{24}', run_ref)):
+            raise ValueError('invalid_task_ref: exact qualification run required')
+        if cell is not None and (not isinstance(cell, str) or cell not in qualification.CELLS or run_ref is None):
+            raise ValueError('invalid_diagnosis: select one cell and exact run')
+        data, revision = self._read(project_id, qualification_provenance=True)
+        self._project(project_id)
+        if snapshot_id is not None and snapshot_id != revision:
+            raise ValueError('snapshot_changed: select from current snapshot')
+        base = {'schema': 'qualification-run/v1', 'project': project_id, 'snapshot': revision,
+                'rebuild_gate': 'hold_incomplete', 'release_gate': 'hold', 'replay': False}
+        index = data['_qualification_index']
+        if not isinstance(index, dict) or not isinstance(index.get('sources'), dict) or not isinstance(index.get('runs'), dict):
+            return {**base, 'gap': 'qualification_source_unavailable'}
+        declared = {source: item for source, item in index['sources'].items()
+                    if isinstance(source, str) and len(source) <= 40 and scrub(source, 40) == source
+                    and isinstance(item, dict) and item.get('project') == project_id and source.startswith(project_id + ':')}
+        if not declared:
+            return {**base, 'gap': 'qualification_source_unavailable'}
+        if any(x.get('collision') is not False for x in declared.values()):
+            return {**base, 'gap': 'qualification_source_collision'}
+        # Prepared source coverage, not a re-open of source logs. Source-age
+        # uses the actual collected snapshot and never a newer primary stamp.
+        coverage = self._envelope({**data, **data['_qualification_coverage'],
+                                   'generated_at': data['_qualification_stamp']}, revision, project_id, True)
+        source_states = {}
+        for source in declared:
+            info = coverage.get('coverage_details', {}).get(source, {})
+            state = info.get('status', 'unknown')
+            # Use the shared read-time source state. Qualification additionally
+            # requires provenance that the collector actually read the source.
+            if state in ('fresh', 'quiet', 'healthy_idle') and info.get('read_in_collect') is not True:
+                state = 'unknown'
+            if state not in ('missing', 'io_error', 'skipped', 'deferred', 'quiet', 'unknown', 'fresh', 'stale', 'healthy_idle'):
+                state = 'unknown'
+            source_states[source] = state
+        if index.get('overflow') is not False:
+            return {**base, 'gap': 'qualification_index_overflow', 'source_states': source_states}
+        runs = {ref: run for ref, run in index['runs'].items()
+                if isinstance(run, dict) and run.get('project') == project_id and run.get('source') in declared
+                and qualification.validated_run(ref, run) is not None}
+        if run_ref is None:
+            if len(runs) != 1:
+                return {**base, 'gap': 'select_qualification_run' if runs else 'qualification_no_run',
+                        'run_count': len(runs), 'runs': sorted(runs)[:8], 'omitted_runs': max(0, len(runs) - 8),
+                        'source_states': source_states}
+            run_ref = next(iter(runs))
+        run = runs.get(run_ref)
+        if run is None:
+            return {**base, 'gap': 'qualification_run_unavailable', 'source_states': source_states}
+        source = run['source']
+        state = source_states[source]
+        base.update(run_ref=run_ref, source=source, source_state=state)
+        primary = data['_qualification_primary']
+        primary_rows = primary.get('runs') if isinstance(primary, dict) else None
+        conflict = isinstance(primary_rows, dict) and run_ref in primary_rows and primary_rows[run_ref] != run
+        if conflict or run['conflict']:
+            return {**base, 'gap': 'qualification_receipt_conflict'}
+        row = next(iter(run['records'].values()))
+        oldest_run_ts = min(qualification._time(r['ts']) for r in run['records'].values())
+        newest_run_ts = max(qualification._time(r['ts']) for r in run['records'].values())
+        now = clock_now()
+        run_age = now - oldest_run_ts
+        run_fresh = ('fresh' if 0 <= run_age <= FRESH_MAX_AGE_S and newest_run_ts <= now
+                      else 'stale' if run_age > FRESH_MAX_AGE_S else 'unknown')
+        base.update(build=row['build'], version=row['version'], contract=row['contract'],
+                    freshness='unknown' if row['origin'] == 'historical' else run_fresh)
+        if row['origin'] == 'historical':
+            base.update(original_run='unknown', observed_time='unknown')
+        snapshot_freshness = coverage.get('freshness', 'unknown')
+        if snapshot_freshness != 'fresh':
+            base['snapshot_freshness'] = snapshot_freshness
+        if cell is not None:
+            return {**base, **qualification.detail(run_ref, run, cell)}
+        summary = qualification.overview(run)
+        if state != 'fresh' or base['freshness'] != 'fresh' or snapshot_freshness != 'fresh':
+            summary['rebuild_gate'] = 'hold_incomplete'
+            summary['release_gate'] = 'hold'
+        # Every cell remains explicitly classified; compact clues optional.
+        # The server may trim only clues to fit actual MCP wire cap.
+        clues = [[c, observation, qualification.clue(run['records'][c])] for c, _status, observation, _reason in sorted(
+            summary.pop('blockers'), key=lambda item: ({'false_success': 0, 'failure': 1, 'unverified': 2, 'blocked': 3}.get(item[1], 4), item[0]))]
+        cells = {key: qualification.cell_status(run['records'][key]) if key in run['records'] else 'untested'
+                 for key in qualification.CELLS}
+        groups = {state: [c for c, status in cells.items() if status == state]
+                  for state in sorted(set(cells.values()))}
+        summary.pop('untested'); summary.pop('passed')
+        summary['cells'] = groups
+        summary['clues'] = clues
+        summary['omitted_clues'] = 0
+        return {**base, **summary}
+
+    def cause(self, project_id, issue_ids=None, snapshot_id=None, run_ref=None, version=None, attribution=None):
+        """One bounded exact CI cause receipt from the prepared project snapshot."""
+        if not isinstance(project_id, str) or not project_id or redact(project_id, 256) != project_id:
+            raise ValueError('invalid_diagnosis: a project is required')
+        if issue_ids is not None and (not isinstance(issue_ids, list) or len(issue_ids) != 1 or
+                                      not isinstance(issue_ids[0], str)):
+            raise ValueError('invalid_issue_ids: select exactly one issue')
+        if run_ref is not None and (not isinstance(run_ref, str) or not re.fullmatch(r'[0-9a-f]{24}', run_ref)):
+            raise ValueError('invalid_task_ref: select the exact cause run reference')
+        data, revision = self._read(project_id, version, attribution, ci_provenance=True)
+        self._project(project_id)
+        if snapshot_id is not None and snapshot_id != revision:
+            raise ValueError('snapshot_changed: select from the current snapshot')
+        envelope = self._envelope(data, revision, project_id, True)
+        base = {'schema': 'cause/v1', 'project': project_id, 'snapshot': revision,
+                'freshness': envelope.get('freshness', 'unknown'), 'as_of': envelope.get('generated_at') or 'unknown'}
+        if 'version_scope' in envelope:
+            base['version_scope'] = envelope['version_scope']
+        if run_ref is not None:
+            try:
+                run_ref = self._canonical_task_ref(data, project_id, run_ref)
+            except ValueError:
+                return {**base, 'status': 'gap', 'gap': 'ambiguous_run_ref', 'verification': 'not_assessed',
+                        'next': 'Select the exact run from observability_tasks.'}
+        all_findings = [f for f in data['findings'] if self._matches(f, project_id)]
+        findings = [f for f in data['_ci_rows'] if isinstance(f, dict) and self._matches(f, project_id)]
+        legacy_issue = None
+        if issue_ids is not None:
+            requested = issue_ids[0]
+            exact = [f for f in findings if f.get('finding_key') == requested]
+            if not exact:
+                exact = [f for f in findings if requested in f.get('ci_legacy_issue_ids', [])]
+                legacy_issue = requested
+            findings = exact
+            if not findings:
+                if any(f.get('finding_key') == requested for f in all_findings):
+                    return {**base, 'status': 'gap', 'gap': 'collector_provenance_missing',
+                            'verification': 'not_assessed', 'next': 'Use prepared collector CI evidence.'}
+                raise ValueError('issue_not_in_project: select a project issue')
+        candidates = []
+        relevant_conflict = False
+        for finding in findings:
+            if issue_ids is None and run_ref is None and finding.get('status') != 'active':
+                continue
+            for receipt in finding.get('ci_evidence', []):
+                if not isinstance(receipt, dict):
+                    continue
+                if legacy_issue and receipt.get('legacy_issue') != legacy_issue:
+                    continue
+                identity = receipt.get('identity')
+                key = ci_evidence.identity_key(identity)
+                proof = receipt.get('proof')
+                ref = receipt.get('run_ref')
+                if (not key or key[:2] != (project_id, finding.get('source')) or
+                        ci_evidence.run_ref(identity) != ref or (run_ref is not None and ref != run_ref) or
+                        not isinstance(proof, dict) or not isinstance(proof.get('fingerprint'), str) or
+                        not re.fullmatch(r'[0-9a-f]{64}', proof['fingerprint'])):
+                    continue
+                if finding['finding_key'] in data['_ci_conflicts']:
+                    relevant_conflict = True
+                    continue
+                candidates.append((finding, receipt))
+        if relevant_conflict:
+            return {**base, 'status': 'gap', 'gap': 'conflicting_collector_provenance',
+                    'verification': 'not_assessed', 'next': 'Inspect the originating collector receipt.'}
+        if not candidates:
+            detail = findings[0].get('ci_evidence_gap') if issue_ids and len(findings) == 1 else None
+            gap = detail if detail in ('missing_or_invalid_identity', 'conflicting_identity',
+                                      'conflicting_run_receipts', 'conflicting_summary_log', 'conflicting_phase_receipts', 'unproven_job_boundary',
+                                      'exact_assertion_unavailable') else 'exact_ci_evidence_unavailable'
+            coverage_gaps = envelope.get('coverage_gaps', [])
+            coverage_gap = next((item for item in coverage_gaps if isinstance(item, dict)), None)
+            return {**base, 'status': 'gap', 'gap': gap,
+                    **({'coverage_gap': coverage_gap} if coverage_gap else {}),
+                    'verification': 'not_assessed', 'next': 'Inspect the originating check; old snapshots lack exact evidence.'}
+        if run_ref is not None or legacy_issue is not None:
+            identities = {ci_evidence.identity_key(r['identity']) for _, r in candidates}
+            choices = {(f.get('finding_key'), r['proof'].get('test'), r['proof'].get('phase')) for f, r in candidates}
+            if len(identities) != 1 or len(choices) != 1:
+                return {**base, 'status': 'gap', 'gap': 'ambiguous_run', 'choices': len(choices),
+                        'verification': 'not_assessed', 'next': 'Select one exact issue from diagnosis.'}
+        finding, receipt = max(candidates, key=lambda item: (item[1].get('event_at') or '',
+                                                             item[0].get('finding_key') or ''))
+        identity, proof = receipt['identity'], receipt['proof']
+        unresolved = proof.get('unresolved_failures', 0)
+        unresolved = unresolved if type(unresolved) is int and 0 < unresolved <= 10000 else 0
+        if run_ref is not None and issue_ids is None and unresolved:
+            return {**base, 'status': 'gap', 'gap': 'run_failure_coverage_incomplete',
+                    'issue': finding['finding_key'], 'run_ref': receipt['run_ref'],
+                    'known_tests': 1, 'unresolved_failures': unresolved, 'verification': 'not_assessed',
+                    'next': 'Select the exact issue; other failed jobs or tests lack an exact assertion.'}
+
+        def exact_text(value, limit):
+            return value if isinstance(value, str) and len(value) <= limit and scrub(value, limit) == value else 'unknown'
+
+        source = identity['source']
+        source_detail = envelope.get('coverage_details', {}).get(source, {})
+        source_status = exact_text(source_detail.get('status'), 40)
+        source_reason = exact_text(source_detail.get('reason'), 100)
+        result = {**base, 'status': 'observed', 'source': source, 'scope': 'origin_ci' if source.endswith(':origin-ci') else 'ci_checklog',
+                  'source_state': source_status, 'source_reason': source_reason,
+                  'issue': finding['finding_key'], 'issue_state': exact_text(finding.get('status'), 20),
+                  'last_seen': self._safe_time(receipt.get('event_at')) or 'unknown',
+                  'run': {'pr': identity['pr'], 'head': identity['head'], 'attempt': identity['attempt'],
+                          'ref': receipt['run_ref']},
+                  'test': exact_text(proof.get('test'), 256), 'file': exact_text(proof.get('location'), 512),
+                  'phase': exact_text(proof.get('phase'), 256), 'fingerprint': proof['fingerprint'],
+                  'expected': ci_evidence.scalar(proof.get('expected')), 'got': ci_evidence.scalar(proof.get('got')),
+                  'assertions': proof.get('assertion_count') if type(proof.get('assertion_count')) is int and
+                      1 <= proof['assertion_count'] <= 16 else 'unknown',
+                  'evidence_ref': f'check.log:{proof["log_line"]}' if type(proof.get('log_line')) is int and proof['log_line'] > 0 else 'unknown',
+                  'observed': exact_text(proof.get('observed'), 160),
+                  'cause': 'not_proven', 'verification': 'not_assessed'}
+        operands = proof.get('operands')
+        if (result['expected'] == 'unknown' and result['got'] == 'unknown' and
+                isinstance(operands, list) and len(operands) == 2 and
+                all(ci_evidence.scalar(x) != 'unknown' for x in operands)):
+            result['operands'] = [ci_evidence.scalar(x) for x in operands]
+        if unresolved:
+            result['unresolved_failures'] = unresolved
+        # No executable command from a log. One static, known runner mapping.
+        if result['phase'] == 'swift plugins/agent-computer-use/skills/macos-cua/service':
+            result['verify'] = 'At exact disposable HEAD: swift test --package-path plugins/agent-computer-use/skills/macos-cua/service -q'
+        else:
+            result['verify'] = 'Inspect the originating check on the exact head.'
+        return result
+
     def sessions(self, project_id, session_ref=None, include_diagnostics=False, cursor=None, limit=64,
                  summary_only=False, run_ref=None, version=None, attribution=None, include_coverage=False):
         """List recent opaque session references or inspect one bounded stage timeline."""
@@ -1269,6 +1523,24 @@ class ObservabilityAPI:
             return value
         return hashlib.sha256(value.encode()).hexdigest()[:24]
 
+    @staticmethod
+    def _canonical_task_ref(data, project_id, run_ref):
+        rows = [row for row in data.get('task_index', []) if isinstance(row, dict) and row.get('project') == project_id]
+        matches = set()
+        for row in rows:
+            identity = row.get('ci_identity')
+            if identity is not None:
+                key = ci_evidence.identity_key(identity)
+                if (not key or key[0] != project_id or ci_evidence.run_ref(identity) != row.get('run_ref')):
+                    continue
+                if identity.get('legacy_ref') == run_ref or row.get('run_ref') == run_ref:
+                    matches.add(row['run_ref'])
+            elif row.get('run_ref') == run_ref:
+                matches.add(run_ref)
+        if len(matches) > 1:
+            raise ValueError('ambiguous_run_ref')
+        return next(iter(matches)) if matches else run_ref
+
     def _task_detail(self, data, project_id, run_ref):
         run_ref = self._as_run_ref(run_ref)
         if run_ref is None:
@@ -1337,9 +1609,11 @@ class ObservabilityAPI:
         if run_ref is None:
             raise ValueError('invalid_task_ref: pass a 24-character run_ref from observability_tasks, or the raw run_id from the log')
         try:
+            run_ref = self._canonical_task_ref(data, project_id, run_ref)
             task = self._task_detail(data, project_id, run_ref)
-        except ValueError:
-            return self._task_gap('snapshot_changed', snapshot_id)
+        except ValueError as error:
+            return self._task_gap('ambiguous_run_ref' if str(error) == 'ambiguous_run_ref' else 'snapshot_changed',
+                                  snapshot_id)
         if task is None:
             return self._task_gap('run_ref_missing', snapshot_id, run_ref=run_ref)
         steps = task.get('steps') if isinstance(task.get('steps'), list) else []
@@ -1412,9 +1686,11 @@ class ObservabilityAPI:
         if run_ref is None:
             raise ValueError('invalid_task_ref: pass a 24-character run_ref from observability_tasks, or the raw run_id from the log')
         try:
+            run_ref = self._canonical_task_ref(data, project_id, run_ref)
             task = self._task_detail(data, project_id, run_ref)
-        except ValueError:
-            return self._task_gap('snapshot_changed', snapshot_id, run_ref=run_ref)
+        except ValueError as error:
+            return self._task_gap('ambiguous_run_ref' if str(error) == 'ambiguous_run_ref' else 'snapshot_changed',
+                                  snapshot_id, run_ref=run_ref)
         if task is None:
             return self._task_gap('run_ref_missing', snapshot_id, run_ref=run_ref)
         if not isinstance(step_ref, str) or not re.fullmatch(r'[A-Za-z0-9_.:/-]{1,128}', step_ref):
@@ -1488,11 +1764,23 @@ class ObservabilityAPI:
             raise ValueError('invalid_limit: evidence pages are 1–10')
         if type(include_diagnostics) is not bool:
             raise ValueError('invalid_diagnostics: pass true or false')
-        data, revision = self._read(project_id, version, attribution)
+        data, revision = self._read(project_id, version, attribution, ci_provenance=True)
         self._project(project_id)
         finding = next((f for f in data['findings'] if f['finding_key'] == issue_id and self._matches(f, project_id)), None)
         if finding is None:
-            raise ValueError('issue_not_in_project: use a full issue_id returned by observability_issues')
+            aliases = [f for f in data['_ci_rows'] if isinstance(f, dict) and self._matches(f, project_id)
+                       and issue_id in f.get('ci_legacy_issue_ids', [])]
+            receipts = [(f, r) for f in aliases for r in f.get('ci_evidence', [])
+                        if isinstance(r, dict) and r.get('legacy_issue') == issue_id and
+                        ci_evidence.identity_key(r.get('identity')) and
+                        ci_evidence.run_ref(r['identity']) == r.get('run_ref')]
+            choices = {(f['finding_key'], ci_evidence.identity_key(r['identity'])) for f, r in receipts}
+            if len(choices) > 1 or any(f['finding_key'] in data['_ci_conflicts'] for f, _ in receipts):
+                raise ValueError('ambiguous_issue_ref: select the replacement issue from current diagnosis')
+            if len(choices) == 1:
+                finding = receipts[0][0]
+            else:
+                raise ValueError('issue_not_in_project: use a full issue_id returned by observability_issues')
         events = finding.get('evidence_event_ids', [])
         page, next_cursor = self._page(events, cursor, revision, f'{project_id}:{issue_id}', limit)
         evidence = finding.get('latest_evidence', {})
@@ -1648,7 +1936,7 @@ class ObservabilityAPI:
                                     version=version, attribution=attribution, include_coverage=include_coverage)
             except ValueError as error:
                 code = str(error).split(':', 1)[0]
-                if code != 'issue_not_in_project':
+                if code not in ('issue_not_in_project', 'ambiguous_issue_ref'):
                     raise
                 errors.append({'issue_id': issue_id, 'error': code})
                 continue

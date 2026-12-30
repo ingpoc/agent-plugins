@@ -27,7 +27,7 @@
    detail or session call. `unknown` attribution uses no version. Event and
    session-inferred attribution are separate; observed versions do not prove
    deployment. Legacy primary data is excluded from scoped results.
-2. Expand up to five relevant IDs with `observability_diagnose`, the same
+2. For CI, first try `observability_diagnose(format="cause", project_id, issue_ids=[id])` (or exact `run_ref`); one prepared receipt, not a proven cause or acceptance. Verify the named check on a disposable exact-head checkout. Older/ambiguous receipts report a gap. Expand up to five relevant IDs with `observability_diagnose`, the same
    `project_id` and `snapshot_id`; prefer one to three. If the snapshot changed,
    restart diagnosis. Use `observability_inspect_issue(limit=3, cursor=...)` for
    one evidence page. Request diagnostics only for a named gap; keep real session
