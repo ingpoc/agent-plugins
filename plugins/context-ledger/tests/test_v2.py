@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -450,6 +451,146 @@ class NotHelpedFixTests(V2Base):
                   why="because the previous reviewer path lapsed", entities=["code-review"], supersedes=self.old,
                   context="code review and planning", task_id=self.task)
         self.assertEqual(self.ids("mini fan noise launchd"), [other])
+
+
+class FindRevisionTests(V2Base):
+    def test_selected_revision_matches_get_and_revisions_still_guard_writes(self) -> None:
+        scope = "project:agent-plugins"
+        did = self.save(decision="Verify wheel movement in the intended window",
+                        why="Submission is not delivery proof", scope=scope,
+                        rule="wheel_delivery_verification")
+        task = _u()
+        args = {"query": "wheel movement", "scope": scope, "rule": "wheel_delivery_verification",
+                "caller_scope": {"project": "agent-plugins"}, "task_id": task}
+        first = self.store.find(args, mcp=True)["matches"][0]
+        self.assertEqual(first["decision_id"], did)
+        self.assertEqual(first["revision"], self.store.get({"decision_id": did}, mcp=True)["record"]["revision"])
+        self.assertEqual(type(first["revision"]), int)
+
+        # A separate client advances the very same record after the first find.
+        other = Store(self.data, actor_channel="agent")
+        try:
+            apply = {"request_id": _u(), "decision_id": did, "expected_revision": first["revision"],
+                     "occurred_at": None, "event_type": "applied",
+                     "payload": {"task_id": task, "decision_ids": [did]}}
+            receipt = other.append_event(apply, mcp=True)
+            replay = other.append_event(apply, mcp=True)
+            self.assertTrue(replay["replayed"])
+            self.assertEqual(replay["event_id"], receipt["event_id"])
+            # Stale selected revision cannot authorize another applied event or correction.
+            for event_type, payload in (
+                ("applied", {"task_id": _u(), "decision_ids": [did]}),
+                ("corrected", {"body": _legacy("Corrected wheel decision"), "reason": "synthetic correction"}),
+            ):
+                with self.subTest(event_type=event_type), self.assertRaises(LedgerError) as ctx:
+                    self.store.append_event(
+                        {"request_id": _u(), "decision_id": did, "expected_revision": first["revision"],
+                         "occurred_at": None, "event_type": event_type, "payload": payload}, mcp=True)
+                self.assertEqual(ctx.exception.code, "REVISION_CONFLICT")
+            updated = self.store.find(args, mcp=True)["matches"][0]
+            self.assertEqual(updated["revision"], receipt["revision"])
+            self.assertGreater(updated["revision"], first["revision"])
+            # Task-linked outcomes intentionally rebase across intervening events.
+            next_receipt = other.append_event(
+                {**apply, "request_id": _u(), "expected_revision": updated["revision"],
+                 "payload": {"task_id": _u(), "decision_ids": [did]}}, mcp=True)
+            outcome = self.store.append_event(
+                {"request_id": _u(), "decision_id": did, "expected_revision": updated["revision"],
+                 "occurred_at": None, "event_type": "outcome",
+                 "payload": {"status": "success", "note": "synthetic linked application",
+                             "evidence": [], "task_id": task, "applied_event_id": receipt["event_id"],
+                             "helpful": True}}, mcp=True)
+            self.assertEqual(outcome["revision"], next_receipt["revision"] + 1)
+            final = self.store.find(args, mcp=True)["matches"][0]
+            self.assertEqual(final["revision"], self.store.get({"decision_id": did}, mcp=True)["record"]["revision"])
+            self.assertEqual(final["revision"], outcome["revision"])
+        finally:
+            other.close()
+
+    def test_revision_on_permitted_hits_only_and_byte_budget_trims_whole_hits(self) -> None:
+        scope = "project:agent-plugins"
+        ids = []
+        for i in range(3):
+            ids.append(self.save(
+                decision=f"Wheel delivery requires exact directional content motion in intended window {i}",
+                why="Submission of input is not delivery acknowledgement; observe exact content movement before reporting success or retrying",
+                entities=["long-synthetic-wheel-diagnostic-aaaa", "long-synthetic-window-identity-bbbbb",
+                          "long-synthetic-movement-proof-cccc"], scope=scope, rule="wheel_delivery_verification"))
+        other = self.save(decision="Wheel delivery verification needs precise content motion",
+                          why="Other project decision", scope="project:other-project")
+        private = self.store.record(
+            {"request_id": _u(), "occurred_at": None,
+             "body": {**_legacy("Wheel delivery verification private row"),
+                      "scope": scope, "sensitivity": "local_only"},
+             "outcome": {"status": "pending", "note": "", "evidence": []}}, mcp=False)["decision_id"]
+        got = self.find("wheel delivery verification content motion",
+                        caller_scope={"project": "agent-plugins"}, limit=3)
+        self.assertLessEqual(len(canonical_json(got).encode("utf-8")), MAX_FIND_BYTES)
+        self.assertTrue(got["has_more"], got)
+        self.assertGreaterEqual(len(got["matches"]), 1)
+        self.assertLess(len(got["matches"]), 3, got)
+        for hit in got["matches"]:
+            self.assertIn(hit["decision_id"], ids)
+            self.assertNotIn(hit["decision_id"], (other, private))
+            self.assertEqual(hit["revision"], self.store.get({"decision_id": hit["decision_id"]}, mcp=True)["record"]["revision"])
+            self.assertEqual(hit["scope"], scope)
+
+    def test_actual_mcp_find_and_apply_without_get(self) -> None:
+        did = self.save(decision="Verify directional content movement after wheel input",
+                        why="A Quartz submission is not delivery acknowledgement",
+                        scope="project:agent-plugins", rule="wheel_delivery_verification")
+        # Use the actual bounded stdio server with a disposable initialized data dir,
+        # not the installed server/runtime or live ledger. CI has the MCP dependency.
+        code = "from pathlib import Path; import sys; from context_ledger.server import serve; serve(Path(sys.argv[1]))"
+        dependency_paths = [entry for entry in sys.path if entry.endswith("site-packages")]
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT), *dependency_paths]),
+               "CONTEXT_LEDGER_ISLAND": "0", "PYTHONDONTWRITEBYTECODE": "1", "HOME": self._tmp.name}
+        proc = subprocess.Popen([sys.executable, "-u", "-c", code, str(self.data)],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                text=True, cwd=ROOT, env=env)
+        try:
+            def send(obj):
+                proc.stdin.write(json.dumps(obj) + "\n")
+                proc.stdin.flush()
+            def rpc(i, method, params):
+                send({"jsonrpc": "2.0", "id": i, "method": method, "params": params})
+                line = proc.stdout.readline()
+                self.assertTrue(line, "disposable MCP server exited")
+                response = json.loads(line)
+                self.assertEqual(response["id"], i)
+                self.assertNotIn("error", response)
+                return response["result"]
+            rpc(1, "initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
+                                  "clientInfo": {"name": "revision-fixture", "version": "1"}})
+            send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+            task = _u()
+            r = rpc(2, "tools/call", {"name": "find", "arguments": {
+                "query": "wheel input", "scope": "project:agent-plugins", "rule": "wheel_delivery_verification",
+                "caller_scope": {"project": "agent-plugins"}, "task_id": task, "actor": "tester"}})
+            self.assertFalse(r.get("isError", False))
+            self.assertIsNone(r.get("structuredContent"))
+            text = r["content"][0]["text"]
+            body = json.loads(text)["data"]
+            self.assertLessEqual(len(canonical_json(body).encode("utf-8")), MAX_FIND_BYTES)
+            self.assertEqual(text.count('"revision"'), 1)
+            hit = body["matches"][0]
+            self.assertEqual(hit["decision_id"], did)
+            self.assertEqual(type(hit["revision"]), int)
+            applied = rpc(3, "tools/call", {"name": "append_event", "arguments": {
+                "request_id": _u(), "decision_id": hit["decision_id"], "expected_revision": hit["revision"],
+                "occurred_at": None, "event_type": "applied",
+                "payload": {"task_id": task, "decision_ids": [did]}, "actor": "tester"}})
+            payload = applied.get("structuredContent") or json.loads(applied["content"][0]["text"])
+            self.assertTrue(payload["ok"], payload)
+            self.assertEqual(payload["data"]["revision"], hit["revision"] + 1)
+        finally:
+            proc.stdin.close()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+            proc.stdout.close()
 
 
 class McpOutputTests(V2Base):
