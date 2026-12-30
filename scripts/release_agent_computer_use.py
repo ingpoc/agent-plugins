@@ -269,7 +269,7 @@ def hygiene_failures(report_rows, root=ROOT):
                 # Older installed hygiene versions mix non-failing notes into
                 # the global FAIL row. Preserve actual errors, ignore only
                 # these exact informational notes.
-                if re.search(r': (?:approved local-only record is stale|\d+ dirty file\(s\) remain in place; bundle covers committed refs only)$', text):
+                if re.search(r': (?:approved local-only record is stale|\d+ dirty file\(s\) remain in place(?:; bundle covers committed refs only)?)$', text):
                     continue
             if row['check'] == 'duplicate-clones':
                 _, separator, clones = text.partition(' -> ')

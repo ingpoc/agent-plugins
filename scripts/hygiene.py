@@ -408,11 +408,12 @@ def check_local_only_work(m: dict, r: Report) -> None:
             if count:
                 local_branches.append((branch, head, count))
                 active_local.add((repo, branch))
+        entry = approved_entries.get(repo)
         if n_dirty:
-            notes.append(f"{repo}: {n_dirty} dirty file(s) remain in place; bundle covers committed refs only")
+            suffix = "; bundle covers committed refs only" if entry is not None else ""
+            notes.append(f"{repo}: {n_dirty} dirty file(s) remain in place{suffix}")
         if not local_branches:
             continue
-        entry = approved_entries.get(repo)
         if entry is None:
             failures.extend(
                 f"{repo}:{branch}: {count} local-only commit(s), head {head[:12]}; "

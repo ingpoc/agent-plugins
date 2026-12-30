@@ -93,6 +93,8 @@ class BareLocalOnlyTests(unittest.TestCase):
                  "failure_items": [other]}
         self.assertEqual(release.hygiene_failures([mixed], root=self.linked), [])
         del mixed["failure_items"]  # old installed report compatibility
+        mixed["items"].extend([f"{self.repo}: 1 dirty file(s) remain in place",
+                               f"{self.repo}: 2 dirty file(s) remain in place; bundle covers committed refs only"])
         self.assertEqual(release.hygiene_failures([mixed], root=self.linked), [])
 
     def test_unknown_refs_dont_claim_old_approval_stale(self):
