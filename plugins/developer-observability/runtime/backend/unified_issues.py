@@ -41,10 +41,8 @@ def _default_paths(
             "BCL_STATE_DIR", str(Path.home() / ".agents/state/batched-change-list")
         )
     if findings_path is None:
-        findings_path = os.environ.get("DEVOBS_FINDINGS_JSON")
-        if not findings_path:
-            candidate = Path.home() / ".local/share/developer-observability/collected/findings.json"
-            findings_path = candidate if candidate.exists() else None
+        from findings_path import resolve_findings_path
+        findings_path = resolve_findings_path()
     if config_path is None:
         env = os.environ.get("OBSERVABILITY_CONFIG")
         config_path = env if env else None

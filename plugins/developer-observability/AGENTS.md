@@ -47,7 +47,11 @@ it never writes another producer's file.
    `text/html;profile=mcp-app`). Hosts without Apps still receive structured
    tools. A plugin listing does not prove host rendering; test it separately.
    The loopback viewer also serves GET `/api/health`, `/api/projects`,
-   `/api/tasks`, `/api/issues`, and `/api/usage`. Health ok is not freshness.
+   `/api/tasks`, `/api/issues`, and `/api/usage`. MCP `observability_health`
+   returns the same split: `ok`/`liveness` mean the service answered;
+   `freshness.snapshot` and `freshness.sources` say whether evidence is fresh,
+   stale, or missing. Health ok is not freshness. A missing source finding names
+   the source, why it is missing, and the exact collect command to restore it.
 
 Build UI only after edits: `npm ci --ignore-scripts && npm run build`.
 The prebuilt self-contained `ui/dashboard.html` ships; runtime needs no Node or

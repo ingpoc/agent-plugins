@@ -278,7 +278,8 @@ class LegacyInspectArgs(unittest.TestCase):
                 structured = getattr(result, "structured_content", None) or getattr(result, "structuredContent", None) or {}
                 self.assertNotEqual(structured.get("kind"), "inbox_evidence")
                 # Identifier spelling alone must not select the inbox evidence builder.
-                self.assertNotIn("snapshot_id", structured)
+                self.assertNotIn("issue_id", structured.get("evidence") or {})
+                self.assertNotEqual(structured.get("schema_version"), "inbox-snapshot/v1")
             finally:
                 for key, value in previous.items():
                     if value is None:

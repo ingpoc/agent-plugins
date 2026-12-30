@@ -34,7 +34,7 @@ class CollectorSourceIsolationTests(unittest.TestCase):
             self.assertEqual(coverage["project:01-dangling.log"]["status"], "missing")
             self.assertEqual(coverage["project:02-blocking.log"]["status"], "io_error")
             self.assertEqual(coverage["project:03-blocking.xml"]["status"], "io_error")
-            self.assertEqual(coverage["project:04-healthy.log"]["status"], "collected")
+            self.assertEqual(coverage["project:04-healthy.log"]["status"], "fresh")
             self.assertTrue(coverage["project:04-healthy.log"]["last_event_at"])
 
     def test_explicit_source_rotation_is_classified_as_missing(self):

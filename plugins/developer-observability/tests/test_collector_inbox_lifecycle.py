@@ -157,7 +157,7 @@ class CollectorInboxLifecycleTests(unittest.TestCase):
                 self.assertTrue(coverage["api.jsonl"]["checked_at"])
                 self.assertEqual(coverage["missing.jsonl"]["status"], "missing")
                 self.assertEqual(coverage["continuous.jsonl"]["status"], "stale")
-                self.assertEqual(coverage["api-tests.jsonl"]["status"], "collected")
+                self.assertEqual(coverage["api-tests.jsonl"]["status"], "fresh")
                 self.assertIsNone(inbox["hero"], "fresh tests do not make an old API finding current")
                 self.assertIn("API test dependencies", [r["title"] for r in inbox["rows"]])
                 write(tests, 1, {**base, "check_scope": "1" * 64})

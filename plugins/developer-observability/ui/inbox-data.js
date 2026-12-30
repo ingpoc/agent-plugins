@@ -45,6 +45,6 @@ export function inboxRail(rows, coverage) {
   return {
     bands,
     failing_checks: [...checks].sort((a,b) => b[1] - a[1]).slice(0, 4).map(([check,count]) => ({check,count})),
-    coverage_gaps: (coverage?.sources || []).filter(s => !['collected', 'healthy_idle'].includes(s.status)),
+    coverage_gaps: (coverage?.sources || []).filter(s => !['fresh', 'quiet', 'healthy_idle', 'collected'].includes(s.status)),
   };
 }
