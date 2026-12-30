@@ -4,9 +4,12 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -159,6 +162,61 @@ class RefineFixtureTests(unittest.TestCase):
             self.assertTrue(any("7 skill-specific lines" in error for error in errors))
             code = prepush_parity.shape_and_tests(root / "bad", ["skills/widget/principles.md"])
             self.assertEqual(code, 1)
+
+    def test_prepush_skill_tests_do_not_inherit_hook_git_repository(self):
+        local_vars = subprocess.check_output(
+            ["git", "rev-parse", "--local-env-vars"], text=True
+        ).splitlines()
+        fixture_env = {key: value for key, value in os.environ.items() if key not in local_vars}
+        fixture_env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        with tempfile.TemporaryDirectory(prefix="prepush-git-fixture-") as directory:
+            root = Path(directory).resolve()
+            parent = root / "parent"
+            parent.mkdir()
+            child = root / "child"
+            child.mkdir()
+
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-C", str(parent), *args], env=fixture_env, text=True
+                ).strip()
+
+            git("init", "-q")
+            git("config", "user.name", "Parent Sentinel")
+            git("config", "user.email", "parent@example.invalid")
+            git("remote", "add", "github", "https://example.invalid/parent")
+            before = (parent / ".git" / "config").read_bytes()
+            skill = write_skill(root)
+            (skill / "scripts" / "test_fixture.py").write_text(
+                "import os, subprocess\n"
+                "from pathlib import Path\n"
+                f"child = Path({str(child)!r})\n"
+                "def git(*args):\n"
+                "    return subprocess.check_output(['git', '-C', str(child), *args], text=True).strip()\n"
+                "git('init', '-q')\n"
+                "git('config', 'user.name', 'Child Fixture')\n"
+                "git('config', 'user.email', 'child@example.invalid')\n"
+                "git('remote', 'add', 'github', 'https://example.invalid/child')\n"
+                "assert Path(git('rev-parse', '--show-toplevel')).resolve() == child\n"
+                "assert (child / '.git' / 'config').is_file()\n"
+                f"assert not set({local_vars!r}).intersection(os.environ)\n"
+                "assert os.environ['PREPUSH_FIXTURE_SENTINEL'] == 'keep'\n"
+                "assert os.environ['DEVOBS_SKIP_LAUNCHCTL'] == '1'\n",
+                encoding="utf-8",
+            )
+            hook_env = dict(fixture_env, GIT_DIR=str(parent / ".git"),
+                            GIT_WORK_TREE=str(parent), GIT_INDEX_FILE=str(parent / ".git" / "index"),
+                            PREPUSH_FIXTURE_SENTINEL="keep")
+            # Keep the actual strict checker and child subprocess. Only the
+            # touched-skill selection is substituted to point at disposable files.
+            with mock.patch.dict(os.environ, hook_env, clear=True), mock.patch.object(
+                prepush_parity, "touched_skills", return_value=[skill]
+            ):
+                code = prepush_parity.shape_and_tests(prepush_parity.repo_root(), [])
+                self.assertEqual(os.environ["GIT_DIR"], str(parent / ".git"))
+            self.assertEqual(code, 0)
+            self.assertTrue((child / ".git" / "config").is_file())
+            self.assertEqual((parent / ".git" / "config").read_bytes(), before)
 
     def test_foreign_repo_refine_does_not_edit_the_skill(self):
         with tempfile.TemporaryDirectory(prefix="other-skill-repo-") as directory:

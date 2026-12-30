@@ -56,15 +56,25 @@ def shape_and_tests(repo: Path, files: list[str]) -> int:
     if proc.returncode:
         print("pre-push FAIL skill_shape --strict", file=sys.stderr)
         return proc.returncode or 1
+    test_env = None
     for skill in skills:
         scripts = skill / "scripts"
         tests = sorted(scripts.glob("test_*.py")) if scripts.is_dir() else []
         if not tests:
             print(f"pre-push skill-refine: {skill.name} has no script tests", file=sys.stderr)
             continue
+        if test_env is None:
+            # Git's hook environment identifies the pushed repo, not a test's
+            # disposable repo. Use the same isolation as the collection check.
+            sys.path.insert(0, str(repo / "scripts"))
+            import check  # noqa: PLC0415
+
+            if Path(check.__file__).resolve() != (repo / "scripts" / "check.py").resolve():
+                raise RuntimeError("pre-push: collection check module mismatch")
+            test_env = check.test_environment()
         print(f"pre-push skill-refine: test {skill.name} ({len(tests)} files)", file=sys.stderr)
         for test in tests:
-            ran = subprocess.run([sys.executable, str(test)], cwd=skill, check=False)
+            ran = subprocess.run([sys.executable, str(test)], cwd=skill, env=test_env, check=False)
             if ran.returncode:
                 print(f"pre-push FAIL tests {skill.name}", file=sys.stderr)
                 return ran.returncode or 1
