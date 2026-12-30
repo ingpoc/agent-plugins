@@ -303,6 +303,50 @@ def verified_bundle_heads(repo: Path, archive_root: Path, entry: dict) -> tuple[
     return heads, None
 
 
+def local_worktree_dirty_count(repo: Path) -> tuple[int, list[str]]:
+    """A canonical bare store has refs but no working directory of its own."""
+    bare = git(repo, "rev-parse", "--is-bare-repository")
+    if bare is None:
+        return 0, [f"{repo}: couldn't determine whether checkout is bare"]
+    if bare.strip() == "true":
+        listing = git(repo, "worktree", "list", "--porcelain", "-z")
+        if listing is None:
+            return 0, [f"{repo}: couldn't enumerate linked worktrees"]
+        # -z preserves spaces, newlines and literal quote characters in paths.
+        worktrees = []
+        for record in listing.split("\0\0"):
+            fields = record.split("\0")
+            if "bare" in fields:
+                continue
+            paths = [Path(field[len("worktree "):]) for field in fields
+                     if field.startswith("worktree ")]
+            if len(paths) != 1:
+                if any(fields):
+                    return 0, [f"{repo}: malformed linked worktree inventory"]
+                continue
+            worktrees.extend(paths)
+    elif bare.strip() == "false":
+        worktrees = [repo]
+    else:
+        return 0, [f"{repo}: invalid bare checkout state"]
+    dirty = 0
+    unknown = []
+    for worktree in worktrees:
+        status = git(worktree, "--no-optional-locks", "status", "--porcelain", "-z")
+        if status is None:
+            unknown.append(f"{repo}: couldn't read working-tree status at {worktree}")
+            continue
+        # Each normal entry has one status prefix; a rename/copy adds a second
+        # NUL-delimited path. Count the entry, not its source pathname.
+        fields = iter(status.split("\0"))
+        for item in fields:
+            if item:
+                dirty += 1
+                if "R" in item[:2] or "C" in item[:2]:
+                    next(fields, None)
+    return dirty, unknown
+
+
 def check_local_only_work(m: dict, r: Report) -> None:
     p = paths(m)
     archive_root = p["archive"]
@@ -337,29 +381,35 @@ def check_local_only_work(m: dict, r: Report) -> None:
     accepted: list[str] = []
     notes: list[str] = []
     active_local: set[tuple[Path, str]] = set()
+    incomplete_refs: set[Path] = set()
     bundle_cache: dict[Path, tuple[dict[str, str] | None, str | None]] = {}
     for repo in repos:
         refs = git(repo, "for-each-ref", "--format=%(refname:short)%09%(objectname)", "refs/heads")
-        status = git(repo, "status", "--porcelain")
-        if refs is None or status is None:
-            unknown.append(f"{repo}: couldn't read branches or working-tree status")
+        n_dirty, status_unknown = local_worktree_dirty_count(repo)
+        unknown.extend(status_unknown)
+        if refs is None:
+            incomplete_refs.add(repo)
+            unknown.append(f"{repo}: couldn't read branches")
             continue
-        n_dirty = len([line for line in status.splitlines() if line.strip()])
         local_branches: list[tuple[str, str, int]] = []
         for line in refs.splitlines():
             parts = line.split("\t", 1)
             if len(parts) != 2:
+                incomplete_refs.add(repo)
                 unknown.append(f"{repo}: malformed branch inventory")
                 continue
             branch, head = parts
             unique = git(repo, "rev-list", "--count", f"refs/heads/{branch}", "--not", "--remotes")
             if unique is None:
+                incomplete_refs.add(repo)
                 unknown.append(f"{repo}:{branch}: couldn't compare against remote-tracking refs")
                 continue
             count = int(unique.strip() or 0)
             if count:
                 local_branches.append((branch, head, count))
                 active_local.add((repo, branch))
+        if n_dirty:
+            notes.append(f"{repo}: {n_dirty} dirty file(s) remain in place; bundle covers committed refs only")
         if not local_branches:
             continue
         entry = approved_entries.get(repo)
@@ -370,8 +420,6 @@ def check_local_only_work(m: dict, r: Report) -> None:
                 "or record this exact branch/head with a verified bundle"
                 for branch, head, count in local_branches
             )
-            if n_dirty:
-                notes.append(f"{repo}: {n_dirty} dirty file(s) remain in place")
             continue
         bundle = bundle_cache.get(repo)
         if bundle is None:
@@ -392,19 +440,23 @@ def check_local_only_work(m: dict, r: Report) -> None:
                 failures.append(f"{repo}:{branch}: verified bundle lacks the recorded head")
             else:
                 accepted.append(f"{repo}:{branch}: {count} commit(s), head {head[:12]}, bundle verified")
-        if n_dirty:
-            notes.append(f"{repo}: {n_dirty} dirty file(s) remain in place; bundle covers committed refs only")
 
     for repo, entry in approved_entries.items():
         if repo not in repos:
             notes.append(f"{repo}: approved local-only record no longer matches a discovered checkout")
+            continue
+        if repo in incomplete_refs:
             continue
         for branch in entry["heads"]:
             if (repo, branch) not in active_local:
                 notes.append(f"{repo}:{branch}: approved local-only record is stale")
 
     if failures:
-        r.add("local-only-work", "FAIL", "unreviewed or unrecoverable local-only commits", failures + notes)
+        r.add("local-only-work", "FAIL", "unreviewed or unrecoverable local-only commits",
+              failures + unknown + notes)
+        # The row is global; consumers scoping a release must not reinterpret
+        # informational stale/dirty notes in another repository as failures.
+        r.rows[-1]["failure_items"] = failures
     elif unknown:
         r.add("local-only-work", "UNKNOWN", "could not verify local-only work", unknown + notes)
     elif accepted or notes:

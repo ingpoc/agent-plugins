@@ -260,8 +260,17 @@ def hygiene_failures(report_rows, root=ROOT):
     for row in report_rows:
         if row.get('check') not in HYGIENE_GATES or row.get('status') != 'FAIL':
             continue
-        for item in row.get('items',[]):
+        items = row.get('items', [])
+        if row['check'] == 'local-only-work' and isinstance(row.get('failure_items'), list):
+            items = row['failure_items']
+        for item in items:
             text = item if isinstance(item,str) else json.dumps(item)
+            if row['check'] == 'local-only-work' and not isinstance(row.get('failure_items'), list):
+                # Older installed hygiene versions mix non-failing notes into
+                # the global FAIL row. Preserve actual errors, ignore only
+                # these exact informational notes.
+                if re.search(r': (?:approved local-only record is stale|\d+ dirty file\(s\) remain in place; bundle covers committed refs only)$', text):
+                    continue
             if row['check'] == 'duplicate-clones':
                 _, separator, clones = text.partition(' -> ')
                 matches = separator and f", {clone}, " in f", {clones}, "
