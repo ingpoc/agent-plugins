@@ -146,7 +146,8 @@ def _effect_matches(cell, facts, proof):
         return facts.get('callbacks') == 1
     if cell == 'toggle':
         return ((facts.get('callbacks') == 1 or facts.get('target_changed') is True)
-                and facts.get('callbacks',1) > 0)
+                and facts.get('callbacks',1) == 1
+                and (proof != 'fixture_callback' or facts.get('callbacks') == 1))
     if cell in ('scroll','text_page','phone_scroll'):
         return facts.get('offset_changed') is True and facts.get('direction_match') is True
     # The remaining rule's allowed fields are all conjunctive Boolean checks.

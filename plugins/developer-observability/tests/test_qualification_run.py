@@ -1,5 +1,6 @@
 """Opt-in qualification proof taxonomy, provenance, matrix completeness, privacy."""
 import json
+import itertools
 import os
 from pathlib import Path
 import sys
@@ -376,6 +377,40 @@ class QualificationTests(unittest.TestCase):
                     self.assertLessEqual(len(wire.model_dump_json(by_alias=True,exclude_none=True).encode()),1420)
                     self.assertEqual(body['cell'],c)
                     self.assertEqual(body['facts'],next(r['facts'] for r in rows if r['cell']==c))
+
+    def test_toggle_duplicate_callbacks_are_independent_failure_not_pass(self):
+        manifest=self.manifest()
+        base=[self.passing(c) for c in q.CELLS]
+        contradictory={**next(row for row in base if row['cell']=='toggle'),
+                       'proof':'combined','facts':{'callbacks':2,'target_changed':True}}
+        result=self.query(self.collect([manifest]+[contradictory if r['cell']=='toggle' else r for r in base]+[self.finish()]))
+        self.assertEqual(result['release_gate'],'hold')
+        self.assertEqual(result['rebuild_gate'],'hold_incomplete')
+        self.assertIsNone(q.validate(contradictory))
+        before=self.passing('toggle')
+        self.assertIsNone(q.validate({**before,'proof':'fixture_callback','facts':{'target_changed':True}}))
+        self.assertIsNotNone(q.validate({**before,'proof':'ax_readback','facts':{'target_changed':True}}))
+
+    def test_effect_match_and_contradiction_are_disjoint_for_every_cell(self):
+        # Exhaustive bounded equivalence classes for all branches in the two
+        # pure predicates, including absence for every optional fact. Counts
+        # exercise equality/boundary cases (0,1,2,3,10,10000); slider pairs
+        # exercise both matching and mismatched values. No synthetic receipt
+        # from this loop is persisted or treated as actual observation.
+        absent=object()
+        domains={'bool':(absent,False,True),'count':(absent,0,1,2,3,10,10000),
+                 'slider':(absent,0,1,73,100)}
+        checked=0
+        for cell,(_target,proofs,allowed) in q.CELL_RULES.items():
+            fields=sorted(allowed)
+            for values in itertools.product(*(domains[q.FACTS[key]] for key in fields)):
+                facts={key:value for key,value in zip(fields,values) if value is not absent}
+                contradiction=q._effect_contradiction(cell,facts)
+                for proof in proofs:
+                    checked+=1
+                    self.assertFalse(q._effect_matches(cell,facts,proof) and contradiction,
+                                     (cell,proof,facts))
+        self.assertGreater(checked,50000)
 
 
 if __name__ == '__main__':
