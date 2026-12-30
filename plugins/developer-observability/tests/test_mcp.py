@@ -68,7 +68,8 @@ class MCPTests(unittest.TestCase):
                         await client.initialize()
                         self.assertEqual(client.protocol_version, '2025-11-25')
                     tools = (await client.list_tools()).tools
-                    self.assertEqual(len(tools), 21)
+                    self.assertEqual(len(tools), 22)
+                    self.assertIn('observability_health', [t.name for t in tools])
                     self.assertIn('observability_round', [t.name for t in tools])
                     self.assertIn('observability_hotfix', [t.name for t in tools])
                     self.assertIn('observability_usage_efficiency', [t.name for t in tools])

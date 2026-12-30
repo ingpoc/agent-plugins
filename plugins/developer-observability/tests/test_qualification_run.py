@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import uuid
 from datetime import datetime, timezone, timedelta
 
@@ -113,6 +114,21 @@ class QualificationTests(unittest.TestCase):
             self.assertEqual(data['counts']['false_success'],1)
             d = cause_result(detail, mode)
             self.assertLessEqual(len(d.model_dump_json(by_alias=True,exclude_none=True).encode()),1420)
+
+    def test_canonical_read_time_health_and_qualification_agree(self):
+        rows = [self.manifest()] + [self.passing(c) for c in q.CELLS] + [self.finish()]
+        api = self.collect(rows)
+        self.assertEqual(self.query(api)['release_gate'], 'qualified_observation')
+        future = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
+        with patch.dict(os.environ, {'OBSERVABILITY_NOW': future}):
+            result = self.query(api)
+            coverage = api._envelope(self.doc, 'fixture', P, True)
+            self.assertEqual(coverage['coverage_details'][S]['status'], 'stale')
+            self.assertEqual(result['source_state'], 'stale')
+            self.assertEqual(result['snapshot_freshness'], 'stale')
+            self.assertEqual(result['freshness'], 'stale')
+            self.assertEqual(result['release_gate'], 'hold')
+            self.assertEqual(result['rebuild_gate'], 'hold_incomplete')
 
     def test_missing_cell_or_finish_prevents_rebuild_and_release(self):
         all_rows = [self.manifest()] + [self.passing(c) for c in q.CELLS]

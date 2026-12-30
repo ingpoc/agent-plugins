@@ -78,7 +78,7 @@ class InventoryConservation(unittest.TestCase):
             root = Path(td)
             _copy_corpus_group("inventory", root)
             disk_locs = _enumerate_raw_issue_locators(root)
-            inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root))
+            inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root, findings_path=root / "none.json"))
             self.assertTrue(inv.document_ledger.balanced, inv.document_ledger)
             self.assertTrue(inv.issue_ledger.balanced, inv.issue_ledger)
             # Independent input enumeration must match ledger discovered count.
@@ -112,7 +112,7 @@ class InventoryConservation(unittest.TestCase):
             nested.parent.mkdir(parents=True)
             nested.write_text(json.dumps({"main_sha": "abc", "pull_requests": []}))
             self.assertTrue(ingest.is_sync_cache_path(nested, root))
-            inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root))
+            inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root, findings_path=root / "none.json"))
             sync_only = [d for d in inv.documents if d.disposition == "sync_cache"]
             self.assertTrue(any("/sync/" in d.path.replace("\\", "/") or d.path.replace("\\", "/").endswith("sync/cache.json") for d in sync_only))
             self.assertFalse(any("other-sync-app" in d.path for d in sync_only))
@@ -156,7 +156,7 @@ class OwnershipAndJobs(unittest.TestCase):
                 "event": "finish", "job_id": "j2", "finding_ids": ["JOB-1"],
                 "exit_code": 1, "at": "2026-12-01T02:00:00Z", "repo": "other",
             }) + "\n")
-            inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root))
+            inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root, findings_path=root / "none.json"))
             matched = ingest.jobs_for_issue(
                 inv, tracker_path=tracker, issue_id="JOB-1",
                 project=domain.ProjectId("agent-plugins"),
@@ -183,7 +183,7 @@ class OwnershipAndJobs(unittest.TestCase):
             (other / "events.jsonl").write_text(json.dumps({
                 "event": "finish", "job_id": "j-evil", "finding_ids": ["JOB-1"], "at": "2026-12-01T02:00:00Z",
             }) + "\n")
-            inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root))
+            inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root, findings_path=root / "none.json"))
             correct = ingest.jobs_for_issue(inv, tracker_path=tracker, issue_id="JOB-1")
             ids = [r["job_id"] for r in correct]
             self.assertEqual(ids, ["j1"])
@@ -196,7 +196,7 @@ class RolloverAuthority(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             _copy_corpus_group("rollover", root)
-            inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root))
+            inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root, findings_path=root / "none.json"))
             nodes = [n for n in inv.tracker_nodes if str(n.revision.project) == "agent-plugins"]
             sel_a = authority.select_authoritative(nodes, issue_id="ACU-07", project=domain.ProjectId("agent-plugins"))
             self.assertIsNotNone(sel_a.chosen)
@@ -222,7 +222,7 @@ class ClosureIngest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             _copy_corpus_group("closure", root)
-            inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root))
+            inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root, findings_path=root / "none.json"))
             by_id = {i.identity.key: i for i in inv.issues if i.identity.family == "tracker"}
             self.assertEqual(
                 by_id["HYG-01"].closure.triage_hint,
@@ -279,7 +279,7 @@ class SingleReadAndBoundary(unittest.TestCase):
             root = Path(td)
             _copy_corpus_group("inventory", root)
             ingest.reset_read_log()
-            ingest.load_inventory(ingest.SourcePaths(state_dir=root))
+            ingest.load_inventory(ingest.SourcePaths(state_dir=root, findings_path=root / "none.json"))
             ingest.assert_single_reads()
 
     def test_corpus_redaction_holds(self):

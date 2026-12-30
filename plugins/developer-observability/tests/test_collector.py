@@ -556,7 +556,7 @@ class CollectorTests(unittest.TestCase):
         self.assertGreater(counts['sample-project'], 0)
         self.assertNotEqual(merged['snapshot_id'], only_primary['snapshot_id'])
         self.assertEqual(merged['optional_services']['collector'], 'present')
-        self.assertIn('collected', {item['status'] for item in merged['coverage_details'].values()})
+        self.assertIn('fresh', {item['status'] for item in merged['coverage_details'].values()})
         issues = api.issues('sample-project', limit=25)
         keys = [i['issue_id'] for i in issues['issues']]
         self.assertEqual(len(keys), len(set(keys)))

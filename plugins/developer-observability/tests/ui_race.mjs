@@ -82,7 +82,7 @@ assert.equal((await race({})).page.snapshot_id,'later');
 settle(fake('early',[top]));
 assert.equal(await early,null);
 assert.deepEqual(inboxRail([top,older,{band:'Low',last_seen:'unknown'}], {sources:[
-  {source:'fresh',status:'collected'},{source:'one',status:'stale'},{source:'two',status:'deferred'}
+  {source:'fresh',status:'fresh'},{source:'quiet',status:'quiet'},{source:'one',status:'stale'},{source:'two',status:'deferred'}
 ]}), {
   bands:[{band:'Critical',count:1},{band:'High',count:1},{band:'Low',count:1}],
   failing_checks:[{check:'audio',count:2}],

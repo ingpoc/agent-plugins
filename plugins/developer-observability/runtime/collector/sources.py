@@ -1193,6 +1193,8 @@ def iter_spec(spec, stats):
     if kind == 'qualification':
         item['qualification_project'] = project
         item['qualification_specs'] = item.get('qualification_specs', 0) + 1
+    item['path'] = str(path)
+    item['type'] = kind
     if kind == 'jsonl' and spec.get('on_demand') is True:
         item['on_demand'] = True
     stale_after = spec.get('stale_after_s', 86400)

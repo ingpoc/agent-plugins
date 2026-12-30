@@ -147,6 +147,8 @@ class CoverageStaleness:
     stale: bool
     sources: tuple[CoverageSource, ...]
     last_collection_at: str | None = None
+    snapshot: str | None = None
+    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -427,7 +429,8 @@ def _timeline(raw: Any) -> tuple[DayCount, ...]:
 
 def _coverage(raw: Any) -> CoverageStaleness:
     obj = _object(raw, "coverage")
-    fields = {"stale", "sources"} | ({"last_collection_at"} if "last_collection_at" in obj else set())
+    fields = {"stale", "sources"} | ({"last_collection_at"} if "last_collection_at" in obj else set()) \
+        | ({"snapshot"} if "snapshot" in obj else set()) | ({"reason"} if "reason" in obj else set())
     _exact_keys(obj, fields, "coverage")
     last_collection = (_timestamp(obj["last_collection_at"], "coverage.last_collection_at")
                        if "last_collection_at" in obj else None)
@@ -448,7 +451,9 @@ def _coverage(raw: Any) -> CoverageStaleness:
             )
         )
     return CoverageStaleness(stale=_bool(obj["stale"], "coverage.stale"), sources=tuple(sources),
-                             last_collection_at=last_collection)
+                             last_collection_at=last_collection,
+                             snapshot=_text(obj["snapshot"], "coverage.snapshot", max_len=32) if "snapshot" in obj else None,
+                             reason=_text(obj["reason"], "coverage.reason", max_len=40) if "reason" in obj else None)
 
 
 def _paging(raw: Any, *, returned: int) -> InboxPaging:
@@ -969,10 +974,18 @@ def _coverage_contract(reconciled: ReconciledInventory, project: str | None) -> 
         for c in reconciled.coverage
         if project is None or c.source.partition(":")[0].lower() == project.lower()
     ]
-    stale = any(s["status"] == "stale" for s in sources)
+    from health import evaluate_snapshot
     stamp = _ts(reconciled.last_collection_at)
-    return {"stale": bool(stale), "sources": sources,
-            **({"last_collection_at": stamp} if stamp else {})}
+    snapshot = evaluate_snapshot(stamp) if stamp else {"status": "unknown", "reason": "no_read_time"}
+    # Snapshot-level freshness uses the same read-time clock as health/diagnose.
+    snapshot_stale = snapshot["status"] in {"stale", "unknown"}
+    stale = snapshot_stale or any(s["status"] == "stale" for s in sources)
+    payload = {"stale": bool(stale), "sources": sources, "snapshot": snapshot["status"]}
+    if snapshot.get("reason"):
+        payload["reason"] = snapshot["reason"]
+    if stamp and snapshot.get("reason") != "future_timestamp":
+        payload["last_collection_at"] = stamp
+    return payload
 
 
 def _projects_contract(ranked: list[RankedIssue], project: str | None, known: Iterable[str] = ()) -> list[str]:
@@ -1158,6 +1171,8 @@ def _pack_compact(
         "stale": bool(coverage_full["stale"]),
         "sources": list(coverage_full["sources"][:2]),
         **({"last_collection_at": coverage_full["last_collection_at"]} if "last_collection_at" in coverage_full else {}),
+        **({"snapshot": coverage_full["snapshot"]} if "snapshot" in coverage_full else {}),
+        **({"reason": coverage_full["reason"]} if "reason" in coverage_full else {}),
     }
 
     def pack(

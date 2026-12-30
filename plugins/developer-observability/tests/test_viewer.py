@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import tempfile
 import threading
@@ -64,6 +65,18 @@ class ViewerHttpTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        home = Path(self.tmp.name)
+        config = home / "config.json"
+        collected = home / "collected"
+        collected.mkdir()
+        config.write_text(json.dumps({"collector": {"out": str(collected)}, "projects": {}}))
+        isolated = mock.patch.dict(os.environ, {
+            "HOME": str(home),
+            "OBSERVABILITY_HOME": str(home),
+            "OBSERVABILITY_CONFIG": str(config),
+        })
+        isolated.start()
+        self.addCleanup(isolated.stop)
         # Bind an ephemeral port first, then serve — still not 8765.
         sock = socket.socket(); sock.bind(("127.0.0.1", 0)); free = sock.getsockname()[1]; sock.close()
         self.assertNotEqual(free, 8765)
@@ -119,6 +132,9 @@ class ViewerHttpTests(unittest.TestCase):
         self.assertTrue(health.get("ok"))
         self.assertEqual(health.get("service"), "developer-observability-viewer")
         self.assertIn("plugin_version", health)
+        self.assertTrue(health.get("liveness", {}).get("ok"))
+        self.assertIn("freshness", health)
+        self.assertIn(health["freshness"].get("snapshot"), {"fresh", "stale", "unavailable", "unknown"})
 
         class FakeBackend:
             def projects(self, include_coverage=False):

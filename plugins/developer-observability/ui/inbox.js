@@ -303,7 +303,7 @@ function bclSwitch() {
 function topBar() {
   const sh = S.shared;
   const coverage = S.page?.coverage;
-  const gaps = (coverage?.sources || []).filter(s => !['collected', 'healthy_idle'].includes(s.status)).length;
+  const gaps = (coverage?.sources || []).filter(s => !['fresh', 'quiet', 'healthy_idle', 'collected'].includes(s.status)).length;
   const stamp = sh.proj
     ? (coverage?.sources || []).map(s => s.checked_at).filter(Boolean).sort().at(-1)
     : coverage?.last_collection_at;
@@ -372,7 +372,7 @@ function renderHero(hero) {
 function renderCoverageNotice() {
   if (!S.page || !S.shared.proj || S.shared.filt === 'Resolved') return '';
   const sources = S.page.coverage?.sources || [];
-  if (sources.some(s => s.status === 'collected' && s.last_event_at)) return '';
+  if (sources.some(s => (s.status === 'fresh' || s.status === 'collected') && s.last_event_at)) return '';
   const message = sources.length
     ? 'No current project evidence. Run the affected flow to produce fresh evidence; older findings do not prove a current failure.'
     : 'No project sources reported. An empty Inbox is not a health check.';
@@ -588,7 +588,7 @@ function renderCoverage() {
   return `<div class="view-pad"><div class="view-title">Source coverage</div>
     ${!S.shared.proj ? `<p>Last successful collection: ${timeHtml(coverage?.last_collection_at) || 'not recorded'}.</p>` : `<p>${esc(S.shared.proj)} only</p>`}
     ${sources.some(s => s.status === 'deferred') ? '<p>Scheduled scans skip protected checkouts and storage. Run a foreground scan on this Mac to update deferred sources. Reload snapshot does not start a scan.</p>' : ''}
-    ${sources.map(s => `<div class="src-row"><span>${esc(s.source)}</span><span>Last event: ${timeHtml(s.last_event_at) || 'not recorded'}<br>Source read: ${timeHtml(s.checked_at) || 'not recorded'}</span><span>${esc(s.status === 'healthy_idle' ? 'On demand · no recent activity' : s.status)}</span></div>`).join('') || 'No source coverage reported.'}
+    ${sources.map(s => `<div class="src-row"><span>${esc(s.source)}</span><span>Last event: ${timeHtml(s.last_event_at) || 'not recorded'}<br>Source read: ${timeHtml(s.checked_at) || 'not recorded'}</span><span>${esc(s.status === 'healthy_idle' ? 'On demand · no recent activity' : s.status === 'quiet' ? 'Read · no events yet' : s.status)}</span></div>`).join('') || 'No source coverage reported.'}
   </div>`;
 }
 

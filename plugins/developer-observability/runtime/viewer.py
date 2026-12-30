@@ -208,13 +208,15 @@ class ViewerHandler(BaseHTTPRequestHandler):
                 plugin_version = json.loads((ROOT / "plugin.json").read_text()).get("version", "unknown")
             except Exception:
                 pass
-            self._send(json.dumps({
-                "ok": True,
-                "service": "developer-observability-viewer",
-                "plugin_version": plugin_version,
-                "mcp_dependency": version,
-                "note": "ok means the viewer process answered; check freshness on /api/projects before treating findings as current",
-            }), "application/json; charset=utf-8")
+            if str(ROOT / "runtime") not in __import__("sys").path:
+                __import__("sys").path.insert(0, str(ROOT / "runtime"))
+            from health import health_payload
+            self._send(json.dumps(health_payload(
+                service="developer-observability-viewer",
+                plugin_version=plugin_version,
+                mcp_dependency=version,
+                liveness_extra={"viewer": "up"},
+            )), "application/json; charset=utf-8")
             return
         if path == "/api/projects":
             query = parse_qs(request.query, keep_blank_values=False)

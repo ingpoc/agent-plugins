@@ -192,7 +192,7 @@ class TrailFromHashedJobs(unittest.TestCase):
                 json.dumps({"event": "fix_verified", "finding_ids": ["TR-1"],
                             "at": _iso(_fixed_clock() - timedelta(minutes=1))}),
             ]) + "\n")
-            inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root), now=_fixed_clock())
+            inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root, findings_path=root / "none.json"), now=_fixed_clock())
             self.assertIn(path_hash, inv.trail_events_by_hash)
             self.assertEqual(len(inv.trail_events_by_hash[path_hash]), 2)
             self.assertEqual(len(inv.jobs_by_hash.get(path_hash) or []), 1)
@@ -222,7 +222,7 @@ class PathHashOnce(unittest.TestCase):
             original = authority.tracker_path_hash
             authority.tracker_path_hash = counted  # type: ignore
             try:
-                inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root), now=_fixed_clock())
+                inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root, findings_path=root / "none.json"), now=_fixed_clock())
                 self.assertEqual(len([i for i in inv.issues if i.identity.family == "tracker"]), 20)
                 # Once for the tracker document (+ possibly index); never once-per-finding (20+)
                 self.assertLessEqual(calls["n"], 3, calls["n"])
@@ -272,7 +272,7 @@ class RolloverAmbiguity(unittest.TestCase):
                 findings=[{"id": "REV-1", "status": "untested"}],
                 written=_iso(_fixed_clock()),  # older number, later write
             )
-            inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root), now=_fixed_clock())
+            inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root, findings_path=root / "none.json"), now=_fixed_clock())
             nodes = [n for n in inv.tracker_nodes if str(n.revision.project) == "agent-plugins"]
             sel = authority.select_authoritative(
                 nodes, issue_id="REV-1", project=domain.ProjectId("agent-plugins"),
@@ -284,7 +284,7 @@ class RolloverAmbiguity(unittest.TestCase):
             root = Path(td)
             write_tracker(root, "agent-plugins", "10", findings=[{"id": "A-1", "status": "untested"}])
             write_tracker(root, "agent-plugins", "99", findings=[{"id": "A-1", "status": "untested"}])
-            inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root), now=_fixed_clock())
+            inv = ingest.load_inventory(ingest.SourcePaths(state_dir=root, findings_path=root / "none.json"), now=_fixed_clock())
             nodes = inv.tracker_nodes
             sel = authority.select_authoritative(
                 nodes, issue_id="A-1", project=domain.ProjectId("agent-plugins"),

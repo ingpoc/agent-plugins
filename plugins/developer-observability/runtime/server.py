@@ -27,7 +27,7 @@ class AppsExtension(Extension):
         return {'mimeTypes': ['text/html;profile=mcp-app']}
 
 
-server = MCPServer('developer-observability', extensions=[AppsExtension()], version='0.1.70', instructions=(
+server = MCPServer('developer-observability', extensions=[AppsExtension()], version='0.1.73', instructions=(
     'Prefer compact, high-signal reads: diagnose for triage, tasks → one task → one needed step, '
     'and PR issues → one selected issue or evidence facet. '
     'Expand only for a named gap; do not relay full payloads or raw logs. '
@@ -51,8 +51,8 @@ def load_config():
 
 
 def collected_dir(config):
-    settings = config.get('collector') if isinstance(config.get('collector'), dict) else {}
-    return Path(settings.get('out') or '~/.local/share/developer-observability/collected').expanduser()
+    from findings_path import resolve_collected_dir
+    return resolve_collected_dir(config)
 
 
 def backend():
@@ -64,7 +64,9 @@ def backend():
     projects = config.get('projects') or {}
     if not isinstance(projects, dict):
         raise ValueError('backend_unavailable: config projects must be an object')
-    return ObservabilityAPI(runtime, projects, decider, bool(config.get('discover_projects', True)), collected_dir(config))
+    from findings_path import resolve_findings_path
+    return ObservabilityAPI(runtime, projects, decider, bool(config.get('discover_projects', True)),
+                            resolve_findings_path(config).parent)
 
 
 def harness_name() -> str:
@@ -161,6 +163,26 @@ def invoke(method, *args, _cause_delivery=None, **kwargs):
         if _cause_delivery is not None:
             return cause_result(payload, _cause_delivery, error=True)
         return CallToolResult(isError=True, content=[TextContent(type='text', text=json.dumps(payload))], structuredContent=payload)
+
+
+@server.tool(annotations=READ)
+@track
+def observability_health() -> CallToolResult:
+    """Report MCP server liveness separately from snapshot and per-source freshness. ok is not data freshness."""
+    from health import health_payload
+
+    plugin_version = 'unknown'
+    try:
+        plugin_version = json.loads((ROOT / 'plugin.json').read_text()).get('version', 'unknown')
+    except Exception:
+        pass
+    result = health_payload(
+        service='developer-observability-mcp',
+        plugin_version=plugin_version,
+        liveness_extra={'mcp': 'up'},
+    )
+    return CallToolResult(content=[TextContent(type='text', text=json.dumps(result, separators=(',', ':')))],
+                          structuredContent=result)
 
 
 @server.tool(annotations=READ)
@@ -337,7 +359,7 @@ def observability_task_detail(project_id: str, run_ref: str, step_ref: str, face
 
 
 def run_collect(project_dir=None, include_known=True, include_tests=None, preserve_files=True):
-    from collector.cli import analysis_settings, collect, configured_specs
+    from collector.cli import analysis_settings, collect, configured_specs, known_sources_enabled
 
     config = load_config()
     specs = configured_specs(config, include_known)
@@ -348,14 +370,15 @@ def run_collect(project_dir=None, include_known=True, include_tests=None, preser
         specs.append({'type': 'project_dir', 'path': str(directory)})
     home = os.environ.get('OBSERVABILITY_HOME')  # test hook: keep retention inside a temp home
     return collect(specs, collected_dir(config), **analysis_settings(config, include_tests),
-                   config=config, home=home, prune_expired=not preserve_files)
+                   config=config, home=home, prune_expired=not preserve_files,
+                   include_known=known_sources_enabled(config, include_known))
 
 
 @server.tool(annotations=COLLECT)
 @track
 def observability_collect(project_dir: str | None = None, include_known: bool = True,
                           include_tests: bool | None = None, preserve_files: bool = True) -> CallToolResult:
-    """Scan configured/known local logs, test results and git state with the bundled stdlib collector, write findings, return total/active counts and runtime. Test and self-test sessions are excluded unless include_tests (default: config collector.include_tests, else false). Never stores audio or raw transcripts; secrets scrubbed. Preserves existing files by default."""
+    """Scan configured/known local logs, test results and git state with the bundled stdlib collector, write findings, return total/active counts and runtime. include_known=false skips auto-discovered Samantha logs, origin-ci runs, covered project checkouts, and Batched Change List state. Test and self-test sessions are excluded unless include_tests (default: config collector.include_tests, else false). Never stores audio or raw transcripts; secrets scrubbed. Preserves existing files by default."""
     try:
         result = run_collect(project_dir, include_known, include_tests, preserve_files)
     except Exception as error:

@@ -21,6 +21,7 @@ import hashlib
 import json
 import math
 import re
+import shlex
 import time
 from datetime import datetime
 
@@ -28,6 +29,7 @@ from . import VERSION
 from .scrub import scrub, signature
 from .sources import iso
 from . import ci_evidence, qualification
+from health import OK_SOURCE_STATES, evaluate_source
 
 HOTSPOT_MS = 1000
 TEST_HOTSPOT_MS = 60_000
@@ -561,15 +563,49 @@ def failures(ctx, events, roll):
     return out
 
 
+def _missing_source_fix(source, item):
+    """Exact restore-and-recollect command for a configured source that is not on disk."""
+    path = item.get('path') if isinstance(item.get('path'), str) and item.get('path') else None
+    kind = item.get('type') if isinstance(item.get('type'), str) and item.get('type') else None
+    project = source.split(':')[0]
+    if path and kind:
+        spec = f"{kind}:{path}:{project}"
+        return (f"Restore {path} (file not found), then run: "
+                f"bin/developer-observability collect --source {shlex.quote(spec)}")
+    if path:
+        return (f"Restore {path} (file not found), then run: "
+                f"bin/developer-observability collect")
+    return (f"Restore missing source {source}, then run: "
+            f"bin/developer-observability collect")
+
+
 def collector_failures(ctx, stats):
     """The collector's own parse/IO gaps are one `collector_failure` finding per unreadable source."""
     out = []
     for source, item in stats.items():
         skipped = item.get('skipped', 0) if isinstance(item.get('skipped', 0), int) else 0
         io_errors = item.get('io_errors', 0) if isinstance(item.get('io_errors', 0), int) else 0
-        if skipped <= 0 and io_errors <= 0:
+        missing = bool(item.get('missing'))
+        if skipped <= 0 and io_errors <= 0 and not missing:
             continue
         project = source.split(':')[0]
+        if missing:
+            path = item.get('path') if isinstance(item.get('path'), str) else None
+            reason = f"file not found: {path}" if path else "configured source file is missing"
+            fix = _missing_source_fix(source, item)
+            headline = f"{project}: missing source {source}: {reason}. {fix}"
+            synthetic = {'project': project, 'source': source, 'kind': 'collector',
+                         'step': 'missing', 'error': True, 'ts': None, 'duration_ms': None,
+                         'metric': None, 'message': reason, 'ref': source, 'session': None, 'condition': None,
+                         'mirror': False, 'test': False, 'version': None}
+            finding = _finding(ctx, 'failure', 'collector_failure', (project, source, 'collector'), [synthetic],
+                               headline, 1,
+                               {'collector': {'skipped': skipped, 'io_errors': io_errors, 'missing': True},
+                                'what_happened': f"Missing source {source}: {reason}.",
+                                'fix': fix})
+            finding['headline'] = scrub(headline, 400) or headline[:400]
+            out.append(finding)
+            continue
         synthetic = {'project': project, 'source': source, 'kind': 'collector',
                      'step': 'parse' if skipped else 'io', 'error': True, 'ts': None, 'duration_ms': None,
                      'metric': None, 'message': '', 'ref': source, 'session': None, 'condition': None,
@@ -1274,41 +1310,26 @@ def build(events, stats, now=None, include_tests=False, window_h=ACTIVE_WINDOW_H
     coverage, coverage_details, coverage_gaps = {}, {}, []
     for source, item in stats.items():
         last_event_at = item.get('last_event_at')
-        try:
-            age = max(0, int(now - datetime.fromisoformat(last_event_at.replace('Z', '+00:00')).timestamp()))
-        except (ValueError, TypeError, AttributeError):
-            age = None
         stale_after_s = item.get('stale_after_s', 86400)
         missing = int(item.get('missing') or 0)
         skipped = int(item.get('skipped') or 0)
         io_errors = int(item.get('io_errors') or 0)
-        # Preserve distinct failure classes — never compress skipped/io into stale.
-        if item.get('deferred'):
-            status = 'deferred'
-        elif missing:
-            status = 'missing'
-        elif io_errors:
-            status = 'io_error'
-        elif skipped:
-            status = 'skipped'
-        elif item.get('read') is True and item.get('on_demand') is True and (age is None or age > stale_after_s):
-            status = 'healthy_idle'
-        elif age is not None and age > stale_after_s:
-            status = 'stale'
-        elif item.get('read') and not io_errors and not skipped:
-            status = 'collected'
-        else:
-            status = 'unknown'
-        coverage[source] = status
         detail = {
-            'status': status, 'collector_heartbeat_at': stamp,
+            'collector_heartbeat_at': stamp,
             'last_event_at': last_event_at or 'unknown', 'last_received_at': stamp,
             'dropped_rows': skipped, 'skipped': skipped, 'io_errors': io_errors,
             'missing': missing, 'read_in_collect': item.get('read') is True,
-            'age_seconds': age, 'stale_after_s': stale_after_s,
+            'read': item.get('read') is True, 'on_demand': item.get('on_demand') is True,
+            'deferred': bool(item.get('deferred')),
+            'stale_after_s': stale_after_s,
         }
+        evaluated = evaluate_source(detail, now=now)
+        status = evaluated['status']
+        age = evaluated['age_seconds']
+        detail.update(status=status, age_seconds=age, reason=evaluated.get('reason'))
+        coverage[source] = status
         coverage_details[source] = detail
-        if status not in {'collected', 'healthy_idle'}:
+        if status not in OK_SOURCE_STATES:
             coverage_gaps.append({'source': source, 'status': status,
                                   'skipped': skipped, 'io_errors': io_errors, 'missing': missing,
                                   **({'age_seconds': age} if age is not None else {})})

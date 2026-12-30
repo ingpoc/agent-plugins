@@ -84,6 +84,8 @@ class CoverageStatus(Enum):
     DEFERRED = "deferred"
     HEALTHY_IDLE = "healthy_idle"
     COLLECTED = "collected"
+    FRESH = "fresh"
+    QUIET = "quiet"
     UNKNOWN = "unknown"
 
 
