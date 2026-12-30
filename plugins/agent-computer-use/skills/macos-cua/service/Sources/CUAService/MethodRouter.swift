@@ -23,6 +23,8 @@ final class MethodRouter: @unchecked Sendable {
     /// Shared across execute_plan and sequential MCP plans (takeover_probe).
     let takeoverGuard = UserTakeoverGuard()
     var voiceControl: (@MainActor (String) async -> [String: Any])?
+    /// Last act/plan speed. #210 reads this for glide/dwell; settle uses it here.
+    private var currentSpeed = ActionSpeed.balanced
 
     init(
         appResolver: AppResolver,
@@ -47,8 +49,8 @@ final class MethodRouter: @unchecked Sendable {
     static let cursorControlMethods: Set<String> = ["cursor_status", "configure_cursor"]
     /// Methods that never move the tip: no action bracket, so observers
     /// polling them neither show the tip nor extend its idle countdown.
-    static let nonActionMethods: Set<String> = ["runtime_contract", "list_apps", "hide_agent_cursor", "wait", "credential_request", "credential_status", "credential_cancel", "system_volume", "local_sessions", "voice_control", "takeover_probe"]
-    private static let appWindowMethods: Set<String> = ["get_app_state", "click", "press_key", "hold_key", "type_text", "scroll", "set_value", "select_text", "perform_secondary_action", "drag", "open_item", "execute_plan"]
+    static let nonActionMethods: Set<String> = ["runtime_contract", "list_apps", "hide_agent_cursor", "wait", "wait_for_ui_change", "credential_request", "credential_status", "credential_cancel", "system_volume", "local_sessions", "voice_control", "takeover_probe"]
+    private static let appWindowMethods: Set<String> = ["get_app_state", "click", "press_key", "hold_key", "type_text", "scroll", "set_value", "select_text", "perform_secondary_action", "drag", "open_item", "execute_plan", "wait_for_ui_change"]
 
     /// Background delivery: scroll never activates the target app.
     static func raisesTargetApp(for method: String) -> Bool {
@@ -162,6 +164,12 @@ final class MethodRouter: @unchecked Sendable {
         // Per-request landing contract (requests are serialized above).
         lastLanding = nil
         allowUnlanded = (req.param("allow_unlanded") as Bool?) == true
+        if let raw: String = req.param("speed"),
+           let profile = ACUSpeedProfile(rawValue: raw.lowercased()),
+           profile != cursorOverlay.speedProfile {
+            cursorOverlay.applySpeed(raw)
+        }
+        currentSpeed = ActionSpeed.parse(cursorOverlay.speedProfile.rawValue)
         // Step methods called directly use the same schema table as plan steps.
         if let failure = PlanArgumentValidation.validateMethod(req.method, req.rawParams ?? req.params?.mapValues(\.value)) {
             return [
@@ -255,6 +263,9 @@ final class MethodRouter: @unchecked Sendable {
         case "wait":
             return try await handleWait(req)
 
+        case "wait_for_ui_change":
+            return try await handleWaitForUIChange(req)
+
         case "hide_agent_cursor":
             cursorOverlay.hide()
             return ["ok": true] as [String: Any]
@@ -314,6 +325,7 @@ final class MethodRouter: @unchecked Sendable {
         let pin = try req.paramCGWindowID("windowId", "window_id")
         let before = await planState(app: app, windowID: pin)
         let resumeFrom: Int = req.paramInt("resume_from") ?? 0
+        let planSpeed = cursorOverlay.speedProfile.rawValue
         var results: [[String: Any]] = []
         let stoppedStep = try await PlanTakeover.run(
             stepCount: steps.count, resumeFrom: resumeFrom, monitor: takeoverGuard,
@@ -331,6 +343,12 @@ final class MethodRouter: @unchecked Sendable {
             if (req.param("allow_unlanded") as Bool?) == true {
                 params["allow_unlanded"] = params["allow_unlanded"] ?? true
             }
+            params["speed"] = params["speed"] ?? planSpeed
+            // Plans verify once at the end. Skip per-step click settle so a
+            // batched click/type/Enter stays cheaper than three separate acts.
+            params["skip_settle"] = true
+            // Never skip target/cursor safety, even inside a batch. Balanced
+            // and fast animate asynchronously through the same gate.
             let child = JSONRPCRequest(
                 jsonrpc: "2.0",
                 method: method,
@@ -458,6 +476,55 @@ final class MethodRouter: @unchecked Sendable {
         let seconds = min(max(req.paramDouble("seconds") ?? 0, 0), 45)
         try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
         return ["ok": true, "method": "wait", "wait": seconds] as [String: Any]
+    }
+
+    @MainActor
+    private func handleWaitForUIChange(_ req: JSONRPCRequest) async throws -> Any {
+        guard let app: String = req.param("app") else {
+            throw RPCMethodError(code: -32602, message: "Missing 'app' parameter")
+        }
+        let timeout = min(max(req.paramDouble("timeout") ?? 2.0, 0), 5)
+        let pollMs = min(max(req.paramInt("poll_ms") ?? 50, 10), 50)
+        let baseline = (req.param("baseline") as String?) ?? ""
+        let resolved = try appResolver.resolve(
+            app, raiseForInput: false, windowID: pinnedWindowID(req), launchIfMissing: false
+        )
+        func snapshot() -> AXSnapshot {
+            axTree.walk(
+                axApp: resolved.axApp,
+                windowID: resolved.windowID,
+                maxElements: req.paramInt("maxElements") ?? 1000,
+                disableDiff: true,
+                pid: resolved.pid,
+                bundleID: resolved.bundleID
+            )
+        }
+        var current = snapshot()
+        let start = ProcessInfo.processInfo.systemUptime
+        let waited = await settleEngine.waitForChange(
+            app: resolved.axApp,
+            pid: resolved.pid,
+            timeout: timeout,
+            pollInterval: Double(pollMs) / 1000.0
+        ) {
+            current = snapshot()
+            return current.markdown != baseline
+        }
+        var result: [String: Any] = [
+            "ok": true,
+            "changed": waited.changed,
+            "text": current.markdown,
+            "elementCount": current.elements.count,
+            "elapsed_ms": Int(((ProcessInfo.processInfo.systemUptime - start) * 1000).rounded()),
+            "notifications": waited.notifications,
+            "elements": current.elements.map(Self.elementDict),
+        ]
+        if let frame = current.windowFrame {
+            result["windowWidth"] = frame.width
+            result["windowHeight"] = frame.height
+            result["windowFrame"] = Self.frameDict(frame)
+        }
+        return result
     }
 
     @MainActor
@@ -998,7 +1065,8 @@ final class MethodRouter: @unchecked Sendable {
         guard let app: String = req.param("app") else {
             throw RPCMethodError(code: -32602, message: "Missing 'app' parameter")
         }
-        let resolved = try appResolver.resolve(app, raiseForInput: true, windowID: pinnedWindowID(req))
+        let raiseForInput: Bool = req.param("raiseForInput") ?? true
+        let resolved = try appResolver.resolve(app, raiseForInput: raiseForInput, windowID: pinnedWindowID(req))
         try requirePinnedAXWindow(resolved)
         screenshotCapture.invalidate()
         let elementIndex: Int? = req.paramInt("element_index")
@@ -1095,12 +1163,26 @@ final class MethodRouter: @unchecked Sendable {
             return result
         }
 
-        // Settle
+        if (req.param("skip_settle") as Bool?) == true {
+            var result = pressResult
+            result["cursor_landing"] = lastLanding?.dict as Any
+            result["settled"] = [
+                "settled": true,
+                "elapsed_ms": 0,
+                "notifications": 0,
+                "reason": "plan-step",
+            ]
+            result["label"] = label as Any
+            result["element_index"] = (target?.index ?? elementIndex) as Any
+            return result
+        }
+
+        // Settle. Balanced keeps timeout: 0.6 and minQuiet: 0.08.
         let settled = await settleEngine.waitForQuiescence(
             app: resolved.axApp,
             pid: resolved.pid,
-            timeout: 0.6,
-            minQuiet: 0.08
+            timeout: currentSpeed == .balanced ? 0.6 : currentSpeed.settleTimeout,
+            minQuiet: currentSpeed == .balanced ? 0.08 : currentSpeed.settleMinQuiet
         )
         if settled.notifications > 0 {
             axTree.invalidateCaches()
@@ -1123,7 +1205,8 @@ final class MethodRouter: @unchecked Sendable {
         else {
             throw RPCMethodError(code: -32602, message: "Missing app or key")
         }
-        let resolved = try appResolver.resolve(app, raiseForInput: true, windowID: pinnedWindowID(req))
+        let raiseForInput: Bool = req.param("raiseForInput") ?? true
+        let resolved = try appResolver.resolve(app, raiseForInput: raiseForInput, windowID: pinnedWindowID(req))
         screenshotCapture.invalidate()
         let snapshot = axTree.walk(
             axApp: resolved.axApp,
@@ -1164,7 +1247,8 @@ final class MethodRouter: @unchecked Sendable {
             throw RPCMethodError(code: -32602, message: "Missing app or key")
         }
         let seconds = min(max(req.paramDouble("seconds") ?? 0, 0.05), 10)
-        let resolved = try appResolver.resolve(app, raiseForInput: true, windowID: pinnedWindowID(req))
+        let raiseForInput: Bool = req.param("raiseForInput") ?? true
+        let resolved = try appResolver.resolve(app, raiseForInput: raiseForInput, windowID: pinnedWindowID(req))
         try requirePinnedAXWindow(resolved)
         screenshotCapture.invalidate()
         let snapshot = axTree.walk(
@@ -1186,8 +1270,9 @@ final class MethodRouter: @unchecked Sendable {
             throw RPCMethodError(code: -32602, message: "Missing app or text")
         }
         let afterNew: Bool = req.param("after_new_document") ?? false
+        let raiseForInput: Bool = req.param("raiseForInput") ?? true
         let resolved = try appResolver.resolve(
-            app, raiseForInput: true, preferFocusedWindow: afterNew,
+            app, raiseForInput: raiseForInput, preferFocusedWindow: afterNew,
             windowID: pinnedWindowID(req)
         )
         try requirePinnedAXWindow(resolved)

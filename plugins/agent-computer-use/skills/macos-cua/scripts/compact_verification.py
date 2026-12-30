@@ -188,7 +188,8 @@ def screenshot_needed(payload: dict[str, Any], before: Any, after: Any, argument
 
 def apply_screenshot_policy(payload, *, before, after, arguments, fetch=None):
     if not screenshot_needed(payload, before, after, arguments):
-        payload.update(screenshot_before=None, screenshot_after=None, screenshot=None)
+        for key in ("screenshot_before", "screenshot_after", "screenshot"):
+            payload.pop(key, None)
         return payload
     before_shot = before.get("screenshot") if isinstance(before, dict) else None
     after_shot = after.get("screenshot") if isinstance(after, dict) else None

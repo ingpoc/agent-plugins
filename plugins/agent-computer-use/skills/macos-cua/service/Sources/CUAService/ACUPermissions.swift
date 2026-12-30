@@ -264,11 +264,12 @@ enum PermissionGate {
     static let accessibilityMethods: Set<String> = [
         "get_app_state", "click", "press_key", "hold_key", "type_text", "scroll", "set_value",
         "select_text", "perform_secondary_action", "drag", "execute_plan",
+        "wait_for_ui_change",
     ]
 
     /// Live read by default (AXIsProcessTrusted is cheap), so a revoke is caught without a refresh.
     /// AX reads only (no CGEvent posting): gated on AXIsProcessTrusted alone.
-    static let axReadMethods: Set<String> = ["get_app_state"]
+    static let axReadMethods: Set<String> = ["get_app_state", "wait_for_ui_change"]
 
     static func missing(for method: String,
                         state: (ACUPermission) -> PermissionState = { PermissionCenter.override == nil ? PermissionProbe.status($0) : PermissionCenter.state($0) },

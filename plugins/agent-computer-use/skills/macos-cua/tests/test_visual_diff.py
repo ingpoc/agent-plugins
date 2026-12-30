@@ -165,7 +165,7 @@ class McpVisualExpectTests(unittest.TestCase):
         self.assertIs(payload["ok"], False)
         self.assertIs(payload["verified"], False)
         self.assertEqual(payload["error_type"], "no_visual_change")
-        self.assertIs(payload["visual"]["changed"], False)
+        self.assertIs((payload.get("visual") or {}).get("changed"), False)
 
     def test_region_outside_change_fails_no_visual_change(self):
         payload, _ = self._act([frame(), frame(marks=[((600, 300, 799, 399), (200, 20, 20))])],

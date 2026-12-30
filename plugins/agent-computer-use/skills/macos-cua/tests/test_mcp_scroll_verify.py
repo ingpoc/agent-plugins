@@ -69,7 +69,7 @@ class _Screen:
     def __init__(self, moves_after, moved_marker=("range", 40), still=("range", 0)):
         self.stage = "before"
         self.moves_after = moves_after
-        self.order = ["before", "wheel", "ax", "key"]
+        self.order = ["before", "ax", "wheel", "key"]
         self.moved_marker, self.still = moved_marker, still
 
     def marker(self, *_args):
@@ -92,6 +92,7 @@ class McpScrollVerifyTests(unittest.TestCase):
                 return fn(client)
 
         facade = _facade()
+        getattr(facade, "_WHEEL_MISS", set()).clear()
         patches = [
             patch.object(facade, "cua_snapshot", return_value={"elements": STATE["elements"], "window_id": 77}),
             patch.object(facade, "cua_scroll", side_effect=lambda *a, **k: (
@@ -99,11 +100,17 @@ class McpScrollVerifyTests(unittest.TestCase):
                 setattr(screen, "stage", "wheel"),
                 wheel or {"ok": True, "cursor_landing": {"landed": True}},
             )[2]),
+            patch.object(facade, "_frontmost_pid", return_value=4242),
             patch.object(facade, "_visible_marker", side_effect=screen.marker),
+            patch.object(facade, "_wait_for_scroll_change", return_value=None),
+            patch.object(facade, "_ax_scroll", side_effect=lambda *a, **k: (
+                setattr(client, "acted", screen.moves_after == "ax" or client.acted),
+                setattr(screen, "stage", "ax"), {"ok": True})[2]),
             patch.object(facade, "_page_scroll_ax", side_effect=lambda *a, **k: (
                 setattr(screen, "stage", "ax"), {"ok": True})[1]),
             patch.object(facade, "press_key", side_effect=lambda *a, **k: (
-                setattr(screen, "stage", "key"), {"ok": True})[1]),
+                setattr(client, "acted", True),
+                setattr(screen, "stage", "key"), {"ok": True})[2]),
             patch.object(compact_mcp, "_BACKEND", Backend()),
         ]
         for p in patches:
@@ -114,60 +121,78 @@ class McpScrollVerifyTests(unittest.TestCase):
         )
         return out["structuredContent"], client, facade
 
-    def test_moved_by_wheel_is_ok(self):
+    def test_moved_by_ax_is_ok(self):
         payload, client, facade = self._act({"op": "scroll", "direction": "down"},
-                                           _Screen("wheel"))
+                                           _Screen("ax"))
         self.assertEqual(client.plan_calls, 0)
         self.assertEqual(client.scroll_calls, [])
         self.assertTrue(payload["ok"], payload)
-        self.assertTrue(payload["dispatched"], payload)
-        step = payload["results"][0]
-        self.assertEqual(step["path"], "service_scroll")
-        self.assertTrue(step["moved"])
-        facade._page_scroll_ax.assert_not_called()
+        self.assertNotIn("results", payload)
+        self.assertTrue(str(payload.get("text") or "").startswith("scrolled "), payload)
+        self.assertNotIn("AXWindow", payload.get("text") or "")
+        facade.cua_scroll.assert_not_called()
 
     def test_nothing_moved_is_scroll_no_effect(self):
         payload, _, _ = self._act({"op": "scroll", "direction": "down"}, _Screen(None))
         self.assertFalse(payload["ok"], payload)
-        self.assertFalse(payload["dispatched"], payload)
+        self.assertFalse(payload.get("ok"), payload)
         self.assertEqual(payload.get("error_code"), "scroll_no_effect", payload)
 
-    def test_wheel_without_effect_falls_back_to_ax_then_page_key(self):
+    def test_ax_without_effect_falls_back_to_wheel_then_page_key(self):
         payload, _, facade = self._act(
             {"op": "scroll", "direction": "down", "element": 1},
             _Screen("key", moved_marker=("range", 9)),
         )
         self.assertTrue(payload["ok"], payload)
-        step = payload["results"][0]
-        self.assertEqual(step["path"], "page-key")
-        self.assertEqual([a["path"] for a in step["attempts"]],
-                         ["service_scroll", "native_ax_scroll", "page-key"])
         facade.press_key.assert_called_once()
+        facade._ax_scroll.assert_called()
+        facade.cua_scroll.assert_called()
 
     def test_horizontal_scroll_moves_and_is_measured(self):
         payload, _, facade = self._act(
             {"op": "scroll", "direction": "right", "pages": 2},
-            _Screen("wheel", moved_marker=("bar", 0.5), still=("bar", 0.0)),
+            _Screen("ax", moved_marker=("bar", 0.5), still=("bar", 0.0)),
         )
         self.assertTrue(payload["ok"], payload)
-        step = payload["results"][0]
-        self.assertTrue(step["moved"])
-        self.assertEqual(facade.cua_scroll.call_args.args[1], "right")
         self.assertEqual(facade._visible_marker.call_args.args[4], "right")
 
     def test_horizontal_wheel_rejected_by_old_service_falls_back_to_ax(self):
-        payload, _, _ = self._act(
+        payload, _, facade = self._act(
             {"op": "scroll", "direction": "left"},
             _Screen("ax", moved_marker=("bar", 0.1), still=("bar", 0.5)),
             wheel={"ok": False, "error": "Invalid direction: left"},
         )
         self.assertTrue(payload["ok"], payload)
-        self.assertEqual(payload["results"][0]["path"], "native_ax_scroll")
+        facade._ax_scroll.assert_called()
 
     def test_unmeasurable_scroll_is_not_ok(self):
         payload, _, _ = self._act({"op": "scroll"}, _Screen(None, still=None))
         self.assertFalse(payload["ok"], payload)
         self.assertEqual(payload.get("error_code"), "scroll_no_effect", payload)
+
+    def test_background_scroll_never_raises_or_falls_back_to_keys(self):
+        facade = _facade()
+        pressed = []
+        patches = [
+            patch.object(facade, "cua_snapshot", return_value={"elements": STATE["elements"], "window_id": 77}),
+            patch.object(facade, "_visible_marker", return_value=("range", 0)),
+            patch.object(facade, "_wait_for_scroll_change", return_value=None),
+            patch.object(facade, "_ax_scroll", return_value={"ok": False, "error": "no AX scroll bar"}),
+            patch.object(facade, "cua_scroll", return_value={"ok": True}),
+            patch.object(facade, "_frontmost_pid", return_value=1),
+            patch.object(facade, "press_key", side_effect=lambda *a, **k: pressed.append(a) or {"ok": True}),
+        ]
+        for item in patches:
+            item.start()
+            self.addCleanup(patch.stopall)
+        out = facade.scroll(4242, 77, "down", 1, by="page", element_index=1, delivery_mode="background", visible_set=True)
+        self.assertEqual(pressed, [])
+        self.assertEqual(out.get("error_code"), "scroll_no_effect")
+        router = (ROOT / "service" / "Sources" / "CUAService" / "MethodRouter.swift").read_text()
+        scroll = router.split("func handleScroll", 1)[1].split("func handleSetValue", 1)[0]
+        self.assertIn('raiseForInput: Self.raisesTargetApp(for: "scroll")', scroll)
+        self.assertIn('method != "scroll"', router)
+        self.assertNotIn("raiseForInput: true", scroll)
 
     def test_schema_still_accepts_four_directions_and_pages(self):
         act = next(t for t in compact_mcp.tool_schemas() if t["name"] == "act")

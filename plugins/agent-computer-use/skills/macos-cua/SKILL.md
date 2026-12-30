@@ -12,7 +12,7 @@ CUAService alone owns visible cursor; MCP: `state`, `act`. First use: [quickstar
 
 ## Critical path
 
-**Act-first** when labels/outcomes are known: one batched `act` per app, verify from its delta. Compact `state` only for discovery or miss.
+**Act-first** when labels/outcomes are known: one batched `act` per app (every known same-app step, up to 50), verify from its delta. Compact `state` only for discovery or miss. Default `state` omits coordinates; pass `geometry:true` only for pixel work.
 
 **Two wall clocks.** One batched `act` per app surface; then switch apps.
 

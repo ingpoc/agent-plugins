@@ -40,7 +40,10 @@ enum PlanArgumentValidation {
         Field("runtimeContract", .any),
         Field("allow_unlanded", .boolean),
         Field("speed", .string(nonEmpty: true)),
+        Field("skip_settle", .boolean),
     ]
+
+    static let speeds: Set<String> = ["deliberate", "balanced", "fast"]
 
     static let stepCommon: [Field] = [
         Field("app", .string(nonEmpty: true)),
@@ -65,18 +68,24 @@ enum PlanArgumentValidation {
                 Field("x", .number(min: nil, max: nil)),
                 Field("y", .number(min: nil, max: nil)),
                 Field("click_count", .integer(min: 1, max: 3)),
+                Field("raiseForInput", .boolean),
             ],
-            "press_key": [Field("key", .string(nonEmpty: true), required: true)],
+            "press_key": [
+                Field("key", .string(nonEmpty: true), required: true),
+                Field("raiseForInput", .boolean),
+            ],
             "type_text": [
                 Field("text", .string(nonEmpty: false), required: true),
                 Field("element_index", .integer(min: 0, max: Int.max - 1)),
                 Field("after_new_document", .boolean),
                 Field("allow_newline", .boolean),
+                Field("raiseForInput", .boolean),
             ],
             "scroll": [
                 Field("direction", .direction, required: true),
                 Field("pages", .integer(min: 1, max: 20)),
                 Field("element_index", .integer(min: 0, max: Int.max - 1)),
+                Field("raiseForInput", .boolean),
             ],
             "set_value": [
                 Field("element_index", .integer(min: 0, max: Int.max - 1), required: true),
@@ -232,6 +241,9 @@ enum PlanArgumentValidation {
             if !check(v, f.kind) {
                 return fail("invalid \(at).\(f.name) \(describe(v)): \(rule(f.kind))")
             }
+        }
+        if let speed = params["speed"] as? String, !speeds.contains(speed) {
+            return fail("invalid \(at).speed \"\(speed)\": must be deliberate, balanced, or fast")
         }
         // Check target shape here too, before an earlier step can activate
         // anything. Target availability still depends on the live window.

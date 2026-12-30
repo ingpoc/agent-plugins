@@ -80,14 +80,16 @@ class OutlineLabelTests(unittest.TestCase):
 
 class PageScrollTests(unittest.TestCase):
     def _scroll(self, markers, ax, key=None):
+        getattr(macos_cua, "_WHEEL_MISS", set()).clear()
         patches = [
             mock.patch.object(macos_cua, "cua_snapshot", return_value={"elements": []}),
             mock.patch.object(macos_cua, "cua_scroll", return_value={"ok": True, "cursor_landing": {"landed": True}}),
             mock.patch.object(macos_cua, "_visible_marker", side_effect=markers),
+            mock.patch.object(macos_cua, "_wait_for_scroll_change", return_value=None),
+            mock.patch.object(macos_cua, "_ax_scroll", return_value=ax),
             mock.patch.object(macos_cua, "_page_scroll_ax", return_value=ax),
+            mock.patch.object(macos_cua, "_frontmost_pid", return_value=10),
             mock.patch.object(macos_cua, "press_key", return_value=key or {"ok": True}),
-            mock.patch.object(macos_cua.time, "sleep"),
-            mock.patch.object(macos_cua.time, "monotonic", side_effect=[0, 1] * 10),
         ]
         for p in patches:
             p.start()
@@ -96,22 +98,25 @@ class PageScrollTests(unittest.TestCase):
 
     def test_service_scroll_that_moves_stops_there(self):
         result = self._scroll([("range", 0), ("range", 40)], {"ok": True})
-        self.assertEqual((result["ok"], result["path"]), (True, "service_scroll"))
-        macos_cua._page_scroll_ax.assert_not_called()
+        self.assertEqual((result["ok"], result["path"]), (True, "native_ax_scroll"))
+        macos_cua.cua_scroll.assert_not_called()
 
     def test_unavailable_ax_falls_back_to_page_key(self):
-        result = self._scroll([("range", 0), ("range", 0), ("range", 50)],
+        result = self._scroll([("range", 0), ("range", 0), ("range", 0), ("range", 50)],
                               {"ok": False, "error": "native AX page scroll is unavailable"})
         self.assertEqual((result["ok"], result["path"]), (True, "page-key"))
         self.assertEqual([a["path"] for a in result["attempts"]],
-                         ["service_scroll", "native_ax_scroll", "page-key"])
+                         ["native_ax_scroll", "service_scroll", "page-key"])
 
     def test_accepted_ax_that_does_not_move_falls_back_to_page_key(self):
-        result = self._scroll([("range", 0), ("range", 0), ("range", 0), ("range", 9)], {"ok": True})
+        result = self._scroll(
+            [("range", 0)] * 6 + [("range", 9)],
+            {"ok": True},
+        )
         self.assertEqual(result["path"], "page-key")
 
     def test_nothing_moved_is_not_ok(self):
-        result = self._scroll([("range", 0)] * 4, {"ok": True})
+        result = self._scroll([("range", 0)] * 8, {"ok": True})
         self.assertFalse(result["ok"])
         self.assertEqual(result["error_code"], "scroll_no_effect")
 

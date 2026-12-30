@@ -23,6 +23,7 @@ Resume with the original steps and the zero-based `resume_from` returned on take
 ## Observe
 
 `state` (MCP or CLI) with compact + no screenshot is the default observe.
+MCP `state` omits AX frames unless `geometry:true`.
 `--compact` returns indexed AX `text`, `snapshot_id`, and may omit the
 duplicate structured element array. Omit compact only when element
 tokens/fields are needed. `--no-screenshot` / MCP `screenshot: false`
@@ -72,7 +73,7 @@ fronting the target and interrupting the user's current flow.
 
 The JSON above is a **CLI bench/debug** plan for `run <app> @plan.json`, not the MCP schema. For MCP use `act`, e.g. [quickstart](../../../README.md#quickstart).
 
-Current input schema lives in `scripts/compact_mcp.py`. The CLI default
+Current input schema lives in `scripts/compact_mcp.py`. MCP `act` accepts `speed` (`deliberate` | `balanced` | `fast`) and env `ACU_SPEED` (default `balanced`). Prefer one `act` for a known sequence such as click a field, type, then Enter. The CLI default
 `pointer: true` makes label- and index-addressed clicks and text-field focus
 human-legible through the signed software cursor without moving the user's
 hardware pointer. `double_click`, `perform_action`, and `right_click` use the

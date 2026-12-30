@@ -1,3 +1,18 @@
+## 0.2.179
+
+- Integrate the persistent cursor and strict hit identity with event-driven verification and the faster scroll ladder. Every input in every speed profile and plan step still resolves and checks its target; balanced/fast animate asynchronously, never claim a confirmed draw before one occurs, and never skip the landing safety gate. Deliberate retains confirmed landing and dwell. No unverified speed shortcut.
+
+## 0.2.178
+
+- MCP `act` accepts `speed` (`deliberate` | `balanced` | `fast`) and env `ACU_SPEED` (default `balanced`). The value is passed through to CUAService request params as `speed`. Fast shortens settle and verify timeouts and still verifies.
+- Post-act verification waits on an AX notification / changed-signal in the service, with a fallback poll of at most 50 ms, and returns as soon as the expected change is observed. The previous 200 ms poll is gone.
+- Agents are told to batch common sequences (click a field, type, Enter) in one `act` so the plan returns one compact delta.
+- `act` structured results include compact `timings_ms` (`total`, `verify`), also appended to `~/.cache/macos-cua/acu-act.jsonl`.
+- Verified scroll prefers AX scroll-bar value or an AX scroll action, then wheel, and caches a wheel miss per window. Background scroll never raises the app and does not send Page keys unless the app is already frontmost. A no-effect decision stays within 150 ms.
+- `act` timings report resolve, dispatch, settle, verify, delta, and total in `acu-act.jsonl`. The MCP reply omits `timings_ms` unless `timings:true` or `debug:true`. Success payloads drop the delta preamble, old ranges, single-step `results`, and `dispatched` when `ok`. `no_visual_change` failures keep `error_type`, a one-line hint, and `completed_steps`.
+- Verified scroll returns a compact scroll delta (`scrolled down; visible rows …; scroll value …`) and never the full AX tree. Plans coalesce post-action verification while retaining target validation.
+- `bench_speed_mode.py` owns one plain-text file under `~/Library/Caches/agent-plugins-rollout/`, opens only that document, closes only windows it opened, and deletes the file.
+
 ## 0.2.177
 
 - The overlay agent cursor stays visible for the whole task: it glides from its last position to each target, shows click, typing, scroll, and drag feedback on every shared input path, and hides only at session end, MCP disconnect, explicit `cursor hide`, or the 120 s idle safety net. Nearby glides stay at 90 ms; only long moves scale up to 180 ms. Balanced and fast dispatch the real action as soon as the target is resolved; the overlay trails. Async results report `landed: false` / `landing: pending` until render evidence exists. A pre-dispatch check refuses CURSOR_NOT_LANDED when the window is missing, off screen, or the hit-test misses. Deliberate still glides, dwells, then presses. Coordinate clicks convert window-relative points only after the window frame is known.
@@ -5,6 +20,12 @@
 - Dispatch aims at the visible part of an element when the element is taller than its window. A press is refused with CURSOR_NOT_LANDED unless the window under the point is the target window, or the hit element provably belongs to it. A failed window-ID lookup does not fall back to "any nonzero PID".
 - Bench and live-test fixture windows open small, away from the frontmost user window or on a secondary display, without activating when possible, and close at the end.
 - Only one CUAService draws the agent pointer. The overlay lock lives at `~/Library/Caches/macos-cua/overlay.lock`. A second live service keeps acting and logs `overlay_suppressed`. The default service outranks a staged `--socket-path` instance. `acu doctor` and `acu status --json` list every running CUAService and warn `stray_service` when a non-`/Applications` instance is older than 30 minutes.
+
+## 0.2.176
+
+- MCP `state`/`act` payloads are smaller: multiline AX values parse into compact deltas, default trees omit coordinates unless `geometry:true`, success results drop nulls and bulky per-step native fields, and failure `text` is reason plus hint while `failure` keeps target and candidates.
+- Codex, Grok CLI, and Grok Bot receive a short `content` summary plus full `structuredContent`; Cursor and unknown clients still get the full JSON in `content`. Claude Code reads `structuredContent`.
+- Server instructions and the `act` description tell agents to put every known same-app step in one `act` (up to 50).
 
 ## 0.2.174
 

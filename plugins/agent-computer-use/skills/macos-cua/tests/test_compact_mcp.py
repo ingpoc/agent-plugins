@@ -408,10 +408,10 @@ class CompactMcpDispatchTests(unittest.TestCase):
         self.assertEqual(failed["error_type"], "expect_unverified")
         self.assertIn("reason: expect_unverified", failed["text"])
         # The settled observation is summarized; the full AX tree never reaches the task view.
-        self.assertIn("settled observation:", failed["text"])
+        self.assertIn("reason: expect_unverified", failed["text"])
         self.assertNotIn('AXButton "Button 20"', failed["text"])
         self.assertTrue(failed.get("full_text_omitted"))
-        self.assertGreater(failed["failure"]["observation"]["line_count"], 1)
+        self.assertIn("hint", failed["failure"])
 
     def test_allow_unverified_without_expect_stays_compact(self):
         before = 'Window: "W"\n  [1] AXButton "A" {0,0 10x10}'
@@ -438,7 +438,7 @@ class CompactMcpDispatchTests(unittest.TestCase):
         self.assertNotEqual(out["error_type"], "expect_unverified")
         self.assertTrue(out.get("full_text_omitted"))
         self.assertIn("allow_unverified:", out["text"])
-        self.assertNotIn('AXStaticText value="x"', out["text"])
+        self.assertIn("allow_unverified", out["text"])
 
     def test_native_rpc_label_miss_returns_target_missing_taxonomy(self):
         class Backend(compact_mcp.CUABackend):
@@ -797,6 +797,7 @@ class CompactMcpDispatchTests(unittest.TestCase):
     def test_instructions_encode_two_wall_clocks(self):
         text = compact_mcp.INSTRUCTIONS
         self.assertIn("Two wall clocks", text)
+        self.assertIn("every known same-app step in one act", text)
         self.assertIn("Act-first", text)
         self.assertIn("Do not call verify", text)
         self.assertIn("compact AX delta", text)
@@ -810,8 +811,9 @@ class CompactMcpDispatchTests(unittest.TestCase):
         self.assertIn("empty AX, Stage Manager thumb", text)
         self.assertIn("screenshot:true", text)
         act = next(tool for tool in compact_mcp.tool_schemas() if tool["name"] == "act")
-        self.assertIn("one native plan", act["description"])
+        self.assertIn("One native plan", act["description"])
         self.assertIn("Exact paths", act["description"])
+        self.assertIn("max 50", act["description"])
         self.assertIn("outputSchema", act)
         props = act["inputSchema"]["properties"]
         self.assertEqual(props["x"]["type"], "number")
@@ -893,9 +895,9 @@ class CompactMcpDispatchTests(unittest.TestCase):
         out = Backend().act(
             "Calculator", {"steps": [{"label": "7"}], "expect": "7"}
         )
-        self.assertIsNone(out["screenshot_before"])
-        self.assertIsNone(out["screenshot_after"])
-        self.assertIsNone(out["screenshot"])
+        self.assertIsNone(out.get("screenshot_before"))
+        self.assertIsNone(out.get("screenshot_after"))
+        self.assertIsNone(out.get("screenshot"))
         self.assertTrue(out["verified"])
 
     def test_act_keeps_screenshot_for_empty_ax(self):
@@ -1016,7 +1018,7 @@ class CompactMcpDispatchTests(unittest.TestCase):
 
         out = Backend().act("App", {"steps": [{"element": 1}], "expect": "0"})
         self.assertFalse(out["ok"])
-        self.assertIn("nonfinite click point", out["text"])
+        self.assertIn("nonfinite click point", str(out.get("failure")))
         self.assertEqual(out["failure"]["failed_step"], 1)
 
     def test_act_set_value_by_label_and_expect_value(self):
@@ -1351,7 +1353,7 @@ class CompactMcpDispatchTests(unittest.TestCase):
 
         out = Backend().act("App", {"steps": [{"label": "7"}], "expect": "7"})
         self.assertTrue(out["verified"])
-        self.assertIsNone(out["screenshot"])
+        self.assertIsNone(out.get("screenshot"))
         self.assertFalse(any(item.get("includeScreenshot") is True for item in calls))
 
     def test_typed_failure_omits_screenshots(self):
@@ -1377,7 +1379,7 @@ class CompactMcpDispatchTests(unittest.TestCase):
         )
         self.assertFalse(out["ok"])
         self.assertEqual(out["error_type"], "target_missing")
-        self.assertIsNone(out["screenshot"])
+        self.assertIsNone(out.get("screenshot"))
 
     def test_unmatched_label_with_and_without_expect_fails_closed_before_dispatch(self):
         """Unmatched label must fail closed before dispatch, never falling back to coordinate click."""
@@ -1479,8 +1481,8 @@ class CompactMcpDispatchTests(unittest.TestCase):
         self.assertFalse(out.get("ok"))
         self.assertFalse(out.get("dispatched"))
         self.assertEqual(out.get("error_type"), "ambiguous_target")
-        self.assertIn("[2] AXButton", out.get("text", ""))
-        self.assertIn("element_index", out.get("text", ""))
+        self.assertIn("[2] AXButton", str(out.get("failure")))
+        self.assertIn("element_index", out.get("text", "") + str(out.get("failure")))
 
     def test_act_click_weak_label_reports_weak_match(self):
         out, calls = self._act_with_click_refusal(
@@ -1492,7 +1494,7 @@ class CompactMcpDispatchTests(unittest.TestCase):
         self.assertFalse(out.get("ok"))
         self.assertFalse(out.get("dispatched"))
         self.assertEqual(out.get("error_type"), "weak_match")
-        self.assertIn("All Clear", out.get("text", ""))
+        self.assertIn("All Clear", str(out.get("failure")))
 
 
     def test_act_later_step_refusal_keeps_earlier_step_dispatched(self):

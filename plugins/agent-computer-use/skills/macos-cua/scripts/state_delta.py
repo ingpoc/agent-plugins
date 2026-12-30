@@ -6,6 +6,7 @@ from __future__ import annotations
 from difflib import SequenceMatcher
 import json
 import re
+from typing import Any
 
 
 _NODE = re.compile(r"^(?P<indent>\s*)\[(?P<index>\d+)\]\s+(?P<body>\S.*?)(?:\s+\{[-\d.]+,[-\d.]+\s+[-\d.]+x[-\d.]+\})?$", re.DOTALL)
@@ -31,10 +32,9 @@ def _parse(text: str) -> tuple[str | None, list[tuple[str, str]]] | None:
                 return None
             records.append(line)
         elif records and ' value="' in records[-1]:
-            # Unescaped AX text can imitate a complete node after a quote.
-            # If both sides of that boundary have values, do not guess IDs.
-            if len(records) > 1 and ' value="' in records[-2]:
-                return None
+            # Non-node lines continue the current value, including values that
+            # contain quotes and therefore look closed on an intermediate line.
+            # Node-shaped continuations stay fail-closed above.
             records[-1] += "\n" + line
         else:
             return None
@@ -81,14 +81,56 @@ def _text_change(old: str, current: tuple[str, str]) -> str | None:
     while suffix < limit - start and old_value[-suffix - 1] == new_value[-suffix - 1]:
         suffix += 1
     old_end, new_end = len(old_value) - suffix, len(new_value) - suffix
-    excerpt_start = max(0, start - 32)
-    excerpt_end = min(len(new_value), max(start + 32, new_end), excerpt_start + 160)
+    excerpt_start = max(0, start - 8)
+    excerpt_end = min(len(new_value), excerpt_start + 24)
     excerpt = json.dumps(new_value[excerpt_start:excerpt_end], ensure_ascii=False)
     node = _NODE.fullmatch(current[0])
     return (f"~ [{node.group('index')}] {updated[0].strip()}: text changed; "
-            f"character ranges (0-based, end-exclusive) old[{start}:{old_end}] -> new[{start}:{new_end}]; "
-            f"length {len(old_value)} -> {len(new_value)}; "
-            f"current excerpt[{excerpt_start}:{excerpt_end}]={excerpt} (excerpt, not full value)")
+            f"new[{start}:{new_end}]; length {len(old_value)} -> {len(new_value)}; "
+            f"excerpt={excerpt}")
+
+
+def compact_ax_text(text: str, *, geometry: bool = False) -> str:
+    """Drop trailing AX frames unless the caller asked for coordinates."""
+    if geometry or not text:
+        return text
+    return "\n".join(_GEOMETRY.sub("", line) for line in text.splitlines())
+
+
+def scroll_delta_text(
+    direction: str,
+    before_marker: Any = None,
+    after_marker: Any = None,
+) -> str:
+    """Compact scroll reply. Never a full AX tree."""
+    way = str(direction or "down").lower()
+    parts = [f"scrolled {way}"]
+    rows = _visible_rows(after_marker) or _visible_rows(before_marker)
+    if rows:
+        parts.append(f"visible rows {rows[0]}-{rows[1]}")
+    before_value = _scroll_value(before_marker)
+    after_value = _scroll_value(after_marker)
+    if before_value is not None and after_value is not None:
+        parts.append(f"scroll value {before_value} to {after_value}")
+    elif after_value is not None:
+        parts.append(f"scroll value {after_value}")
+    return "; ".join(parts)
+
+
+def _visible_rows(marker: Any) -> tuple[int, int] | None:
+    if isinstance(marker, (list, tuple)) and marker and marker[0] == "range":
+        start = int(marker[1])
+        end = int(marker[2]) if len(marker) > 2 else start
+        return start, end
+    return None
+
+
+def _scroll_value(marker: Any) -> str | None:
+    if isinstance(marker, (list, tuple)) and marker and marker[0] == "bar":
+        return f"{float(marker[1]):.2f}"
+    if isinstance(marker, (list, tuple)) and marker and marker[0] == "range":
+        return str(int(marker[1]))
+    return None
 
 
 def action_state_text(before: str, after: str) -> str:
@@ -108,9 +150,7 @@ def action_state_text(before: str, after: str) -> str:
     before_semantics = [semantic for _, semantic in before_nodes]
     after_semantics = [semantic for _, semantic in after_nodes]
     matcher = SequenceMatcher(None, before_semantics, after_semantics, autojunk=False)
-    lines = [
-        "Changes during action. IDs shown are current; omitted IDs are stale, use labels or state for other targets."
-    ]
+    lines = ["Δ"]
     changed = False
     for tag, old_start, old_end, new_start, new_end in matcher.get_opcodes():
         if tag == "equal":
@@ -127,7 +167,6 @@ def action_state_text(before: str, after: str) -> str:
             marker = "+" if tag == "insert" else "~"
             lines.extend(f"{marker} {after_nodes[index][0]}" for index in range(new_start, new_end))
     if not changed:
-        unchanged = "No changes during action. IDs omitted here are stale; use labels or state for other targets."
-        return unchanged if len(unchanged) <= len(after) else after
+        return after
     delta = "\n".join(lines)
     return after if len(delta) > len(after) else delta

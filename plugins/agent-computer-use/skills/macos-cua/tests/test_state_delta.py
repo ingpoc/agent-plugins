@@ -51,7 +51,7 @@ class StateDeltaTests(unittest.TestCase):
     def test_window_switch_and_malformed_input_return_full_current_state(self):
         before = tree('  [1] AXButton "Send"')
         switched = 'Window: "Notes"\n  [2] AXButton "Send"'
-        malformed = 'Window: "Mail"\n  [2] AXTextArea value="line one\nline two"'
+        malformed = 'Window: "Mail"\n  [2] AXTextArea value="unterminated'
         self.assertEqual(state_delta.action_state_text(before, switched), switched)
         self.assertEqual(state_delta.action_state_text(before, malformed), malformed)
 
@@ -63,9 +63,10 @@ class StateDeltaTests(unittest.TestCase):
         result = state_delta.action_state_text(before, after)
         self.assertLess(len(result), 600)
         self.assertIn("[8] AXTextArea: text changed", result)
-        self.assertIn("old[5000:5001] -> new[5000:5001]", result)
+        self.assertIn("new[5000:5001]", result)
+        self.assertNotIn("old[5000:5001]", result)
         self.assertIn("length 10000 -> 10000", result)
-        self.assertIn("excerpt, not full value", result)
+        self.assertIn("excerpt=", result)
         self.assertEqual(state_delta._parse(after)[1][0][0], after.split("\n", 1)[1])
 
     def test_multiline_quotes_and_unicode(self):
@@ -75,7 +76,8 @@ class StateDeltaTests(unittest.TestCase):
             tree(f'  [1] AXTextArea value="{old}" {{1,2 3x4}}'),
             tree(f'  [9] AXTextArea value="{new}" {{2,3 3x4}}'))
         self.assertLess(len(result), 600)
-        self.assertIn("old[200:200] -> new[200:201]", result)
+        self.assertIn("new[200:201]", result)
+        self.assertNotIn("old[200:200]", result)
         self.assertIn("🙂", result)
         self.assertIn("[9] AXTextArea", result)
 
@@ -85,7 +87,8 @@ class StateDeltaTests(unittest.TestCase):
         result = state_delta.action_state_text(
             tree(f'  [1] AXTextArea value="{old}"'),
             tree(f'  [2] AXTextArea value="{new}"'))
-        self.assertIn("old[300:306] -> new[300:300]", result)
+        self.assertIn("new[300:300]", result)
+        self.assertNotIn("old[300:306]", result)
         self.assertIn("length 606 -> 600", result)
 
     def test_ambiguous_node_shaped_continuation_falls_back(self):
@@ -93,8 +96,9 @@ class StateDeltaTests(unittest.TestCase):
         after = before.replace("start", "changed")
         self.assertEqual(state_delta.action_state_text(before, after), after)
         quoted = tree(CONTEXT, '  [1] AXTextArea value="start"\n  [2] AXTextArea value="fake\nend"')
-        self.assertEqual(state_delta.action_state_text(quoted, quoted.replace("start", "changed")),
-                         quoted.replace("start", "changed"))
+        quoted_delta = state_delta.action_state_text(quoted, quoted.replace("start", "changed"))
+        self.assertTrue(quoted_delta.startswith("Δ"), quoted_delta)
+        self.assertLess(len(quoted_delta), 400)
         malformed = tree(CONTEXT, '  [1] AXTextArea value="unterminated')
         self.assertEqual(state_delta.action_state_text(before, malformed), malformed)
 
@@ -114,6 +118,22 @@ class StateDeltaTests(unittest.TestCase):
         self.assertEqual(state_delta.action_state_text("", after), after)
         before = tree('  [1] AXButton "Old"')
         self.assertEqual(state_delta.action_state_text(before, after), after)
+
+    def test_multiline_value_after_valued_node_returns_delta(self):
+        before = tree(
+            CONTEXT,
+            '  [0] AXTextField "Title" value="Doc"',
+            '  [1] AXTextArea value="one\ntwo"',
+        )
+        after = tree(
+            CONTEXT,
+            '  [0] AXTextField "Title" value="Doc"',
+            '  [7] AXTextArea value="one\nthree"',
+        )
+        result = state_delta.action_state_text(before, after)
+        self.assertTrue(result.startswith("Δ"), result)
+        self.assertLess(len(result), 400)
+        self.assertNotEqual(result, after)
 
 
 if __name__ == "__main__":
