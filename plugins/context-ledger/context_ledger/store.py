@@ -1513,6 +1513,7 @@ class Store:
         rtype = ranking.record_type(body)
         hit: dict[str, Any] = {
             "decision_id": rec["decision_id"],
+            "revision": rec["revision"],
             "type": rtype,
             "decision": ranking.words(body["summary"], 15) if rtype == "legacy" else body["summary"],
             "why": ranking.words(body["rationale"], 20) if rtype == "legacy" else body["rationale"],
