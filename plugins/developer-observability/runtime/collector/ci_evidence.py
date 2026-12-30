@@ -203,7 +203,8 @@ def python_assertion(phase, lines):
         return None
     if (not isinstance(expr, ast.Call) or not isinstance(expr.func, ast.Attribute) or
             not isinstance(expr.func.value, ast.Name) or expr.func.value.id != 'self' or
-            expr.func.attr != 'assert' + expression[1] or len(expr.args) != 1 or expr.keywords):
+            expr.func.attr != 'assert' + expression[1] or len(expr.args) != 1 or expr.keywords or
+            isinstance(expr.args[0], ast.Starred)):
         return None
     expected = expression[1].lower()
     got = 'false' if expected == 'true' else 'true'

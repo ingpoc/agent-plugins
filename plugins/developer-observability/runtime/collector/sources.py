@@ -723,6 +723,7 @@ def iter_checklog(run_dir, project, source, stats):
     phase_outcomes, detail_markers = {}, {}
     python_details, python_detail_counts = {}, {}
     python_prior_exits, python_final_exits = {}, {}
+    python_detail_ends, python_awaiting_terminal, python_post_detail_bad = {}, set(), set()
     python_current, python_lines, python_bad = None, [], False
 
     def finish_python_detail():
@@ -730,6 +731,9 @@ def iter_checklog(run_dir, project, source, stats):
         if python_current is not None:
             python_details[python_current] = (None if python_bad else
                                               ci_evidence.python_assertion(python_current, python_lines))
+            if python_lines:
+                python_detail_ends[python_current] = python_lines[-1][0]
+            python_awaiting_terminal.add(python_current)
         python_current, python_lines, python_bad = None, [], False
 
     malformed_phase_status = False
@@ -758,6 +762,10 @@ def iter_checklog(run_dir, project, source, stats):
                 elif not python_bad:
                     python_lines.append((number, raw))
                 continue
+        if in_detail and re.match(r'^(?:FAIL:|ERROR:|FAILED\b)', line):
+            # An unexpected failure outside a finished exact block cannot be
+            # silently hidden by subsequently mirroring its phase summary.
+            python_post_detail_bad.update(python_awaiting_terminal)
         if marker := re.fullmatch(r'(pr|head|attempt|run_id|check_id)=(.*)', line, re.I):
             key, value = marker[1].lower(), marker[2]
             if identity and key != 'check_id':
@@ -789,7 +797,8 @@ def iter_checklog(run_dir, project, source, stats):
                 phase_outcomes.setdefault(label, set()).add('failure')
                 failed_phases.add(label)
                 if ci_evidence.python_phase(label):
-                    python_final_exits.setdefault(label, []).append(match[2])
+                    python_final_exits.setdefault(label, []).append((match[2], number))
+                    python_awaiting_terminal.discard(label)
                 rows.append(('check_failed', label, True, None, scrub(f'failed: test {label} (exit {match[2]})'), number))
             continue
         if match := _CHECK_TEST.fullmatch(line):
@@ -809,7 +818,7 @@ def iter_checklog(run_dir, project, source, stats):
                 phase_outcomes.setdefault(label, set()).add('failure' if error else 'success')
             phase_counts[label] = phase_counts.get(label, 0) + 1
             if ci_evidence.python_phase(label):
-                python_prior_exits.setdefault(label, []).append(code)
+                python_prior_exits.setdefault(label, []).append((code, number))
             phase = label if error else None
             if error:
                 failed_phases.add(label)
@@ -843,7 +852,9 @@ def iter_checklog(run_dir, project, source, stats):
         for label, proof in python_details.items():
             prior, final = python_prior_exits.get(label, []), python_final_exits.get(label, [])
             if (proof is not None and python_detail_counts[label] == 1 and len(prior) == len(final) == 1
-                    and prior == final and re.fullmatch(r'[1-9][0-9]{0,2}', prior[0]) and int(prior[0]) <= 255
+                    and prior[0][0] == final[0][0] and re.fullmatch(r'[1-9][0-9]{0,2}', prior[0][0])
+                    and int(prior[0][0]) <= 255 and label not in python_post_detail_bad
+                    and prior[0][1] < detail_markers[label] < python_detail_ends.get(label, -1) < final[0][1]
                     and not any(phase == label for phase, _ in assertions)):
                 assertions[(label, proof['test'])] = [proof]
     represented = {row[1] for row in rows} | {label for label, _ in assertions}

@@ -533,6 +533,27 @@ class CICauseTests(unittest.TestCase):
         self.assertFalse(any(f.get('ci_evidence') for f in self.findings()))
         self.assertTrue(any(f.get('ci_evidence_gap') == 'conflicting_phase_receipts' for f in self.findings()))
 
+    def test_python_unordered_exit_and_unparsed_post_detail_never_proven(self):
+        phase = 'plugins/agent-computer-use/skills/macos-cua/tests/test_gate_hygiene.py'
+        valid = self.python_log()
+        earlier = f'test {phase} (0.5s, exit 1)\n'
+        terminal = f'failed: test {phase} (exit 1)\n'
+        detail = valid[len(earlier):-len(terminal)]
+        variants = [
+            earlier + terminal + detail,
+            detail + earlier + terminal,
+            terminal + detail + earlier,
+            valid.replace(terminal, 'integration: unrelated\nERROR: test_extra (test_gate_hygiene.Unknown.test_extra)\n' + terminal),
+            self.python_log(expression='self.assertTrue(*private_args)'),
+        ]
+        for n, body in enumerate(variants):
+            with self.subTest(n=n):
+                self.events.clear()
+                events = self.runlog(body)
+                self.assertFalse(any(e.get('ci_proof') for e in events))
+                self.assertFalse(any(f.get('ci_evidence') for f in self.findings()))
+                self.assertTrue(any(f['kind'] == 'failure' for f in self.findings()))
+
     def test_python_malformed_detail_cannot_launder_phase_contradiction(self):
         phase = 'plugins/agent-computer-use/skills/macos-cua/tests/test_gate_hygiene.py'
         body = BLOCK + self.python_log().replace('Traceback (most recent call last):',
