@@ -6,6 +6,7 @@ from decimal import Decimal
 from typing import Any
 
 _FIELD_ROLES = {"AXTextField", "AXTextArea", "AXComboBox"}
+_VERIFY_VALUE_ROLES = _FIELD_ROLES | {"AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXButton"}
 
 
 def _values_equal(actual: str, expected: str) -> bool:
@@ -51,7 +52,7 @@ def expectation_value_field_matches(expect: Any, after_state: Any) -> bool:
     for item in (after_state or {}).get("elements") or []:
         item_label = str(item.get("label") or "").strip().lower()
         role = str(item.get("role") or "")
-        if item_label == want and (role in _FIELD_ROLES or "Text" in role):
+        if item_label == want and (role in _VERIFY_VALUE_ROLES or "Text" in role) and item.get("value") is not None:
             matches.append(item)
     if len(matches) != 1:
         return False

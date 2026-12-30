@@ -79,7 +79,7 @@ class OutlineLabelTests(unittest.TestCase):
 
 
 class PageScrollTests(unittest.TestCase):
-    def _scroll(self, markers, ax, key=None):
+    def _scroll(self, markers, ax, key=None, cue=None):
         getattr(macos_cua, "_WHEEL_MISS", set()).clear()
         patches = [
             mock.patch.object(macos_cua, "cua_snapshot", return_value={"elements": []}),
@@ -87,6 +87,7 @@ class PageScrollTests(unittest.TestCase):
             mock.patch.object(macos_cua, "_visible_marker", side_effect=markers),
             mock.patch.object(macos_cua, "_wait_for_scroll_change", return_value=None),
             mock.patch.object(macos_cua, "_ax_scroll", return_value=ax),
+            mock.patch.object(macos_cua, "cua_scroll_feedback", return_value=cue if cue is not None else {"ok": True, "feedback_only": True, "dispatched": False}),
             mock.patch.object(macos_cua, "_page_scroll_ax", return_value=ax),
             mock.patch.object(macos_cua, "_frontmost_pid", return_value=10),
             mock.patch.object(macos_cua, "press_key", return_value=key or {"ok": True}),
@@ -100,6 +101,16 @@ class PageScrollTests(unittest.TestCase):
         result = self._scroll([("range", 0), ("range", 40)], {"ok": True})
         self.assertEqual((result["ok"], result["path"]), (True, "native_ax_scroll"))
         macos_cua.cua_scroll.assert_not_called()
+        macos_cua.cua_scroll_feedback.assert_called_once_with(10, 20, 3, "down")
+        self.assertTrue(result["cursor_feedback"])
+
+    def test_feedback_failure_never_retries_verified_native_scroll(self):
+        result = self._scroll([("range", 0), ("range", 40)], {"ok": True}, cue={"ok": False})
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["cursor_feedback"])
+        macos_cua.cua_scroll_feedback.assert_called_once()
+        macos_cua.cua_scroll.assert_not_called()
+        macos_cua._ax_scroll.assert_called_once()
 
     def test_unavailable_ax_falls_back_to_page_key(self):
         result = self._scroll([("range", 0), ("range", 0), ("range", 0), ("range", 50)],

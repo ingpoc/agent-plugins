@@ -557,6 +557,15 @@ final class ActionSpeedTests: XCTestCase {
         XCTAssertGreaterThan(ActionSpeed.deliberate.settleTimeout, ActionSpeed.balanced.settleTimeout)
     }
 
+    func testScrollFeedbackFlagValidatesAsBooleanOnly() {
+        XCTAssertNil(PlanArgumentValidation.validateMethod("scroll", [
+            "app": "TextEdit", "direction": "down", "feedback_only": true,
+        ]))
+        XCTAssertNotNil(PlanArgumentValidation.validateMethod("scroll", [
+            "app": "TextEdit", "direction": "down", "feedback_only": "yes",
+        ]))
+    }
+
     func testCallerCannotSkipCursorTargetGateInFastOrBatchedInput() {
         let safe: [String: Any] = ["app": "TextEdit", "label": "bold", "speed": "fast"]
         XCTAssertNil(PlanArgumentValidation.validateMethod("click", safe))

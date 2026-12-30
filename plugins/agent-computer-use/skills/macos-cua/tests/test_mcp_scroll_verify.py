@@ -101,6 +101,7 @@ class McpScrollVerifyTests(unittest.TestCase):
                 wheel or {"ok": True, "cursor_landing": {"landed": True}},
             )[2]),
             patch.object(facade, "_frontmost_pid", return_value=4242),
+            patch.object(facade, "cua_scroll_feedback", return_value={"ok": True, "feedback_only": True, "dispatched": False}),
             patch.object(facade, "_visible_marker", side_effect=screen.marker),
             patch.object(facade, "_wait_for_scroll_change", return_value=None),
             patch.object(facade, "_ax_scroll", side_effect=lambda *a, **k: (

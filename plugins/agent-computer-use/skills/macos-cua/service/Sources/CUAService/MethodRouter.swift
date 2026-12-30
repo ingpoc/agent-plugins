@@ -1322,6 +1322,24 @@ final class MethodRouter: @unchecked Sendable {
         } else {
             element = nil
         }
+        if (req.param("feedback_only") as Bool?) == true {
+            // Native AX scrolling can move the document without posting a wheel
+            // event. Show feedback for the already verified move; never scroll
+            // a second time, activate an app, or pretend an offscreen tip landed.
+            try requirePinnedAXWindow(resolved)
+            guard let frame = snapshot.windowFrame, frame.width > 0, frame.height > 0,
+                  cursorOverlay.windowIsOnscreen(resolved.windowID) else {
+                return ["ok": false, "feedback_only": true, "dispatched": false,
+                        "error": "scroll target is not on screen"]
+            }
+            let point = Self.aim(element?.frame ?? frame, in: frame)
+            _ = try await syncCursorToPoint(
+                point, windowID: resolved.windowID, axBounds: frame,
+                targetSize: element?.frame.size ?? frame.size, gate: false
+            )
+            cursorOverlay.scrollNudge(direction: direction)
+            return ["ok": true, "feedback_only": true, "dispatched": false]
+        }
         if let element {
             try await syncCursorToElement(element, resolved: resolved, snapshot: snapshot)
         } else {

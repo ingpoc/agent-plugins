@@ -194,6 +194,11 @@ class VisualCheck:
             if self.error or self.before is None:
                 raise RuntimeError(self.error or "before capture missing")
             after, window_after = self._capture(fetch)
+            if isinstance(self.window_before, dict):
+                before_id = self.window_before.get("windowId") or self.window_before.get("window_id")
+                after_id = (window_after or {}).get("windowId") or (window_after or {}).get("window_id")
+                if not before_id or before_id != after_id:
+                    raise RuntimeError("before and after captures are not the same window")
             return diff_images(
                 self.before, after, self.region,
                 window_before=self.window_before, window_after=window_after,

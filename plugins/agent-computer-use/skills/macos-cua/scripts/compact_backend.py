@@ -488,14 +488,35 @@ class CUABackend:
                     after_new = False
 
             if visual is not None:
-                pin = {"window_id": plan_window} if plan_window is not None else {}
+                # A foreground click can itself change window chrome/focus.
+                # Capture only after activation, before dispatch, and compare
+                # the very same window. Background-only scrolls never raise.
+                foreground = any(
+                    str(s.get("op") or s.get("action") or "").lower() not in {"scroll", "focus"}
+                    and s.get("wait") is None
+                    for s in steps[start:] if not is_app_open_step(s)
+                )
 
-                def shot():
+                def shot(*, before_capture=False):
+                    pin = {"window_id": plan_window} if plan_window is not None else {}
                     return self._get_app_state(
-                        client, app, disableDiff=True, includeScreenshot=True, **pin
+                        client, app, disableDiff=True, includeScreenshot=True,
+                        raiseForInput=before_capture and foreground, **pin
                     )
                 check = VisualCheck(visual, keep_files=arguments.get("screenshot") is True)
-                check.take_before(shot)
+                check.take_before(lambda: shot(before_capture=True))
+                if check.window_before is not None:
+                    observed = observed_window_id(check.window_before)
+                    if observed is None or (plan_window is not None and observed != plan_window):
+                        check.cleanup()
+                        return {"ok": False, "verified": False, "dispatched": False,
+                                "error_type": "visual_capture_unavailable",
+                                "error": "before capture did not identify the intended window"}
+                    plan_window = observed
+                if check.error:
+                    check.cleanup()
+                    return {"ok": False, "verified": False, "dispatched": False,
+                            "error_type": "visual_capture_unavailable", "error": check.error}
 
             if not (native_steps and use_execute_plan) and not opening:
                 refused = self._preflight(client, app, steps, arguments)
@@ -1079,12 +1100,15 @@ class CUABackend:
              )),
             None,
         )
-        if scroll_result is not None:
-            return scroll_delta_text(
+        if scroll_result is not None and ok:
+            summary = scroll_delta_text(
                 scroll_result.get("scroll_direction") or "down",
                 scroll_result.get("scroll_before"),
                 scroll_result.get("scroll_after"),
             )
+            if scroll_result.get("cursor_feedback") is False:
+                summary += "; pointer feedback unavailable"
+            return summary
         if ok and effectful:
             return action_state_text(before_text, text)
         return text

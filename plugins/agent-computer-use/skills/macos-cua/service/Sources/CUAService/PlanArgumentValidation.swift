@@ -83,6 +83,7 @@ enum PlanArgumentValidation {
             ],
             "scroll": [
                 Field("direction", .direction, required: true),
+                Field("feedback_only", .boolean),
                 Field("pages", .integer(min: 1, max: 20)),
                 Field("element_index", .integer(min: 0, max: Int.max - 1)),
                 Field("raiseForInput", .boolean),

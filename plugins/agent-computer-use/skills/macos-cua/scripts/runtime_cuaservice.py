@@ -485,6 +485,13 @@ def cua_scroll(pid, direction, amount=3, *, by="line", element_index=None, x=Non
     return {**_cuaservice_rpc(pid, "scroll", _pin_window(params, window_id)), "pages": pages}
 
 
+def cua_scroll_feedback(pid, window_id, element_index, direction):
+    """Show the service-owned cue for a verified native AX scroll. No input."""
+    return _cuaservice_rpc(pid, "scroll", _pin_window({
+        "direction": direction, "element_index": int(element_index), "feedback_only": True,
+    }, window_id))
+
+
 def cua_drag(pid, from_x, from_y, to_x, to_y, window_id=None):
     source, error = _window_global_point(pid, from_x, from_y, window_id=window_id)
     if error:

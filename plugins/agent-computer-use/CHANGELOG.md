@@ -1,6 +1,6 @@
 ## 0.2.179
 
-- Integrate the persistent cursor and strict hit identity with event-driven verification and the faster scroll ladder. Every input in every speed profile and plan step still resolves and checks its target; balanced/fast animate asynchronously, never claim a confirmed draw before one occurs, and never skip the landing safety gate. Deliberate retains confirmed landing and dwell. No unverified speed shortcut.
+- Integrate the persistent cursor and strict hit identity with event-driven verification and the faster scroll ladder. Every input in every speed profile and plan step still resolves and checks its target; balanced/fast animate asynchronously, never claim a confirmed draw before one occurs, and never skip the landing safety gate. Deliberate retains confirmed landing and dwell. No unverified speed shortcut. Native AX scrolls acknowledge one overlay cue after measured movement (no duplicate input). Visual verification captures the focused target window before dispatch and refuses cross-window comparisons; exact named control values must be newly observed.
 
 ## 0.2.178
 
@@ -10,7 +10,7 @@
 - `act` structured results include compact `timings_ms` (`total`, `verify`), also appended to `~/.cache/macos-cua/acu-act.jsonl`.
 - Verified scroll prefers AX scroll-bar value or an AX scroll action, then wheel, and caches a wheel miss per window. Background scroll never raises the app and does not send Page keys unless the app is already frontmost. A no-effect decision stays within 150 ms.
 - `act` timings report resolve, dispatch, settle, verify, delta, and total in `acu-act.jsonl`. The MCP reply omits `timings_ms` unless `timings:true` or `debug:true`. Success payloads drop the delta preamble, old ranges, single-step `results`, and `dispatched` when `ok`. `no_visual_change` failures keep `error_type`, a one-line hint, and `completed_steps`.
-- Verified scroll returns a compact scroll delta (`scrolled down; visible rows …; scroll value …`) and never the full AX tree. Plans coalesce post-action verification while retaining target validation.
+- Verified scroll returns a compact scroll delta (`scrolled down; visible characters … or scroll-bar value …`) and never the full AX tree. Plans coalesce post-action verification while retaining target validation.
 - `bench_speed_mode.py` owns one plain-text file under `~/Library/Caches/agent-plugins-rollout/`, opens only that document, closes only windows it opened, and deletes the file.
 
 ## 0.2.177

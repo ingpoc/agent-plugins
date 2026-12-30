@@ -127,7 +127,7 @@ class TokenBudgetTests(unittest.TestCase):
         self.assertLess(len(delta), 400)
         scroll = state_delta.scroll_delta_text("down", ("range", 1, 40), ("range", 41, 80))
         self.assertLessEqual(token_count(scroll), 80, scroll)
-        self.assertIn("visible rows 41-80", scroll)
+        self.assertIn("visible characters 41-80", scroll)
 
 
 class EfficiencyFixTests(unittest.TestCase):

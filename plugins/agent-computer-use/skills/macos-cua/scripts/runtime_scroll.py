@@ -122,6 +122,15 @@ def scroll(
     attempts.append({"path": "native_ax_scroll", "ok": bool(ax.get("ok")),
                      "error": ax.get("error"), "moved": moved() if ax.get("ok") else False})
     if ax.get("ok") and attempts[-1]["moved"]:
+        # Do not send a second wheel/AX action just to draw the pointer.
+        # Feedback failure is separate: the AX movement is already verified.
+        try:
+            cue = cua_scroll_feedback(pid, window_id, element_index, direction)
+        except Exception:
+            cue = {"ok": False}
+        if isinstance(cue, dict):
+            landing = cue.get("cursor_landing")
+            ax = {**ax, "cursor_feedback": cue.get("ok") is True}
         return done(ax, "native_ax_scroll")
     skip_wheel = cache_key in _WHEEL_MISS
     gestured = {"ok": False, "error": "wheel skipped after earlier miss"}

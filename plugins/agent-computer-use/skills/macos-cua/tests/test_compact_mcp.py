@@ -546,6 +546,16 @@ class CompactMcpDispatchTests(unittest.TestCase):
         self.assertTrue(compact_mcp.expectation_is_new(expects, before, after, None, state))
         self.assertFalse(compact_mcp.expectation_is_new(expects, before, after, None, None))
 
+    def test_named_control_expectation_requires_new_value(self):
+        before = '[16] AXPopUpButton "style" value="Regular"'
+        state = {"elements": [{"role": "AXPopUpButton", "label": "style", "value": "Bold"}]}
+        expect = {"value": {"label": "style", "equals": "Bold"}}
+        after = '[16] AXPopUpButton "style" value="Bold"'
+        self.assertTrue(compact_mcp.expectation_is_new(expect, before, after, None, state))
+        self.assertFalse(compact_mcp.expectation_is_new(expect, after, after, None, state))
+        wrong = {"elements": [{"role": "AXPopUpButton", "label": "style", "value": "Regular"}]}
+        self.assertFalse(compact_mcp.expectation_is_new(expect, before, before, None, wrong))
+
     def test_value_expect_matches_grouped_number(self):
         state = {"elements": [
             {"role": "AXTextField", "label": "Edit field", "value": "9,801"},

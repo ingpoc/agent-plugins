@@ -5,7 +5,7 @@ import os
 import re
 from typing import Any
 
-from compact_form_fills import expectation_supports_value, expectation_value_field_matches
+from compact_form_fills import _values_equal, expectation_supports_value, expectation_value_field_matches
 
 _BIDI = dict.fromkeys(
     map(
@@ -153,7 +153,14 @@ def expectation_is_new(
             if item.get("path")
         ))
     if expectation_supports_value(expect):
-        checks.append(expectation_value_field_matches(
+        # Verify exact named control values and reject a value already present
+        # before the act. A change elsewhere is not evidence for this control.
+        spec = expect["value"]
+        label = str(spec.get("label") or "").strip()
+        expected = str(spec.get("equals") if spec.get("equals") is not None else spec.get("text") or "")
+        pattern = r'AX\w+ "' + re.escape(label) + r'"[^\n]*value="([^"]*)"'
+        before_values = re.findall(pattern, before_tree or "", re.IGNORECASE)
+        checks.append(not any(_values_equal(v, expected) for v in before_values) and expectation_value_field_matches(
             expect, after_state if isinstance(after_state, dict) else {}
         ))
     return bool(checks) and all(checks)

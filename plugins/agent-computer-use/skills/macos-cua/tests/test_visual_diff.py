@@ -205,16 +205,20 @@ class McpVisualExpectTests(unittest.TestCase):
         frame(paths[1], marks=[((600, 300, 799, 399), (200, 20, 20))])
         backend = _Backend(CANVAS, CANVAS)
         queue = list(paths)
+        capture_args = []
+        plan_args = []
 
         def rpc(fn, *, retry=True):
             class Client:
                 def execute_plan(self, app, steps, **kwargs):
+                    plan_args.append(kwargs)
                     return {"before": {"text": CANVAS}, "after": {"text": CANVAS},
                             "results": [{"ok": True, "method": "click"}]}
 
                 def get_app_state(self, app, **kwargs):
                     if kwargs.get("includeScreenshot"):
-                        return {"text": CANVAS, "windowWidth": W, "windowHeight": H,
+                        capture_args.append(kwargs)
+                        return {"text": CANVAS, "windowId": 77, "windowWidth": W, "windowHeight": H,
                                 "screenshot": {"url": "file://" + str(queue.pop(0))}}
                     return {"text": CANVAS}
             return fn(Client())
@@ -229,6 +233,23 @@ class McpVisualExpectTests(unittest.TestCase):
         self.assertFalse(paths[0].exists())
         self.assertFalse(paths[1].exists())
         self.assertIsNone(payload.get("screenshot"))
+        self.assertTrue(capture_args[0]["raiseForInput"])
+        self.assertEqual(plan_args[0]["window_id"], 77)
+        self.assertEqual(capture_args[1]["window_id"], 77)
+        self.assertFalse(capture_args[1]["raiseForInput"])
+
+    def test_production_visual_capture_refuses_different_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            before = Path(tmp) / "a.png"
+            after = Path(tmp) / "b.png"
+            frame(before)
+            frame(after, marks=[((100, 100, 400, 400), (255, 0, 0))])
+            visual_diff.CAPTURE_SOURCE = None
+            check = visual_diff.VisualCheck({"visual_change": True}, keep_files=True)
+            check.take_before(lambda: {"windowId": 77, "screenshot": str(before)})
+            result = check.compare_after(lambda: {"windowId": 88, "screenshot": str(after)})
+            self.assertIsNone(result["changed"])
+            self.assertIn("not the same window", result["error"])
 
 
 class TimingReport(unittest.TestCase):
